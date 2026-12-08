@@ -1,23 +1,31 @@
 # Packaging
 
-Ferrite has source installers for Unix-like systems and Windows, plus optional
-release bundles. Bundle scripts never publish anything; they write to `dist/`.
+Ferrite has source installers for Unix-like systems and Windows, plus
+cross-platform release bundles. Bundle scripts never publish anything; they
+write to `dist/`.
 
 ## Unix (macOS, Linux, FreeBSD)
 
 ```sh
-./install.sh                         # build release and install to /usr/local
-./install.sh --prefix "$HOME/.local"
+./install.sh                         # interactive install
+./install.sh --yes --prefix "$HOME/.local"
 ./install.sh --from dist/ferrite-0.1.0-macos-aarch64/bin
 ./install.sh --uninstall             # delegates to uninstall.sh
 ```
 
-`install.sh` installs `fe`, `fe-daemon`, `fe-runtime` and the wordmark/icon
-assets under `share/ferrite/assets`. It does not install an init service; run
-`fe save && fe startup --install` after installing.
+`install.sh` detects macOS, Linux or FreeBSD and, when Cargo is missing, offers
+to install the stable Rust toolchain with rustup. `--yes` accepts defaults for
+unattended installs, and `--no-rust` disables the bootstrap. It adds the binary
+directory to PATH in the matching shell profile (`~/.zshrc` for zsh,
+`~/.bashrc` and an existing `~/.bash_profile` for bash, the fish `config.fish`,
+or `~/.profile` otherwise) using a managed `# >>> ferrite >>>` block, and prints
+the `source` command that reloads the current shell; `--no-path` skips the
+profile edit. It installs `fe`, `fe-daemon`, `fe-runtime` and the
+wordmark/icon assets under `share/ferrite/assets`. It does not install an init
+service; run `fe save && fe startup --install` after installing.
 
 ```sh
-./uninstall.sh                       # remove binaries, keep ~/.ferrite
+./uninstall.sh                       # remove binaries + this prefix's PATH block, keep ~/.ferrite
 ./uninstall.sh --service             # also remove the init service
 ./uninstall.sh --purge               # also remove ~/.ferrite (logs, tokens, modules)
 ```
@@ -73,14 +81,57 @@ management does not run on Windows yet. The `.exe` is useful for command
 generation, ecosystem files, deployment helpers and the SDKs, not as a working
 background process manager.
 
-## Unix release tarball
+## Cross-platform release bundles
+
+`packaging/build-release.sh` stages one release and writes it to `dist/`. It
+uses the host OS/architecture by default, or a Rust target triple:
 
 ```sh
 packaging/build-release.sh
-# dist/ferrite-<version>-<os>-<arch>.tar.gz
+packaging/build-release.sh --target aarch64-apple-darwin
+packaging/build-release.sh --target x86_64-unknown-linux-gnu
+packaging/build-release.sh --target x86_64-pc-windows-msvc
 ```
 
-The tarball contains `bin/{fe,fe-daemon,fe-runtime}`, the installer and
+The archive is named `ferrite-<version>-<os>-<arch>.tar.gz` on macOS, Linux and
+FreeBSD, and `ferrite-<version>-windows-<arch>.zip` on Windows. A `.sha256`
+file is written next to it when `sha256sum` or `shasum` is available.
+
+When `--target` is set without `--from`, the script runs
+`cargo build --release --workspace --target <triple>` and reads binaries from
+`target/<triple>/release`. Install the target with `rustup target add <triple>`
+and provide its linker; building on a native runner avoids cross-linker setup.
+To stage binaries built elsewhere, use `--from`:
+
+```sh
+packaging/build-release.sh --target x86_64-pc-windows-msvc --from /path/to/binaries
+```
+
+### Unix bundle layout
+
+The `.tar.gz` contains `bin/{fe,fe-daemon,fe-runtime}`, the installer and
 uninstaller under `share/ferrite/`, and the wordmark/icon assets under
-`share/ferrite/assets/`. It is built for the host OS/architecture; run it
-separately on each target or point `--from` at prebuilt binaries.
+`share/ferrite/assets/`. Install from an extracted bundle with:
+
+```sh
+sudo ./ferrite-<version>-<os>-<arch>/share/ferrite/install.sh \
+  --yes --from ./ferrite-<version>-<os>-<arch>/bin
+```
+
+### Windows bundle layout
+
+The `.zip` contains `bin/{fe,fe-daemon,fe-runtime}.exe`, `install.ps1`,
+`uninstall.ps1`, and the assets under `assets/`. Install from an extracted
+bundle with:
+
+```powershell
+.\ferrite-<version>-windows-<arch>\install.ps1 -From .\ferrite-<version>-windows-<arch>\bin
+```
+
+### Automated bundles
+
+`.github/workflows/release-bundles.yml` builds the macOS (arm64 and x86_64),
+Linux (x86_64 and arm64), and Windows (x86_64) bundles on native runners. It
+runs for `v*` tags and manual dispatches, and uploads each archive and checksum
+as a workflow artifact. It does not create a GitHub release or publish
+anything.
