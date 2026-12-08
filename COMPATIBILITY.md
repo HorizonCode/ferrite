@@ -1,0 +1,92 @@
+# PM2 compatibility
+
+Ferrite is a clean-room reimplementation of PM2's observable behaviour. This
+file records what is supported, what is partial and why.
+
+Legend: **supported** — implemented and covered by tests or manual checks;
+**partial** — works with documented caveats; **unsupported** — explicitly
+rejected with an error.
+
+## Core
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| `start` (script, binary, shell command, ecosystem file) | supported | Interpreter inferred from the extension; `--interpreter none` forces direct execution. |
+| `stop` / `restart` / `delete` / `reset` | supported | Ids are stable across restarts and reused after deletion (lowest free slot). |
+| `list`, `jlist`, `prettylist`, `describe` | supported | The record contains every field from the specification, plus metrics history. |
+| Graceful stop (`SIGINT`, `kill_timeout`, then `SIGKILL`) | supported | Whole process group is signalled (`setsid` per app). |
+| `treekill` | supported | `--no-treekill` signals only the direct child. |
+| Restart policy (`autorestart`, `max_restarts`, `min_uptime`, `restart_delay`) | supported | Unstable restarts are counted; `max_restarts` is applied to them like PM2. |
+| `exp_backoff_restart_delay` | supported | Delay doubles, capped at 15 s, reset after 30 s of uptime. |
+| `stop_exit_codes` | supported | An exit code in the list means "stopped", not "crashed". |
+| `cron_restart` | supported | Five-field cron, local time. |
+| `max_memory_restart` | supported (1 s sampling) | RSS is summed over the process tree once per sample interval. |
+| `watch` / `ignore_watch` / `watch_delay` | supported (polling) | Ferrite polls mtimes instead of using inotify/FSEvents; changes are debounced and coalesced into one restart. |
+| `wait_ready` | partial | Works for Node apps through the embedded wrapper; other languages fall back to `listen_timeout`. |
+| `shutdown_with_message` | partial | Supported for Node apps (wrapper forwards `{type:'shutdown'}`); other apps get `SIGINT`. |
+| `trigger` | supported for Node apps | The action is delivered over the wrapper's IPC channel and the app's `trigger:reply` is printed by the CLI. Non-Node apps fail with an explicit message. |
+| `send` (write to stdin) | supported | Writes a line to the app's stdin pipe. Node cluster apps reject it explicitly because their workers share one stdin pipe; use `trigger` for actions or `attach` for broadcast input. |
+| `attach` | partial | Streams the app's logs and forwards typed lines. Fork apps get stdin; Node cluster apps broadcast each line to every worker over IPC; other cluster apps write to every instance's stdin. Delivery failures are printed, never dropped. It is not a PTY. |
+| `sendSignal` | supported | Arbitrary signals, sent to the process group. |
+| `env` / `env_<name>` / `--env` | supported | `env_<name>` blocks live in the ecosystem entry and survive `save`/`resurrect`. |
+| `increment_var`, `instance_var`, `filter_env` | supported | `NODE_APP_INSTANCE` and `FERRITE_INSTANCE_ID` are both injected. |
+| Unknown start options | supported | Reported as warnings, never silently dropped. |
+| `--update-env` | supported | The CLI sends its own environment, which is merged into the app's `env`. |
+
+## Cluster mode
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| Node cluster (shared port) | supported | One embedded wrapper is the cluster primary; it forks `instances` workers that share `server.listen()` handles. Verified: two workers answered on one port. |
+| `instances: max` / `0` / negative | supported | Resolves against available CPUs. |
+| `scale` at runtime | supported | Delegated to the primary for Node apps (no restart); other cluster apps are restarted with the new count. |
+| `reload` (zero-downtime) | supported for Node | The primary forks a replacement worker, waits for `listening`, then stops the old one, one at a time. |
+| Non-Node cluster | partial | Falls back to N independent processes with `instance_var`/`increment_var`; the app must opt in to port reuse (`SO_REUSEPORT` or its own load balancing). |
+| One row per instance | not implemented | Ferrite shows one row per app; worker pids are supervised through the wrapper and included in the app's metrics. |
+| `merge_logs` / per-instance logs | supported | Node cluster apps log through the primary to the app's log files; other cluster apps use `<name>-out-<instance>.log`. |
+
+## Logs
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| `logs` (merged stream, prefixes) | supported | Also available over the event socket and the HTTP SSE endpoint. |
+| `flush`, `reloadLogs` | supported | `reloadLogs` reopens handles for external logrotate and reloads the config. |
+| Built-in rotation (`ferrite-logrotate`) | partial | `max_size`, `retain`, `compress` and `workerInterval` are implemented; `rotateInterval` (cron-driven rotation) is parsed but rotation is size-based only. |
+| `log_date_format`, `time` | supported | PM2 token subset: `YYYY`, `YY`, `MM`, `DD`, `HH`, `mm`, `ss`, `SSS`, `Z`, `ZZ`. |
+| `log_type: "json"` | supported | Lines become `{timestamp,type,process_id,app_name,message}` objects; the live `fe logs` stream stays plain text. |
+| `disable_logs` | supported | Log files are not written; the live event stream still works. |
+
+## Persistence and boot
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| `save`, `resurrect`, `.bak` | supported | The dump is JSON, written atomically with a backup. `resurrect` skips apps that are already managed (with a warning); `--force` replaces them. |
+| `import` | supported | Reads a PM2 home directory (`$PM2_HOME`, default `~/.pm2`) or a `dump.pm2` file and starts every saved process with its script, cwd, interpreter, instances, environment and restart settings. Cluster workers saved as separate entries are merged into one app, and their per-instance `pm_out_log_path`/`pm_err_log_path` files are mapped to per-instance Ferrite logs (Node cluster apps use one merged log pair). PM2 modules are reported and skipped, with a `ferrite-logrotate` hint for `pm2-logrotate`. `--dry-run` prints the plan without copying logs or starting anything; `--no-logs` skips historical logs. Names that are already managed are skipped unless `--force`. PM2's sockets, pids, agent and `pm2.log` are not imported. |
+| `startup` / `unstartup` | supported | Generators for systemd, launchd, upstart, openrc, rcd, systemv and a Windows `sc` template. `--install` runs the privileged command. |
+| Daemon version check | supported | The CLI refuses to talk to a daemon with a different major/minor and suggests `fe update`. |
+
+## Extras
+
+| Feature | Status | Notes |
+| --- | --- | --- |
+| `monit` | partial | Interactive dashboard with a process table, CPU/memory sparklines and a live log pane; `r`/`s`/`d` act on the selection and `q` quits. Requires a TTY, and shows one row per app (no worker rows). |
+| `web` | supported (superset of PM2's subset) | Embedded Svelte dashboard at `GET /` plus `GET /api/processes`, `GET /api/processes/:id`, `POST /api/processes/:id/{restart,stop,reload,delete}` and `GET /api/logs/:id` (SSE). The old `/processes…` and `/logs/:id` paths remain as aliases. `--token` protects `/api` and logs (Bearer header, or `?token=` for SSE) and is mandatory when binding outside loopback; static UI files stay public. PM2's Keymetrics export is not emulated. |
+| `serve` | supported | Managed static server with `--spa`, index fallback, path traversal protection and optional basic auth. |
+| `deploy` | supported | SSH + git via the system binaries; `setup`, `update`, `revert`, `curr`, `prev`, `exec`, `list`. |
+| Module system | partial | `install` supports npm specs, git URLs and local paths (npm required). `uninstall`, `module:generate`. `publish`/`package` shell out to npm. |
+| `completion` | supported | bash, zsh, fish. |
+| PM2 Plus / Keymetrics | unsupported (non-goal) | No SaaS integration. |
+| Windows | unsupported | The daemon uses Unix domain sockets; on Windows commands that need the daemon fail with an explicit error, while ecosystem generation, `startup` templates, deploy and completion still work. |
+| Redis/process-file `pm2 install` of arbitrary PM2 modules | unsupported | Only Ferrite modules are installed; PM2's own module format is not emulated. |
+
+## Deliberate decisions
+
+- **Process group per app.** Each app is spawned with `setsid()`, so `treekill`
+  and signal delivery cover the whole tree. Children die with the daemon
+  unless they are resurrected (`fe resurrect`).
+- **One daemon per home directory.** A `flock`-based singleton lock prevents a
+  second daemon; the CLI detects a dead socket and respawns.
+- **Bounded event buffers.** The log broadcast channel drops events for slow
+  subscribers instead of blocking a child process.
+- **Unix sockets only.** On Windows the daemon refuses to start; other commands
+  that do not need it still work. See above.

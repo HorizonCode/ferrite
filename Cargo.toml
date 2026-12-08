@@ -1,0 +1,38 @@
+[workspace]
+resolver = "2"
+members = [
+  "crates/ferrite-proto",
+  "crates/ferrite-assets",
+  "crates/ferrite-daemon",
+  "crates/ferrite-api",
+  "crates/ferrite-cli",
+  "crates/ferrite-runtime",
+  "crates/ferrite-deploy",
+  "crates/ferrite-startup",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+rust-version = "1.89"
+
+[workspace.dependencies]
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.157"
+serde_yaml = "0.9.34"
+toml = "1.2.3"
+tokio = { version = "1.54.1", features = ["full"] }
+libc = "0.2.191"
+anyhow = "1.0.105"
+thiserror = "2.0.21"
+chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
+clap = { version = "4.6.10", features = ["derive", "env", "wrap_help"] }
+clap_complete = "4.6.12"
+comfy-table = { version = "8.0.1", features = ["custom_styling"] }
+crossterm = "0.29.0"
+ratatui = "0.30.2"
+
+[profile.release]
+lto = "thin"
+strip = true

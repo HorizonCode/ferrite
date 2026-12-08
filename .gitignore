@@ -1,0 +1,20 @@
+/target
+**/*.rs.bk
+*.log
+.DS_Store
+
+# JavaScript client
+node_modules/
+packages/ferrite-js/dist/
+
+# Python client
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+packages/ferrite-py/build/
+packages/ferrite-py/*.egg-info/
+
+# Web UI
+web/node_modules/
+crates/ferrite-assets/web/

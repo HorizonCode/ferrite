@@ -1,0 +1,27 @@
+[package]
+name = "ferrite-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "fe"
+path = "src/main.rs"
+
+[dependencies]
+ferrite-proto = { path = "../ferrite-proto" }
+ferrite-api = { path = "../ferrite-api" }
+ferrite-daemon = { path = "../ferrite-daemon" }
+ferrite-deploy = { path = "../ferrite-deploy" }
+ferrite-startup = { path = "../ferrite-startup" }
+ferrite-assets = { path = "../ferrite-assets" }
+tokio = { workspace = true }
+clap = { workspace = true }
+clap_complete = { workspace = true }
+comfy-table = { workspace = true }
+crossterm = { workspace = true }
+ratatui = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+chrono = { workspace = true }
+libc = { workspace = true }

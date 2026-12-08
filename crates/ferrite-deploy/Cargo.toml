@@ -1,0 +1,10 @@
+[package]
+name = "ferrite-deploy"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ferrite-proto = { path = "../ferrite-proto" }
+serde_json = { workspace = true }
+anyhow = { workspace = true }

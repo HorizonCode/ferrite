@@ -1,0 +1,409 @@
+//! Spawning helpers: interpreter detection, environment injection, process
+//! groups and signal delivery.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+#[cfg(unix)]
+use std::os::unix::process::CommandExt;
+
+use ferrite_proto::config::StartOptions;
+use ferrite_proto::paths::Paths;
+use ferrite_proto::util::{expand_tilde, resolve_path};
+
+/// Locate a program on PATH (or an explicit relative/absolute path).
+pub fn which(program: &str) -> Option<PathBuf> {
+    let p = Path::new(program);
+    if p.is_absolute() || program.contains('/') {
+        return if p.is_file() {
+            Some(p.to_path_buf())
+        } else {
+            None
+        };
+    }
+    let path = std::env::var_os("PATH")?;
+    for dir in std::env::split_paths(&path) {
+        let candidate = dir.join(program);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        #[cfg(windows)]
+        {
+            let exe = dir.join(format!("{program}.exe"));
+            if exe.is_file() {
+                return Some(exe);
+            }
+        }
+    }
+    None
+}
+
+/// Interpreter inferred from the script extension, unless the user set one.
+pub fn detect_interpreter(opts: &StartOptions) -> Result<Option<String>, String> {
+    if opts.shell {
+        return Ok(Some("/bin/sh".to_string()));
+    }
+    if let Some(explicit) = &opts.interpreter {
+        let trimmed = explicit.trim();
+        if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("none") {
+            return Ok(None);
+        }
+        if which(trimmed).is_none() {
+            return Err(format!(
+                "interpreter `{trimmed}` was not found on PATH; install it or pass `--interpreter none`"
+            ));
+        }
+        return Ok(Some(trimmed.to_string()));
+    }
+    let script = opts.script.trim();
+    let ext = Path::new(script)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let candidate = match ext.as_str() {
+        "js" | "mjs" | "cjs" => "node",
+        "ts" | "mts" | "cts" => {
+            if which("tsx").is_some() {
+                "tsx"
+            } else if which("ts-node").is_some() {
+                "ts-node"
+            } else {
+                return Err(format!(
+                    "cannot run {script}: install `tsx` or `ts-node`, or pass `--interpreter`"
+                ));
+            }
+        }
+        "py" => "python3",
+        "sh" | "bash" => "bash",
+        "rb" => "ruby",
+        "php" => "php",
+        "pl" | "pm" => "perl",
+        _ => return Ok(None),
+    };
+    if which(candidate).is_none() {
+        return Err(format!(
+            "cannot run {script}: `{candidate}` was not found on PATH (set `--interpreter` to override)"
+        ));
+    }
+    Ok(Some(candidate.to_string()))
+}
+
+pub fn is_node_interpreter(interpreter: &str) -> bool {
+    Path::new(interpreter)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| n.eq_ignore_ascii_case("node") || n.eq_ignore_ascii_case("nodejs"))
+        .unwrap_or(false)
+}
+
+/// How a process is launched.
+#[derive(Debug, Clone)]
+pub enum Launch {
+    Direct {
+        program: String,
+        args: Vec<String>,
+    },
+    NodeWrapper {
+        node: String,
+        wrapper: PathBuf,
+        script: String,
+        args: Vec<String>,
+        config: serde_json::Value,
+    },
+}
+
+pub fn resolve_cwd(opts: &StartOptions) -> PathBuf {
+    match &opts.cwd {
+        Some(cwd) if !cwd.trim().is_empty() => expand_tilde(cwd),
+        _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    }
+}
+
+pub fn resolve_script(opts: &StartOptions, cwd: &Path) -> PathBuf {
+    resolve_path(cwd, &opts.script)
+}
+
+/// Choose direct execution or the embedded Node wrapper.
+pub fn plan_launch(
+    opts: &StartOptions,
+    interpreter: Option<&str>,
+    wrapper: &Path,
+    instances: usize,
+) -> Launch {
+    if opts.shell {
+        let mut line = opts.script.clone();
+        for arg in &opts.args {
+            line.push(' ');
+            line.push_str(&shell_quote(arg));
+        }
+        return Launch::Direct {
+            program: "/bin/sh".to_string(),
+            args: vec!["-c".to_string(), line],
+        };
+    }
+
+    let needs_wrapper = opts.exec_mode.is_cluster()
+        || opts.wait_ready
+        || opts.shutdown_with_message
+        || opts.watch.is_on() && false;
+
+    if let Some(interp) = interpreter {
+        if is_node_interpreter(interp) && needs_wrapper {
+            let mut args = Vec::new();
+            args.extend(opts.interpreter_args.iter().cloned());
+            let config = serde_json::json!({
+                "mode": if opts.exec_mode.is_cluster() { "cluster" } else { "fork" },
+                "instances": instances,
+                "killTimeout": opts.kill_timeout,
+                "listenTimeout": opts.listen_timeout,
+                "shutdownWithMessage": opts.shutdown_with_message,
+            });
+            return Launch::NodeWrapper {
+                node: interp.to_string(),
+                wrapper: wrapper.to_path_buf(),
+                script: resolve_script(opts, &resolve_cwd(opts))
+                    .to_string_lossy()
+                    .to_string(),
+                args: opts.args.clone(),
+                config,
+            };
+        }
+    }
+
+    match interpreter {
+        Some(interp) => {
+            let mut args = opts.interpreter_args.clone();
+            args.push(
+                resolve_script(opts, &resolve_cwd(opts))
+                    .to_string_lossy()
+                    .to_string(),
+            );
+            args.extend(opts.args.iter().cloned());
+            Launch::Direct {
+                program: interp.to_string(),
+                args,
+            }
+        }
+        None => Launch::Direct {
+            program: resolve_script(opts, &resolve_cwd(opts))
+                .to_string_lossy()
+                .to_string(),
+            args: opts.args.clone(),
+        },
+    }
+}
+
+pub fn shell_quote(arg: &str) -> String {
+    if arg.is_empty() {
+        return "''".to_string();
+    }
+    if arg
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-_./:=@,+".contains(c))
+    {
+        arg.to_string()
+    } else {
+        format!("'{}'", arg.replace('\'', "'\\''"))
+    }
+}
+
+/// Environment additions handed to the child (the daemon's own environment is
+/// inherited and merged by the OS).
+pub fn injected_env(
+    paths: &Paths,
+    opts: &StartOptions,
+    id: i64,
+    instance: usize,
+    extra: &BTreeMap<String, String>,
+    selected_env: Option<&str>,
+) -> BTreeMap<String, String> {
+    let mut env = opts.merge_env(selected_env);
+    for (k, v) in extra {
+        env.insert(k.clone(), v.clone());
+    }
+    let home = paths.home().display().to_string();
+    let name = opts.app_name();
+    env.insert("FERRITE_HOME".into(), home.clone());
+    env.insert("PM2_HOME".into(), home);
+    env.insert("FERRITE_ID".into(), id.to_string());
+    env.insert("pm_id".into(), id.to_string());
+    env.insert("FERRITE_NAME".into(), name.clone());
+    env.insert("name".into(), name);
+    env.insert("FERRITE_INSTANCE_ID".into(), instance.to_string());
+    env.insert("PM2_USAGE".into(), "true".into());
+    env.insert(opts.instance_var().to_string(), instance.to_string());
+    if let Some(var) = &opts.increment_var {
+        if let Some(current) = env.get(var).and_then(|v| v.trim().parse::<i64>().ok()) {
+            env.insert(var.clone(), (current + instance as i64).to_string());
+        }
+    }
+    if !opts.filter_env.is_empty() {
+        let patterns = opts.filter_env.clone();
+        env.retain(|k, _| !patterns.iter().any(|p| filter_matches(p, k)));
+    }
+    env
+}
+
+fn filter_matches(pattern: &str, key: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(prefix) => key.starts_with(prefix),
+        None => pattern == key,
+    }
+}
+
+/// Build the child command, in its own session so the whole tree can be
+/// signalled.
+pub fn build_command(
+    opts: &StartOptions,
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+    launch: &Launch,
+) -> io::Result<Command> {
+    let mut cmd = match launch {
+        Launch::Direct { program, args } => {
+            let mut c = Command::new(program);
+            c.args(args);
+            c
+        }
+        Launch::NodeWrapper {
+            node,
+            wrapper,
+            script,
+            args,
+            config,
+        } => {
+            let mut c = Command::new(node);
+            c.arg(wrapper).arg(script).args(args);
+            c.env(
+                "FE_WRAPPER_CONFIG",
+                serde_json::to_string(config).unwrap_or_else(|_| "{}".into()),
+            );
+            c
+        }
+    };
+    cmd.current_dir(cwd);
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    #[cfg(unix)]
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let _ = opts;
+    Ok(cmd)
+}
+
+/// Send a signal to a whole process group. Returns false when the group is
+/// already gone.
+pub fn signal_group(pgid: i32, sig: i32) -> bool {
+    if pgid <= 1 {
+        return false;
+    }
+    unsafe { libc::killpg(pgid, sig) == 0 }
+}
+
+pub fn signal_pid(pid: i32, sig: i32) -> bool {
+    if pid <= 1 {
+        return false;
+    }
+    unsafe { libc::kill(pid, sig) == 0 }
+}
+
+/// Dump the daemon's own environment (used for `--update-env`).
+pub fn current_env() -> BTreeMap<String, String> {
+    std::env::vars().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrite_proto::config::ExecMode;
+
+    #[test]
+    fn shell_quoting() {
+        assert_eq!(shell_quote("plain"), "plain");
+        assert_eq!(shell_quote("a b"), "'a b'");
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+    }
+
+    #[test]
+    fn detected_interpreter_for_known_extensions() {
+        let opts = StartOptions::new("app.py");
+        match detect_interpreter(&opts) {
+            Ok(Some(i)) => assert_eq!(i, "python3"),
+            Ok(None) => panic!("expected python3"),
+            Err(_) => panic!("python3 should be present on this machine"),
+        }
+        let opts = StartOptions::new("run");
+        assert_eq!(detect_interpreter(&opts).unwrap(), None);
+        let mut opts = StartOptions::new("app.js");
+        opts.interpreter = Some("none".into());
+        assert_eq!(detect_interpreter(&opts).unwrap(), None);
+    }
+
+    #[test]
+    fn env_injection_includes_aliases() {
+        let paths = Paths::at("/tmp/ferrite-env-test");
+        let mut opts = StartOptions::new("api.js");
+        opts.name = Some("api".into());
+        opts.env.insert("PORT".into(), "3000".into());
+        opts.increment_var = Some("PORT".into());
+        let env = injected_env(&paths, &opts, 4, 2, &BTreeMap::new(), None);
+        assert_eq!(env.get("pm_id").unwrap(), "4");
+        assert_eq!(env.get("FERRITE_ID").unwrap(), "4");
+        assert_eq!(env.get("PM2_HOME").unwrap(), paths.home().to_str().unwrap());
+        assert_eq!(env.get("PORT").unwrap(), "3002");
+        assert_eq!(env.get("NODE_APP_INSTANCE").unwrap(), "2");
+    }
+
+    #[test]
+    fn filter_env_strips_prefixes() {
+        let paths = Paths::at("/tmp/ferrite-env-test2");
+        let mut opts = StartOptions::new("a.js");
+        opts.env.insert("SECRET_TOKEN".into(), "x".into());
+        opts.env.insert("PUBLIC".into(), "y".into());
+        opts.filter_env = vec!["SECRET_*".into()];
+        let env = injected_env(&paths, &opts, 1, 0, &BTreeMap::new(), None);
+        assert!(!env.contains_key("SECRET_TOKEN"));
+        assert!(env.contains_key("PUBLIC"));
+    }
+
+    #[test]
+    fn cluster_node_uses_wrapper() {
+        let mut opts = StartOptions::new("server.js");
+        opts.exec_mode = ExecMode::Cluster;
+        let launch = plan_launch(&opts, Some("node"), Path::new("/tmp/w.js"), 2);
+        match launch {
+            Launch::NodeWrapper { config, .. } => {
+                assert_eq!(config["mode"], "cluster");
+                assert_eq!(config["instances"], 2);
+            }
+            other => panic!("expected wrapper, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fork_node_runs_directly() {
+        let opts = StartOptions::new("server.js");
+        let launch = plan_launch(&opts, Some("node"), Path::new("/tmp/w.js"), 1);
+        match launch {
+            Launch::Direct { program, args } => {
+                assert_eq!(program, "node");
+                assert!(args[0].ends_with("server.js"));
+            }
+            other => panic!("expected direct, got {other:?}"),
+        }
+    }
+}

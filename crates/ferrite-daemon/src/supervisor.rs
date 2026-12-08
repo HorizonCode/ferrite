@@ -1,0 +1,1272 @@
+//! The per-app supervisor: launch, restart policy, log pumping, watching,
+//! cron restarts, scaling and graceful stop.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use ferrite_assets::CONTROL_SENTINEL;
+use ferrite_proto::config::{ExecMode, StartOptions};
+use ferrite_proto::cron::CronExpr;
+use ferrite_proto::events::Event;
+use ferrite_proto::paths::Paths;
+use ferrite_proto::record::{HistorySample, ProcStatus};
+use ferrite_proto::util::{format_date, now_ms};
+use serde_json::Value;
+use tokio::io::AsyncWriteExt;
+use tokio::sync::{broadcast, mpsc, oneshot, RwLock};
+
+use crate::logs::LogRegistry;
+use crate::proc::{self, Launch};
+use crate::watch::{self, WatchConfig};
+
+#[derive(Debug, Clone, Copy)]
+pub struct Exit {
+    pub pid: u32,
+    pub code: Option<i32>,
+    pub signal: Option<i32>,
+}
+
+pub enum Ctl {
+    Stop {
+        reply: oneshot::Sender<()>,
+    },
+    Restart {
+        env: Option<BTreeMap<String, String>>,
+        reply: oneshot::Sender<()>,
+    },
+    Reload {
+        graceful: bool,
+        reply: oneshot::Sender<()>,
+    },
+    Scale {
+        spec: String,
+        reply: oneshot::Sender<Result<usize, String>>,
+    },
+    Reset {
+        reply: oneshot::Sender<()>,
+    },
+    Signal {
+        sig: i32,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    Send {
+        message: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    Broadcast {
+        message: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    Trigger {
+        action: String,
+        params: Value,
+        reply: oneshot::Sender<Result<Value, String>>,
+    },
+    Delete {
+        reply: oneshot::Sender<()>,
+    },
+}
+
+pub enum Internal {
+    FileChanged,
+    MemoryLimit,
+    CronRestart,
+    Wrapper(Value),
+}
+
+#[derive(Clone, Debug)]
+pub struct Snapshot {
+    pub status: ProcStatus,
+    pub pid: Option<u32>,
+    pub pids: Vec<u32>,
+    pub restart_count: u32,
+    pub unstable_restarts: u32,
+    pub created_at: i64,
+    pub started_at: Option<Instant>,
+    pub cpu: f64,
+    pub memory: u64,
+    pub exit_code: Option<i32>,
+    pub exit_signal: Option<String>,
+    pub out_log: PathBuf,
+    pub err_log: PathBuf,
+    pub pid_path: PathBuf,
+    pub history: Vec<HistorySample>,
+    pub wrapper_pid: Option<u32>,
+    pub last_start: Option<Instant>,
+    /// Desired instance count after a runtime `scale`; `None` means use the
+    /// start options.
+    pub instances: Option<usize>,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Snapshot {
+            status: ProcStatus::Stopped,
+            pid: None,
+            pids: Vec::new(),
+            restart_count: 0,
+            unstable_restarts: 0,
+            created_at: now_ms(),
+            started_at: None,
+            cpu: 0.0,
+            memory: 0,
+            exit_code: None,
+            exit_signal: None,
+            out_log: PathBuf::new(),
+            err_log: PathBuf::new(),
+            pid_path: PathBuf::new(),
+            history: Vec::new(),
+            wrapper_pid: None,
+            last_start: None,
+            instances: None,
+        }
+    }
+}
+
+struct Running {
+    pid: u32,
+    stdin: Option<tokio::process::ChildStdin>,
+    started: Instant,
+    is_wrapper: bool,
+}
+
+pub struct Supervisor {
+    pub id: i64,
+    pub opts: StartOptions,
+    pub namespace: String,
+    pub paths: Paths,
+    pub events: broadcast::Sender<Event>,
+    pub snap: Arc<RwLock<Snapshot>>,
+    pub shutdown: broadcast::Receiver<()>,
+    pub logs: Arc<LogRegistry>,
+    pub wrapper_path: PathBuf,
+    pub selected_env: Option<String>,
+    pub env_display: BTreeMap<String, String>,
+    /// True for Node cluster apps: one wrapper primary owns all workers.
+    pub node_cluster: bool,
+    /// Set by `run` so spawned log pumps can forward wrapper control lines.
+    pub int_tx: Option<mpsc::Sender<Internal>>,
+}
+
+enum Action {
+    Ctl(Ctl),
+    Internal(Internal),
+    Exit(Exit),
+    Timer,
+    TriggerTimeout,
+    Shutdown,
+}
+
+async fn sleep_until_opt(deadline: Option<Instant>) {
+    match deadline {
+        Some(d) => tokio::time::sleep_until(tokio::time::Instant::from_std(d)).await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+impl Supervisor {
+    fn name(&self) -> String {
+        self.opts.app_name()
+    }
+
+    fn event(
+        &self,
+        name: &str,
+        pid: Option<u32>,
+        code: Option<i32>,
+        signal: Option<String>,
+        message: Option<String>,
+    ) {
+        let _ = self.events.send(Event::Process {
+            id: self.id,
+            name: self.name(),
+            event: name.to_string(),
+            pid,
+            code,
+            signal,
+            message,
+        });
+    }
+
+    async fn set_status(&self, status: ProcStatus, pid: Option<u32>) {
+        {
+            let mut snap = self.snap.write().await;
+            snap.status = status;
+            match status {
+                ProcStatus::Stopped | ProcStatus::Errored => {
+                    snap.pid = None;
+                    snap.pids.clear();
+                    snap.started_at = None;
+                    snap.cpu = 0.0;
+                    snap.memory = 0;
+                }
+                ProcStatus::Online | ProcStatus::Launching | ProcStatus::OneLaunchStatus => {
+                    if let Some(pid) = pid {
+                        snap.pid = Some(pid);
+                    }
+                }
+                ProcStatus::Stopping => {}
+            }
+        }
+        let event = match status {
+            ProcStatus::Online => "online",
+            ProcStatus::Stopped => "stop",
+            ProcStatus::Errored => "error",
+            ProcStatus::Stopping => "stopping",
+            ProcStatus::Launching => "launching",
+            ProcStatus::OneLaunchStatus => "one-launch-status",
+        };
+        self.event(event, pid, None, None, None);
+    }
+
+    /// Write a supervisor message into the app's error log.
+    async fn log_internal(&self, message: &str) {
+        let snap = self.snap.read().await;
+        let path = if snap.err_log.as_os_str().is_empty() {
+            self.paths
+                .logs_dir()
+                .join(format!("{}-error.log", self.name()))
+        } else {
+            snap.err_log.clone()
+        };
+        drop(snap);
+        let line = format!(
+            "{} ferrite: {message}\n",
+            format_date("%Y-%m-%dT%H:%M:%S", &chrono::Local::now())
+        );
+        self.logs.write(&path, line.as_bytes()).await;
+    }
+
+    fn log_prefix(&self) -> Option<String> {
+        if let Some(fmt) = &self.opts.log_date_format {
+            return Some(fmt.clone());
+        }
+        if self.opts.time {
+            return Some("YYYY-MM-DD HH:mm:ss.SSS".to_string());
+        }
+        None
+    }
+
+    fn instance_log_paths(&self, instance: usize, instances: usize) -> (PathBuf, PathBuf) {
+        if let Some(combined) = &self.opts.log_file {
+            if !combined.is_empty() {
+                let cwd = proc::resolve_cwd(&self.opts);
+                let p = ferrite_proto::util::resolve_path(&cwd, combined);
+                return (p.clone(), p);
+            }
+        }
+        let cwd = proc::resolve_cwd(&self.opts);
+        let per_instance = self.opts.exec_mode.is_cluster()
+            && !self.node_cluster
+            && instances > 1
+            && !self.opts.merge_logs;
+        let default_suffix = if per_instance { Some(instance) } else { None };
+        let (def_out, def_err) = self.paths.log_paths(&self.name(), default_suffix);
+        let out = match &self.opts.out_file {
+            Some(f) if !f.is_empty() => ferrite_proto::util::resolve_path(&cwd, f),
+            _ => def_out,
+        };
+        let err = match &self.opts.error_file {
+            Some(f) if !f.is_empty() => ferrite_proto::util::resolve_path(&cwd, f),
+            _ => def_err,
+        };
+        (out, err)
+    }
+
+    pub async fn run(
+        mut self,
+        mut ctl: mpsc::Receiver<Ctl>,
+        int_tx: mpsc::Sender<Internal>,
+        mut int_rx: mpsc::Receiver<Internal>,
+    ) {
+        let (exit_tx, mut exit_rx) = mpsc::channel::<Exit>(128);
+        self.int_tx = Some(int_tx.clone());
+
+        let mut running: Vec<Running> = Vec::new();
+        let mut next_start: Option<Instant> = None;
+        let mut backoff_attempt: u32 = 0;
+        let mut trigger_reply: Option<oneshot::Sender<Result<Value, String>>> = None;
+        let mut trigger_deadline: Option<Instant> = None;
+
+        // File watcher.
+        if self.opts.watch.is_on() {
+            let cwd = proc::resolve_cwd(&self.opts);
+            let roots: Vec<PathBuf> = self
+                .opts
+                .watch
+                .paths()
+                .into_iter()
+                .map(|p| ferrite_proto::util::resolve_path(&cwd, &p))
+                .collect();
+            let mut ignore = vec![
+                "node_modules".to_string(),
+                ".git".to_string(),
+                ".svg".to_string(),
+                "*.log".to_string(),
+                self.paths.logs_dir().to_string_lossy().to_string(),
+                self.paths.pids_dir().to_string_lossy().to_string(),
+            ];
+            ignore.extend(self.opts.ignore_watch.iter().cloned());
+            let cfg = WatchConfig {
+                roots,
+                ignore,
+                delay: Duration::from_millis(self.opts.watch_delay.max(50)),
+            };
+            tokio::spawn(watch::run(cfg, int_tx.clone()));
+        }
+
+        // Cron restart.
+        if let Some(expr) = self.opts.cron_restart.clone() {
+            tokio::spawn(cron_loop(expr, int_tx.clone()));
+        }
+
+        self.start_all(&mut running, &exit_tx, &mut int_rx, None)
+            .await;
+
+        loop {
+            let action = tokio::select! {
+                biased;
+                _ = self.shutdown.recv() => Action::Shutdown,
+                maybe = ctl.recv() => match maybe { Some(m) => Action::Ctl(m), None => Action::Shutdown },
+                maybe = int_rx.recv() => match maybe { Some(m) => Action::Internal(m), None => Action::Shutdown },
+                maybe = exit_rx.recv() => match maybe { Some(m) => Action::Exit(m), None => Action::Shutdown },
+                _ = sleep_until_opt(next_start) => Action::Timer,
+                _ = sleep_until_opt(trigger_deadline) => Action::TriggerTimeout,
+            };
+
+            match action {
+                Action::Shutdown => {
+                    self.stop_all(&mut running, &mut exit_rx).await;
+                    break;
+                }
+                Action::TriggerTimeout => {
+                    trigger_deadline = None;
+                    if let Some(reply) = trigger_reply.take() {
+                        let _ = reply.send(Err("trigger timed out".into()));
+                    }
+                }
+                Action::Timer => {
+                    next_start = None;
+                    self.start_all(&mut running, &exit_tx, &mut int_rx, None)
+                        .await;
+                    trigger_deadline = None;
+                }
+                Action::Internal(internal) => match internal {
+                    Internal::FileChanged => {
+                        self.log_internal("file change detected, restarting").await;
+                        self.restart(&mut running, &mut exit_rx, &exit_tx, &mut int_rx, None)
+                            .await;
+                    }
+                    Internal::MemoryLimit => {
+                        self.log_internal("memory limit exceeded, restarting").await;
+                        self.restart(&mut running, &mut exit_rx, &exit_tx, &mut int_rx, None)
+                            .await;
+                    }
+                    Internal::CronRestart => {
+                        self.log_internal("cron restart triggered").await;
+                        self.restart(&mut running, &mut exit_rx, &exit_tx, &mut int_rx, None)
+                            .await;
+                    }
+                    Internal::Wrapper(value) => {
+                        let kind = value.get("t").and_then(|v| v.as_str()).unwrap_or("");
+                        match kind {
+                            "msg" => {
+                                let data = value.get("data").cloned().unwrap_or(Value::Null);
+                                if data.get("type").and_then(|v| v.as_str()) == Some("ready") {
+                                    let mut snap = self.snap.write().await;
+                                    snap.status = ProcStatus::Online;
+                                }
+                                let _ = self.events.send(Event::Msg {
+                                    id: self.id,
+                                    name: self.name(),
+                                    data,
+                                });
+                            }
+                            "trigger-reply" => {
+                                trigger_deadline = None;
+                                if let Some(reply) = trigger_reply.take() {
+                                    let error = value
+                                        .get("error")
+                                        .and_then(|v| v.as_str())
+                                        .map(str::to_string);
+                                    match error {
+                                        Some(e) => {
+                                            let _ = reply.send(Err(e));
+                                        }
+                                        None => {
+                                            let _ = reply.send(Ok(value
+                                                .get("data")
+                                                .cloned()
+                                                .unwrap_or(Value::Null)));
+                                        }
+                                    }
+                                }
+                            }
+                            "wrapper" => {
+                                if let Some(pid) = value.get("childPid").and_then(|v| v.as_u64()) {
+                                    self.snap.write().await.wrapper_pid = Some(pid as u32);
+                                }
+                            }
+                            "error" => {
+                                if let Some(message) = value.get("message").and_then(|v| v.as_str())
+                                {
+                                    self.log_internal(message).await;
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                },
+                Action::Exit(exit) => {
+                    let index = running.iter().position(|r| r.pid == exit.pid);
+                    let Some(index) = index else { continue };
+                    let child = running.remove(index);
+                    let uptime = child.started.elapsed();
+                    self.record_exit(&exit).await;
+                    if running.is_empty() {
+                        self.on_all_exited(
+                            uptime,
+                            exit.code,
+                            &mut next_start,
+                            &mut backoff_attempt,
+                        )
+                        .await;
+                    }
+                }
+                Action::Ctl(msg) => match msg {
+                    Ctl::Stop { reply } => {
+                        self.stop_all(&mut running, &mut exit_rx).await;
+                        let _ = reply.send(());
+                    }
+                    Ctl::Delete { reply } => {
+                        self.stop_all(&mut running, &mut exit_rx).await;
+                        let _ = reply.send(());
+                        break;
+                    }
+                    Ctl::Restart { env, reply } => {
+                        self.restart(&mut running, &mut exit_rx, &exit_tx, &mut int_rx, env)
+                            .await;
+                        let _ = reply.send(());
+                    }
+                    Ctl::Reload { graceful, reply } => {
+                        self.reload(&mut running, &mut exit_rx, &exit_tx, &mut int_rx, graceful)
+                            .await;
+                        let _ = reply.send(());
+                    }
+                    Ctl::Scale { spec, reply } => {
+                        let result = self
+                            .scale(&mut running, &spec, &exit_tx, &mut exit_rx, &mut int_rx)
+                            .await;
+                        let _ = reply.send(result);
+                    }
+                    Ctl::Reset { reply } => {
+                        {
+                            let mut snap = self.snap.write().await;
+                            snap.restart_count = 0;
+                            snap.unstable_restarts = 0;
+                            snap.created_at = now_ms();
+                            snap.exit_code = None;
+                            snap.exit_signal = None;
+                            snap.history.clear();
+                        }
+                        let _ = reply.send(());
+                    }
+                    Ctl::Signal { sig, reply } => {
+                        let mut result = Err("app is not running".to_string());
+                        for child in &running {
+                            if proc::signal_group(child.pid as i32, sig)
+                                || proc::signal_pid(child.pid as i32, sig)
+                            {
+                                result = Ok(());
+                            }
+                        }
+                        let _ = reply.send(result);
+                    }
+                    Ctl::Send { message, reply } => {
+                        if self.node_cluster && !running.is_empty() {
+                            let _ = reply.send(Err(
+                                "`send` writes to stdin, which Node cluster workers share; use \
+                                 `fe trigger` for actions"
+                                    .to_string(),
+                            ));
+                            continue;
+                        }
+                        let mut result = Err("app is not running".to_string());
+                        if let Some(child) = running.first_mut() {
+                            if let Some(stdin) = child.stdin.as_mut() {
+                                // Wrapper apps read JSON control lines on stdin;
+                                // the wrapper forwards the message to the app.
+                                let line = if child.is_wrapper {
+                                    format!(
+                                        "{}\n",
+                                        serde_json::json!({"cmd": "send", "message": message})
+                                    )
+                                } else {
+                                    format!("{message}\n")
+                                };
+                                result = match stdin.write_all(line.as_bytes()).await {
+                                    Ok(_) => {
+                                        let _ = stdin.flush().await;
+                                        Ok(())
+                                    }
+                                    Err(e) => Err(format!("cannot write to app stdin: {e}")),
+                                };
+                            } else {
+                                result = Err("app has no writable stdin".to_string());
+                            }
+                        }
+                        let _ = reply.send(result);
+                    }
+                    Ctl::Broadcast { message, reply } => {
+                        let result = if running.is_empty() {
+                            Err("app is not running".to_string())
+                        } else if self.node_cluster {
+                            // Cluster workers share stdin, so one line would be
+                            // read by only one worker. Broadcast over the
+                            // wrapper's IPC channel instead.
+                            match running.first_mut() {
+                                Some(child) if child.is_wrapper => {
+                                    if let Some(stdin) = child.stdin.as_mut() {
+                                        let line = format!(
+                                            "{}\n",
+                                            serde_json::json!({
+                                                "cmd": "broadcast",
+                                                "message": &message
+                                            })
+                                        );
+                                        match stdin.write_all(line.as_bytes()).await {
+                                            Ok(_) => {
+                                                let _ = stdin.flush().await;
+                                                Ok(())
+                                            }
+                                            Err(e) => {
+                                                Err(format!("cannot write to app stdin: {e}"))
+                                            }
+                                        }
+                                    } else {
+                                        Err("app has no writable stdin".to_string())
+                                    }
+                                }
+                                _ => Err("cluster app has no Node wrapper to broadcast through"
+                                    .to_string()),
+                            }
+                        } else {
+                            let mut delivered = 0usize;
+                            let mut last_error = None;
+                            for child in running.iter_mut() {
+                                let line = if child.is_wrapper {
+                                    format!(
+                                        "{}\n",
+                                        serde_json::json!({"cmd": "send", "message": &message})
+                                    )
+                                } else {
+                                    format!("{message}\n")
+                                };
+                                let Some(stdin) = child.stdin.as_mut() else {
+                                    continue;
+                                };
+                                match stdin.write_all(line.as_bytes()).await {
+                                    Ok(_) => {
+                                        let _ = stdin.flush().await;
+                                        delivered += 1;
+                                    }
+                                    Err(e) => last_error = Some(e),
+                                }
+                            }
+                            match (delivered, last_error) {
+                                (0, Some(e)) => Err(format!("cannot write to app stdin: {e}")),
+                                (0, None) => Err("app has no writable stdin".to_string()),
+                                _ => Ok(()),
+                            }
+                        };
+                        let _ = reply.send(result);
+                    }
+                    Ctl::Trigger {
+                        action,
+                        params,
+                        reply,
+                    } => {
+                        let mut sent = false;
+                        if let Some(child) = running.first_mut() {
+                            if child.is_wrapper {
+                                if let Some(stdin) = child.stdin.as_mut() {
+                                    let line = format!(
+                                        "{}\n",
+                                        serde_json::json!({
+                                            "cmd": "trigger",
+                                            "action": action,
+                                            "params": params
+                                        })
+                                    );
+                                    if stdin.write_all(line.as_bytes()).await.is_ok() {
+                                        let _ = stdin.flush().await;
+                                        sent = true;
+                                    }
+                                }
+                            }
+                        }
+                        if sent {
+                            trigger_reply = Some(reply);
+                            trigger_deadline = Some(Instant::now() + Duration::from_secs(5));
+                        } else {
+                            let _ = reply.send(Err(format!(
+                                "`{}` was not started with the Node IPC wrapper; triggers require a Node app",
+                                self.name()
+                            )));
+                        }
+                    }
+                },
+            }
+        }
+
+        // Leave the registry in a clean state.
+        self.set_status(ProcStatus::Stopped, None).await;
+    }
+
+    async fn record_exit(&self, exit: &Exit) {
+        {
+            let mut snap = self.snap.write().await;
+            snap.exit_code = exit.code;
+            snap.exit_signal = exit.signal.map(ferrite_proto::util::signal_name);
+            snap.started_at = None;
+            snap.pid = None;
+            snap.pids.clear();
+        }
+        self.event(
+            "exit",
+            Some(exit.pid),
+            exit.code,
+            exit.signal.map(ferrite_proto::util::signal_name),
+            None,
+        );
+    }
+
+    async fn on_all_exited(
+        &mut self,
+        uptime: Duration,
+        code: Option<i32>,
+        next_start: &mut Option<Instant>,
+        backoff_attempt: &mut u32,
+    ) {
+        let uptime_ms = uptime.as_millis() as u64;
+        let exit_code = code.unwrap_or(-1);
+        if !self.opts.autorestart || self.opts.stop_exit_codes.contains(&exit_code) {
+            self.set_status(ProcStatus::Stopped, None).await;
+            self.event(
+                "stop",
+                None,
+                code,
+                None,
+                Some("autorestart disabled or exit code in stop_exit_codes".into()),
+            );
+            return;
+        }
+
+        let unstable = uptime_ms < self.opts.min_uptime;
+        if unstable {
+            self.snap.write().await.unstable_restarts += 1;
+        }
+        let unstable_count = self.snap.read().await.unstable_restarts;
+        if unstable_count > self.opts.max_restarts {
+            self.set_status(ProcStatus::Errored, None).await;
+            self.log_internal(&format!(
+                "app exceeded max_restarts ({}), not restarting",
+                self.opts.max_restarts
+            ))
+            .await;
+            self.event(
+                "error",
+                None,
+                code,
+                None,
+                Some(format!(
+                    "exceeded max_restarts ({})",
+                    self.opts.max_restarts
+                )),
+            );
+            return;
+        }
+
+        let delay = match self.opts.exp_backoff_restart_delay {
+            Some(exp) if exp > 0 => {
+                if uptime.as_secs() >= 30 {
+                    *backoff_attempt = 0;
+                }
+                let shift = (*backoff_attempt).min(10);
+                *backoff_attempt += 1;
+                exp.saturating_mul(1u64 << shift).min(15_000)
+            }
+            _ => {
+                if uptime.as_secs() >= 30 {
+                    *backoff_attempt = 0;
+                }
+                self.opts.restart_delay
+            }
+        };
+
+        self.snap.write().await.restart_count += 1;
+        self.event("restart", None, code, None, None);
+        *next_start = Some(Instant::now() + Duration::from_millis(delay.max(1)));
+        self.set_status(ProcStatus::Launching, None).await;
+    }
+
+    async fn restart(
+        &mut self,
+        running: &mut Vec<Running>,
+        exit_rx: &mut mpsc::Receiver<Exit>,
+        exit_tx: &mpsc::Sender<Exit>,
+        int_rx: &mut mpsc::Receiver<Internal>,
+        env: Option<BTreeMap<String, String>>,
+    ) {
+        self.stop_all(running, exit_rx).await;
+        // `--update-env` values are applied last so they win over the
+        // ecosystem `env`/`env_<name>` blocks.
+        let env_override = env.clone();
+        if let Some(env) = env {
+            for (k, v) in &env {
+                self.opts.env.insert(k.clone(), v.clone());
+            }
+            let selected = self.selected_env.clone();
+            self.env_display = proc::injected_env(
+                &self.paths,
+                &self.opts,
+                self.id,
+                0,
+                &BTreeMap::new(),
+                selected.as_deref(),
+            );
+        }
+        self.snap.write().await.restart_count += 1;
+        self.start_all(running, exit_tx, int_rx, env_override).await;
+    }
+
+    async fn reload(
+        &mut self,
+        running: &mut Vec<Running>,
+        exit_rx: &mut mpsc::Receiver<Exit>,
+        exit_tx: &mpsc::Sender<Exit>,
+        int_rx: &mut mpsc::Receiver<Internal>,
+        _graceful: bool,
+    ) {
+        if self.opts.exec_mode.is_cluster() {
+            let mut sent = false;
+            if let Some(child) = running.first_mut() {
+                if child.is_wrapper {
+                    if let Some(stdin) = child.stdin.as_mut() {
+                        let line = "{\"cmd\":\"reload\"}\n";
+                        if stdin.write_all(line.as_bytes()).await.is_ok() {
+                            let _ = stdin.flush().await;
+                            sent = true;
+                        }
+                    }
+                }
+            }
+            if sent {
+                let wait = self.opts.listen_timeout.max(100);
+                tokio::time::sleep(Duration::from_millis(wait)).await;
+                self.snap.write().await.restart_count += 1;
+                self.event("restart", None, None, None, Some("rolling reload".into()));
+                return;
+            }
+            // Non-Node cluster apps: rolling restart of each instance.
+            let old = std::mem::take(running);
+            let total = old.len();
+            for instance in 0..total {
+                let replacement = self
+                    .spawn_instance(instance, total, exit_tx.clone())
+                    .await
+                    .ok();
+                if let Some(child) = replacement {
+                    if let Some(previous) = old.get(instance) {
+                        proc::signal_group(previous.pid as i32, libc::SIGINT);
+                    }
+                    running.push(child);
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            if running.is_empty() {
+                self.start_all(running, exit_tx, int_rx, None).await;
+            }
+            self.snap.write().await.restart_count += 1;
+            return;
+        }
+        self.restart(running, exit_rx, exit_tx, int_rx, None).await;
+    }
+
+    async fn scale(
+        &mut self,
+        running: &mut Vec<Running>,
+        spec: &str,
+        exit_tx: &mpsc::Sender<Exit>,
+        exit_rx: &mut mpsc::Receiver<Exit>,
+        int_rx: &mut mpsc::Receiver<Internal>,
+    ) -> Result<usize, String> {
+        if !self.opts.exec_mode.is_cluster() {
+            return Err(format!(
+                "`{}` runs in fork mode; start it with `--exec-mode cluster` to scale",
+                self.name()
+            ));
+        }
+        let current = self.opts.resolved_instances() as i64;
+        let raw = spec.trim();
+        let target = if let Some(rest) = raw.strip_prefix('+') {
+            current
+                + rest
+                    .trim()
+                    .parse::<i64>()
+                    .map_err(|_| format!("invalid scale value `{spec}`"))?
+        } else if let Some(rest) = raw.strip_prefix('-') {
+            current
+                - rest
+                    .trim()
+                    .parse::<i64>()
+                    .map_err(|_| format!("invalid scale value `{spec}`"))?
+        } else {
+            raw.parse::<i64>()
+                .map_err(|_| format!("invalid scale value `{spec}`"))?
+        };
+        if target < 1 {
+            return Err("cannot scale below one instance".into());
+        }
+        self.opts.instances = target;
+        self.snap.write().await.instances = Some(target as usize);
+
+        // Node apps delegate to the cluster primary so workers keep serving.
+        let mut delegated = false;
+        if let Some(child) = running.first_mut() {
+            if child.is_wrapper {
+                if let Some(stdin) = child.stdin.as_mut() {
+                    let line = format!("{{\"cmd\":\"scale\",\"instances\":{target}}}\n");
+                    if stdin.write_all(line.as_bytes()).await.is_ok() {
+                        let _ = stdin.flush().await;
+                        delegated = true;
+                    }
+                }
+            }
+        }
+        if !delegated {
+            // Other cluster apps are restarted with the new instance count.
+            self.restart(running, exit_rx, exit_tx, int_rx, None).await;
+        }
+        self.event(
+            "restart",
+            None,
+            None,
+            None,
+            Some(format!("scaled to {target} instance(s)")),
+        );
+        Ok(target as usize)
+    }
+
+    async fn start_all(
+        &mut self,
+        running: &mut Vec<Running>,
+        exit_tx: &mpsc::Sender<Exit>,
+        int_rx: &mut mpsc::Receiver<Internal>,
+        env_extra: Option<BTreeMap<String, String>>,
+    ) {
+        if !running.is_empty() {
+            return;
+        }
+        // A Node cluster app is one wrapper primary that forks all workers.
+        let instances = if self.node_cluster {
+            1
+        } else {
+            self.opts.resolved_instances()
+        };
+        self.set_status(ProcStatus::Launching, None).await;
+
+        let mut spawned = Vec::new();
+        for instance in 0..instances {
+            match self
+                .spawn_instance_with_env(instance, instances, exit_tx.clone(), env_extra.clone())
+                .await
+            {
+                Ok(child) => spawned.push(child),
+                Err(e) => {
+                    self.log_internal(&e).await;
+                    for child in &spawned {
+                        proc::signal_group(child.pid as i32, libc::SIGKILL);
+                    }
+                    self.set_status(ProcStatus::Errored, None).await;
+                    self.event("error", None, None, None, Some(e));
+                    return;
+                }
+            }
+        }
+
+        let first_pid = spawned.first().map(|r| r.pid);
+        {
+            let mut snap = self.snap.write().await;
+            snap.pids = spawned.iter().map(|r| r.pid).collect();
+            snap.pid = first_pid;
+            snap.started_at = Some(Instant::now());
+            snap.last_start = Some(Instant::now());
+            snap.status = ProcStatus::Online;
+        }
+        *running = spawned;
+        self.event("online", first_pid, None, None, None);
+
+        if self.opts.wait_ready {
+            let deadline = Instant::now() + Duration::from_millis(self.opts.listen_timeout.max(50));
+            loop {
+                if Instant::now() >= deadline {
+                    break;
+                }
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                match tokio::time::timeout(remaining, int_rx.recv()).await {
+                    Ok(Some(Internal::Wrapper(value))) => {
+                        let data = value.get("data").cloned().unwrap_or(Value::Null);
+                        if data.get("type").and_then(|v| v.as_str()) == Some("ready") {
+                            break;
+                        }
+                    }
+                    Ok(Some(_)) => continue,
+                    Ok(None) | Err(_) => break,
+                }
+            }
+        }
+    }
+
+    async fn spawn_instance(
+        &mut self,
+        instance: usize,
+        instances: usize,
+        exit_tx: mpsc::Sender<Exit>,
+    ) -> Result<Running, String> {
+        self.spawn_instance_with_env(instance, instances, exit_tx, None)
+            .await
+    }
+
+    async fn spawn_instance_with_env(
+        &mut self,
+        instance: usize,
+        instances: usize,
+        exit_tx: mpsc::Sender<Exit>,
+        env_extra: Option<BTreeMap<String, String>>,
+    ) -> Result<Running, String> {
+        let cwd = proc::resolve_cwd(&self.opts);
+        let interpreter = proc::detect_interpreter(&self.opts)?;
+        let launch = proc::plan_launch(
+            &self.opts,
+            interpreter.as_deref(),
+            &self.wrapper_path,
+            self.opts.resolved_instances(),
+        );
+        let is_wrapper = matches!(launch, Launch::NodeWrapper { .. });
+        let env = proc::injected_env(
+            &self.paths,
+            &self.opts,
+            self.id,
+            instance,
+            env_extra.as_ref().unwrap_or(&BTreeMap::new()),
+            self.selected_env.as_deref(),
+        );
+        let command = proc::build_command(&self.opts, &cwd, &env, &launch)
+            .map_err(|e| format!("cannot build command for `{}`: {e}", self.name()))?;
+        let mut command = tokio::process::Command::from(command);
+
+        let mut child = command.spawn().map_err(|e| {
+            format!(
+                "failed to spawn `{}` ({}): {e}",
+                self.opts.script,
+                interpreter.as_deref().unwrap_or("direct execution")
+            )
+        })?;
+
+        let pid = child
+            .id()
+            .ok_or_else(|| "spawned process has no pid".to_string())?;
+        let stdin = child.stdin.take();
+        let stdout = child.stdout.take();
+        let stderr = child.stderr.take();
+
+        tokio::spawn(async move {
+            let status = child.wait().await;
+            let (code, signal) = match status {
+                Ok(status) => {
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::process::ExitStatusExt;
+                        (status.code(), status.signal())
+                    }
+                    #[cfg(not(unix))]
+                    {
+                        (status.code(), None)
+                    }
+                }
+                Err(_) => (None, None),
+            };
+            let _ = exit_tx.send(Exit { pid, code, signal }).await;
+        });
+
+        let (out_path, err_path) = self.instance_log_paths(instance, instances);
+        let log_format = LogFormat {
+            prefix: self.log_prefix(),
+            json: self
+                .opts
+                .log_type
+                .as_deref()
+                .map(|t| t.eq_ignore_ascii_case("json"))
+                .unwrap_or(false),
+            disable: self.opts.disable_logs,
+        };
+        let name = self.name();
+        // Wrapper control lines arrive on stdout and must reach the supervisor.
+        let control = self.int_tx.clone();
+        if let Some(out) = stdout {
+            spawn_log_pump(
+                out,
+                self.logs.clone(),
+                out_path.clone(),
+                self.events.clone(),
+                self.id,
+                name.clone(),
+                false,
+                log_format.clone(),
+                control.clone(),
+            );
+        }
+        if let Some(err) = stderr {
+            spawn_log_pump(
+                err,
+                self.logs.clone(),
+                err_path.clone(),
+                self.events.clone(),
+                self.id,
+                name.clone(),
+                true,
+                log_format,
+                control,
+            );
+        }
+
+        if !self.opts.disable_logs && instance == 0 {
+            let mut snap = self.snap.write().await;
+            snap.out_log = out_path;
+            snap.err_log = err_path;
+        }
+
+        let pid_path = self.opts.pid_path(&self.paths, self.id);
+        let _ = std::fs::create_dir_all(pid_path.parent().unwrap_or(Path::new(".")));
+        let _ = std::fs::write(&pid_path, pid.to_string());
+        {
+            let mut snap = self.snap.write().await;
+            snap.pid_path = pid_path;
+            if !snap.pids.contains(&pid) {
+                snap.pids.push(pid);
+            }
+            snap.pid = snap.pids.first().copied();
+        }
+
+        Ok(Running {
+            pid,
+            stdin,
+            started: Instant::now(),
+            is_wrapper,
+        })
+    }
+
+    async fn stop_all(&mut self, running: &mut Vec<Running>, exit_rx: &mut mpsc::Receiver<Exit>) {
+        if running.is_empty() {
+            self.set_status(ProcStatus::Stopped, None).await;
+            return;
+        }
+        self.set_status(ProcStatus::Stopping, None).await;
+        let group_pids: Vec<u32> = running.iter().map(|r| r.pid).collect();
+
+        for child in running.iter_mut() {
+            if self.opts.shutdown_with_message {
+                if let Some(stdin) = child.stdin.as_mut() {
+                    let line = "{\"cmd\":\"shutdown\"}\n";
+                    let _ = stdin.write_all(line.as_bytes()).await;
+                    let _ = stdin.flush().await;
+                }
+            } else if !proc::signal_group(child.pid as i32, libc::SIGINT) {
+                proc::signal_pid(child.pid as i32, libc::SIGINT);
+            }
+        }
+
+        let mut pending: Vec<u32> = running.iter().map(|r| r.pid).collect();
+        let deadline =
+            tokio::time::Instant::now() + Duration::from_millis(self.opts.kill_timeout.max(1));
+        while !pending.is_empty() {
+            match tokio::time::timeout_at(deadline, exit_rx.recv()).await {
+                Ok(Some(exit)) => {
+                    pending.retain(|p| *p != exit.pid);
+                    self.record_exit(&exit).await;
+                }
+                _ => break,
+            }
+        }
+
+        if !pending.is_empty() {
+            for pid in &pending {
+                if !proc::signal_group(*pid as i32, libc::SIGKILL) {
+                    proc::signal_pid(*pid as i32, libc::SIGKILL);
+                }
+            }
+            let hard = tokio::time::Instant::now() + Duration::from_secs(2);
+            while !pending.is_empty() {
+                match tokio::time::timeout_at(hard, exit_rx.recv()).await {
+                    Ok(Some(exit)) => {
+                        pending.retain(|p| *p != exit.pid);
+                        self.record_exit(&exit).await;
+                    }
+                    _ => break,
+                }
+            }
+        }
+
+        // `treekill` also cleans up children that outlived the direct process
+        // (for example background jobs that ignore SIGINT).
+        if self.opts.treekill {
+            for pid in &group_pids {
+                let _ = proc::signal_group(*pid as i32, libc::SIGKILL);
+            }
+        }
+
+        let pid_path = self.opts.pid_path(&self.paths, self.id);
+        let _ = std::fs::remove_file(pid_path);
+        running.clear();
+        self.set_status(ProcStatus::Stopped, None).await;
+        self.event("stop", None, None, None, None);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[derive(Clone, Default)]
+struct LogFormat {
+    prefix: Option<String>,
+    json: bool,
+    disable: bool,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn spawn_log_pump<R>(
+    reader: R,
+    logs: Arc<LogRegistry>,
+    path: PathBuf,
+    events: broadcast::Sender<Event>,
+    id: i64,
+    name: String,
+    is_err: bool,
+    format: LogFormat,
+    control: Option<mpsc::Sender<Internal>>,
+) where
+    R: tokio::io::AsyncRead + Unpin + Send + 'static,
+{
+    tokio::spawn(async move {
+        use tokio::io::AsyncBufReadExt;
+        let mut lines = tokio::io::BufReader::new(reader);
+        let mut buf: Vec<u8> = Vec::new();
+        loop {
+            buf.clear();
+            match lines.read_until(b'\n', &mut buf).await {
+                Ok(0) => break,
+                Ok(_) => {}
+                Err(_) => break,
+            }
+            if let Some(rest) = buf.strip_prefix(CONTROL_SENTINEL.as_bytes()) {
+                if let Ok(value) = serde_json::from_slice::<Value>(rest) {
+                    if let Some(tx) = &control {
+                        let _ = tx.send(Internal::Wrapper(value)).await;
+                    }
+                }
+                continue;
+            }
+            let text = String::from_utf8_lossy(&buf)
+                .trim_end_matches(['\n', '\r'])
+                .to_string();
+            let line = if format.json {
+                format!(
+                    "{}\n",
+                    serde_json::json!({
+                        "timestamp": format_date("YYYY-MM-DD HH:mm:ss.SSS", &chrono::Local::now()),
+                        "type": if is_err { "err" } else { "out" },
+                        "process_id": id,
+                        "app_name": name,
+                        "message": text,
+                    })
+                )
+            } else {
+                match &format.prefix {
+                    Some(fmt) => format!("{}: {}\n", format_date(fmt, &chrono::Local::now()), text),
+                    None => format!("{text}\n"),
+                }
+            };
+            if !format.disable {
+                logs.write(&path, line.as_bytes()).await;
+            }
+            let event = if is_err {
+                Event::LogErr {
+                    id,
+                    name: name.clone(),
+                    line: text,
+                }
+            } else {
+                Event::LogOut {
+                    id,
+                    name: name.clone(),
+                    line: text,
+                }
+            };
+            let _ = events.send(event);
+        }
+    });
+}
+
+async fn cron_loop(expr: String, tx: mpsc::Sender<Internal>) {
+    let parsed = match CronExpr::parse(&expr) {
+        Ok(parsed) => parsed,
+        Err(_) => return,
+    };
+    loop {
+        let now = chrono::Local::now().naive_local();
+        let Some(next) = parsed.next_after(now) else {
+            return;
+        };
+        let Some(next_local) =
+            chrono::TimeZone::from_local_datetime(&chrono::Local, &next).single()
+        else {
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            continue;
+        };
+        let wait_ms =
+            (next_local.timestamp_millis() - chrono::Local::now().timestamp_millis()).max(0) as u64;
+        tokio::time::sleep(Duration::from_millis(wait_ms)).await;
+        if tx.send(Internal::CronRestart).await.is_err() {
+            return;
+        }
+    }
+}
+
+/// True when the app is expected to expose the Node IPC protocol.
+pub fn uses_ipc(opts: &StartOptions) -> bool {
+    opts.exec_mode == ExecMode::Cluster || opts.wait_ready || opts.shutdown_with_message
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ipc_detection() {
+        let mut opts = StartOptions::new("a.js");
+        assert!(!uses_ipc(&opts));
+        opts.wait_ready = true;
+        assert!(uses_ipc(&opts));
+        opts.exec_mode = ExecMode::Cluster;
+        assert!(uses_ipc(&opts));
+    }
+
+    #[test]
+    fn snapshot_defaults_are_stopped() {
+        let snap = Snapshot::default();
+        assert_eq!(snap.status, ProcStatus::Stopped);
+        assert!(snap.pid.is_none());
+        assert!(snap.history.is_empty());
+    }
+}

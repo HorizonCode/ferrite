@@ -1,0 +1,58 @@
+[
+  {
+    "name": "pm2-logrotate",
+    "namespace": "default",
+    "pm_id": 0,
+    "pm_exec_path": "/usr/local/lib/node_modules/pm2-logrotate/app.js",
+    "pm_cwd": "/root",
+    "exec_interpreter": "node",
+    "exec_mode": "fork_mode",
+    "version": "3.0.0",
+    "pmx_module": true,
+    "axm_options": {
+      "isModule": true
+    },
+    "env": {
+      "PM2_HOME": "/home/deploy/.pm2",
+      "pm_id": 0
+    },
+    "pm_out_log_path": "/home/deploy/.pm2/logs/pm2-logrotate-out.log",
+    "pm_err_log_path": "/home/deploy/.pm2/logs/pm2-logrotate-error.log"
+  },
+  {
+    "name": "pm2-server-monit",
+    "namespace": "default",
+    "pm_id": 1,
+    "pm_exec_path": "/usr/local/lib/node_modules/pm2-server-monit/app.js",
+    "pm_cwd": "/root",
+    "exec_interpreter": "node",
+    "exec_mode": "fork_mode",
+    "version": "2.0.0",
+    "axm_options": {
+      "isModule": true
+    },
+    "env": {
+      "PM2_HOME": "/home/deploy/.pm2",
+      "pm_id": 1
+    },
+    "pm_out_log_path": "/home/deploy/.pm2/logs/pm2-server-monit-out.log",
+    "pm_err_log_path": "/home/deploy/.pm2/logs/pm2-server-monit-error.log"
+  },
+  {
+    "name": "web",
+    "namespace": "default",
+    "pm_id": 2,
+    "pm_exec_path": "/srv/web/server.js",
+    "pm_cwd": "/srv/web",
+    "exec_interpreter": "node",
+    "exec_mode": "fork_mode",
+    "instances": 1,
+    "env": {
+      "NODE_ENV": "production",
+      "PM2_HOME": "/home/deploy/.pm2",
+      "pm_id": 2
+    },
+    "pm_out_log_path": "/home/deploy/.pm2/logs/web-out.log",
+    "pm_err_log_path": "/home/deploy/.pm2/logs/web-error.log"
+  }
+]

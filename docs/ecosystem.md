@@ -1,0 +1,119 @@
+# Ecosystem files
+
+Ferrite reads PM2-style ecosystem files. Supported formats and search order in
+the current directory:
+
+1. `ecosystem.config.js`, `.cjs`, `.json`, `.yaml`, `.yml`, `.toml`
+2. `ferrite.config.*`
+3. `pm2.config.*`
+4. `process.json`
+
+`.js`/`.cjs` files are evaluated with Node (`require()`), so Node must be
+installed for those; JSON, YAML and TOML files need no runtime. Any file path
+can be passed explicitly.
+
+## Schema
+
+```js
+module.exports = {
+  apps: [{
+    name: 'api',
+    script: './server.js',
+    args: '--port 3000',
+    cwd: './services/api',
+    interpreter: 'node',
+    interpreter_args: '--max-old-space-size=512',
+    exec_mode: 'cluster',        // fork | cluster
+    instances: 'max',            // number | max | 0 | negative
+    namespace: 'production',
+
+    autorestart: true,
+    max_restarts: 16,
+    min_uptime: '2s',
+    restart_delay: 1000,
+    exp_backoff_restart_delay: 100,
+    stop_exit_codes: [0],
+    max_memory_restart: '300M',
+    cron_restart: '0 0 * * *',
+    kill_timeout: 1600,
+    treekill: true,
+
+    wait_ready: true,
+    listen_timeout: 5000,
+    shutdown_with_message: false,
+
+    watch: ['src', 'config'],
+    ignore_watch: ['node_modules', 'logs'],
+    watch_delay: 1000,
+
+    out_file: './logs/api.out',
+    error_file: './logs/api.err',
+    merge_logs: true,
+    log_date_format: 'YYYY-MM-DD HH:mm:ss Z',
+    time: false,
+    log_type: 'json',
+
+    env: { NODE_ENV: 'development', PORT: 3000 },
+    env_production: { NODE_ENV: 'production', PORT: 8080 },
+    instance_var: 'NODE_APP_INSTANCE',
+    increment_var: 'PORT',
+    filter_env: ['SECRET_*'],
+
+    automation: true,
+    vizion: true,
+  }],
+
+  deploy: {
+    production: {
+      user: 'deploy',
+      host: ['1.2.3.4'],
+      ref: 'origin/main',
+      repo: 'git@github.com:org/repo.git',
+      path: '/var/www/app',
+      'pre-deploy-local': '',
+      'post-deploy': 'npm ci && fe reload ecosystem.config.js --env production',
+      'pre-setup': '',
+    },
+  },
+};
+```
+
+Every key is also accepted as a CLI flag (`--max-memory-restart 300M`,
+`--exec-mode cluster`, `--watch`, ...). Unknown keys are preserved in the dump
+and reported as warnings instead of being ignored silently.
+
+## Selecting apps and environments
+
+```sh
+fe start ecosystem.config.js --only api,worker
+fe start ecosystem.config.js --env production
+fe restart ecosystem.config.js
+fe stop ecosystem.config.js
+fe delete ecosystem.config.js
+```
+
+- `--only` filters the `apps` array by name.
+- `--env <name>` merges the matching `env_<name>` block over `env`. With no
+  `--env`, `NODE_ENV` from `env` is used as-is.
+- `restart` on an ecosystem file restarts the apps that are already managed and
+  starts the ones that are not.
+- `deploy` reads the `deploy` block; see [deploy.md](deploy.md).
+
+## Environment injection
+
+Managed apps receive the daemon's environment plus, in this order:
+
+1. `env` from the ecosystem entry (or `--env` flags passed to `start`),
+2. the selected `env_<name>` block,
+3. Ferrite variables: `FERRITE_HOME`, `FERRITE_ID`, `FERRITE_NAME`,
+   `FERRITE_INSTANCE_ID`,
+4. PM2-compatible aliases: `PM2_HOME`, `pm_id`, `name`, `PM2_USAGE`,
+   `NODE_APP_INSTANCE` (plus the name configured by `instance_var`),
+5. `increment_var`: the variable's numeric base plus the instance index,
+6. `filter_env` removals (`SECRET_*` strips matching prefixes).
+
+## Validation
+
+`fe start` validates the file before starting anything and reports the file and
+entry number for schema errors (missing `script`, unknown types, invalid
+durations). Invalid cron expressions and memory sizes are rejected up front.

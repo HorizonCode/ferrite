@@ -1,0 +1,1500 @@
+//! Implementations of the `fe` commands.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use anyhow::{anyhow, bail, Context, Result};
+use ferrite_api::Client;
+use ferrite_assets::{ECOSYSTEM_JS, ECOSYSTEM_JSON, MODULE_INDEX_JS, MODULE_PACKAGE_JSON};
+use ferrite_proto::config::{GlobalConfig, StartOptions, Watch};
+use ferrite_proto::ecosystem::Ecosystem;
+use ferrite_proto::events::{Event, Subscription};
+use ferrite_proto::lock::FileLock;
+use ferrite_proto::paths::Paths;
+use ferrite_proto::pm2;
+use ferrite_proto::record::ProcessRecord;
+use ferrite_proto::rpc::{Command, Reply};
+use ferrite_proto::util::{self, shell_split};
+use ferrite_proto::{ExecMode, VERSION};
+use ferrite_startup::{detect as detect_init, InitSystem, StartupOptions};
+use serde_json::Value;
+
+use crate::render;
+use crate::{Global, StartArgs};
+
+pub async fn connect(global: &Global) -> Result<Client> {
+    if global.no_daemon {
+        let paths = Paths::new();
+        paths.ensure()?;
+        tokio::spawn(async move {
+            if let Err(error) = ferrite_daemon::server::run().await {
+                eprintln!("fe: daemon exited: {error:#}");
+            }
+        });
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if tokio::net::UnixStream::connect(paths.rpc_socket())
+                .await
+                .is_ok()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+    Client::connect().await
+}
+
+fn parse_instances(value: &str) -> Result<i64> {
+    if value.eq_ignore_ascii_case("max") {
+        return Ok(0);
+    }
+    value
+        .trim()
+        .parse::<i64>()
+        .map_err(|_| anyhow!("invalid instances value `{value}`"))
+}
+
+fn apply_flags(opts: &mut StartOptions, args: &StartArgs) -> Result<()> {
+    if let Some(name) = &args.name {
+        opts.name = Some(name.clone());
+    }
+    if let Some(instances) = &args.instances {
+        opts.instances = parse_instances(instances)?;
+    }
+    if let Some(mode) = &args.exec_mode {
+        opts.exec_mode = mode.parse::<ExecMode>().map_err(|e| anyhow!(e))?;
+    }
+    if let Some(cwd) = &args.cwd {
+        opts.cwd = Some(cwd.clone());
+    }
+    if let Some(interpreter) = &args.interpreter {
+        opts.interpreter = Some(interpreter.clone());
+    }
+    if let Some(interpreter_args) = &args.interpreter_args {
+        opts.interpreter_args = shell_split(interpreter_args);
+    }
+    if args.shell {
+        opts.shell = true;
+    }
+    if args.watch {
+        opts.watch = Watch::All;
+    }
+    if !args.ignore_watch.is_empty() {
+        opts.ignore_watch = args.ignore_watch.clone();
+    }
+    if let Some(delay) = args.watch_delay {
+        opts.watch_delay = delay;
+    }
+    if let Some(memory) = &args.max_memory_restart {
+        if util::parse_memory(memory).is_none() {
+            bail!("invalid --max-memory-restart value `{memory}`");
+        }
+        opts.max_memory_restart = Some(memory.clone());
+    }
+    if let Some(restarts) = args.max_restarts {
+        opts.max_restarts = restarts;
+    }
+    if let Some(min_uptime) = &args.min_uptime {
+        opts.min_uptime = util::parse_duration_ms(min_uptime)
+            .ok_or_else(|| anyhow!("invalid --min-uptime `{min_uptime}`"))?;
+    }
+    if let Some(delay) = args.restart_delay {
+        opts.restart_delay = delay;
+    }
+    if let Some(delay) = args.exp_backoff_restart_delay {
+        opts.exp_backoff_restart_delay = Some(delay);
+    }
+    if let Some(cron) = &args.cron_restart {
+        ferrite_proto::cron::CronExpr::parse(cron).map_err(|e| anyhow!(e))?;
+        opts.cron_restart = Some(cron.clone());
+    }
+    if args.no_autorestart {
+        opts.autorestart = false;
+    }
+    if !args.stop_exit_codes.is_empty() {
+        opts.stop_exit_codes = args.stop_exit_codes.clone();
+    }
+    if let Some(timeout) = args.kill_timeout {
+        opts.kill_timeout = timeout;
+    }
+    if args.no_treekill {
+        opts.treekill = false;
+    }
+    if args.wait_ready {
+        opts.wait_ready = true;
+    }
+    if let Some(timeout) = args.listen_timeout {
+        opts.listen_timeout = timeout;
+    }
+    if args.shutdown_with_message {
+        opts.shutdown_with_message = true;
+    }
+    if let Some(path) = &args.out_file {
+        opts.out_file = Some(path.clone());
+    }
+    if let Some(path) = &args.error_file {
+        opts.error_file = Some(path.clone());
+    }
+    if let Some(path) = &args.log_file {
+        opts.log_file = Some(path.clone());
+    }
+    if args.merge_logs {
+        opts.merge_logs = true;
+    }
+    if let Some(fmt) = &args.log_date_format {
+        opts.log_date_format = Some(fmt.clone());
+    }
+    if args.time {
+        opts.time = true;
+    }
+    if args.force {
+        opts.force = true;
+    }
+    if let Some(user) = &args.user {
+        opts.user = Some(user.clone());
+    }
+    if let Some(uid) = &args.uid {
+        opts.uid = Some(uid.clone());
+    }
+    if let Some(gid) = &args.gid {
+        opts.gid = Some(gid.clone());
+    }
+    if args.no_automation {
+        opts.automation = false;
+    }
+    if !args.args.is_empty() {
+        opts.args = args.args.clone();
+    }
+    Ok(())
+}
+
+fn looks_like_ecosystem(path: &Path) -> bool {
+    if Ecosystem::is_ecosystem_path(path) {
+        return true;
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if name.starts_with("ecosystem") || name.starts_with("pm2") || name.starts_with("ferrite") {
+        return true;
+    }
+    matches!(
+        path.extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "json" | "yaml" | "yml" | "toml"
+    )
+}
+
+fn expand_targets(targets: &[String]) -> Result<(Vec<String>, Vec<StartOptions>)> {
+    let mut tokens = Vec::new();
+    let mut apps = Vec::new();
+    for target in targets {
+        let path = Path::new(target);
+        if path.is_file() && looks_like_ecosystem(path) {
+            let eco = Ecosystem::load(path)?;
+            for app in eco.apps {
+                tokens.push(app.app_name());
+                apps.push(app);
+            }
+        } else {
+            tokens.push(target.clone());
+        }
+    }
+    Ok((tokens, apps))
+}
+
+fn filter_existing(tokens: &[String], existing: &[ProcessRecord], global: &Global) -> Vec<String> {
+    let mut keep = Vec::new();
+    for token in tokens {
+        let is_all = token.eq_ignore_ascii_case("all");
+        let is_id = token.parse::<i64>().is_ok();
+        let is_name = existing
+            .iter()
+            .any(|r| r.name == *token || r.namespace == *token);
+        if is_all || is_id || is_name {
+            keep.push(token.clone());
+        } else if !global.silent {
+            eprintln!("fe: process `{token}` is not managed, skipping");
+        }
+    }
+    keep
+}
+
+pub async fn start(args: StartArgs, global: &Global) -> Result<()> {
+    let only: Vec<String> = args
+        .only
+        .as_deref()
+        .map(|v| v.split(',').map(|s| s.trim().to_string()).collect())
+        .unwrap_or_default();
+    let mut apps: Vec<StartOptions> = Vec::new();
+
+    if args.targets.is_empty() {
+        let cwd = std::env::current_dir()?;
+        let path = Ecosystem::find_in_dir(&cwd).ok_or_else(|| {
+            anyhow!(
+                "no script or ecosystem file given, and none found in {}",
+                cwd.display()
+            )
+        })?;
+        let eco = Ecosystem::load(&path)?;
+        let mut selected = eco.select(&only);
+        for app in &mut selected {
+            apply_flags(app, &args)?;
+        }
+        apps = selected;
+    } else {
+        let mut scripts: Vec<String> = Vec::new();
+        for target in &args.targets {
+            let path = Path::new(target);
+            if path.is_file() && looks_like_ecosystem(path) {
+                let eco = Ecosystem::load(path)?;
+                let mut selected = eco.select(&only);
+                for app in &mut selected {
+                    apply_flags(app, &args)?;
+                }
+                apps.extend(selected);
+            } else {
+                scripts.push(target.clone());
+            }
+        }
+        if let Some(first) = scripts.first() {
+            let mut opts = StartOptions::new(first.clone());
+            if scripts.len() > 1 {
+                opts.args = scripts[1..].to_vec();
+            }
+            apply_flags(&mut opts, &args)?;
+            apps.push(opts);
+        }
+    }
+
+    if apps.is_empty() {
+        bail!("no app matched the request (check --only)");
+    }
+    for app in &mut apps {
+        if let Some(namespace) = &global.namespace {
+            app.namespace = namespace.clone();
+        }
+        let warnings = app.normalize();
+        for warning in warnings {
+            if !global.silent {
+                eprintln!("fe: {warning}");
+            }
+        }
+    }
+
+    let env = args.env.clone();
+    let mut client = connect(global).await?;
+    let records = client.start(apps, env, only, args.force).await?;
+    if args.json {
+        println!("{}", serde_json::to_string_pretty(&records)?);
+    } else if !global.silent {
+        render::started(&records, global.color());
+    }
+    Ok(())
+}
+
+pub async fn stop(targets: Vec<String>, global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    let (tokens, _apps) = expand_targets(&targets)?;
+    let existing = client.list_with_modules(true).await?;
+    let keep = filter_existing(&tokens, &existing, global);
+    if keep.is_empty() {
+        bail!("no matching process to stop");
+    }
+    client.stop(keep).await?;
+    if !global.silent {
+        println!("stopped");
+    }
+    Ok(())
+}
+
+pub async fn restart(targets: Vec<String>, update_env: bool, global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    let (tokens, apps) = expand_targets(&targets)?;
+    let existing = client.list_with_modules(true).await?;
+    let mut to_restart = filter_existing(&tokens, &existing, global);
+    let mut to_start = Vec::new();
+    for app in apps {
+        if existing.iter().any(|r| r.name == app.app_name()) {
+            to_restart.push(app.app_name());
+        } else {
+            to_start.push(app);
+        }
+    }
+    to_restart.sort();
+    to_restart.dedup();
+    let env = if update_env {
+        Some(std::env::vars().collect::<BTreeMap<_, _>>())
+    } else {
+        None
+    };
+    if !to_restart.is_empty() {
+        client
+            .request(Command::Restart {
+                targets: to_restart,
+                env,
+            })
+            .await?;
+    }
+    if !to_start.is_empty() {
+        client.start(to_start, None, Vec::new(), false).await?;
+    }
+    if !global.silent {
+        println!("restarted");
+    }
+    Ok(())
+}
+
+pub async fn reload(targets: Vec<String>, graceful: bool, global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    let (tokens, _apps) = expand_targets(&targets)?;
+    let existing = client.list_with_modules(true).await?;
+    let keep = filter_existing(&tokens, &existing, global);
+    if keep.is_empty() {
+        bail!("no matching process to reload");
+    }
+    client
+        .request(Command::Reload {
+            targets: keep,
+            graceful,
+        })
+        .await?;
+    if !global.silent {
+        println!("reloaded");
+    }
+    Ok(())
+}
+
+pub async fn delete(targets: Vec<String>, global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    let (tokens, _apps) = expand_targets(&targets)?;
+    let existing = client.list_with_modules(true).await?;
+    let keep = filter_existing(&tokens, &existing, global);
+    if keep.is_empty() {
+        bail!("no matching process to delete");
+    }
+    client.delete(keep).await?;
+    if !global.silent {
+        println!("deleted");
+    }
+    Ok(())
+}
+
+pub async fn scale(name: String, spec: String, global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    match client.request(Command::Scale { name, spec }).await? {
+        (Reply::Text { text }, warnings) => {
+            if !global.silent {
+                println!("{text}");
+            }
+            for warning in warnings {
+                eprintln!("fe: {warning}");
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+pub async fn reset(targets: Vec<String>, global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    client.request(Command::Reset { targets }).await?;
+    if !global.silent {
+        println!("reset");
+    }
+    Ok(())
+}
+
+pub async fn kill(global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    client.kill_daemon().await?;
+    if !global.silent {
+        println!("stopped all processes and the daemon");
+    }
+    Ok(())
+}
+
+pub async fn list(modules: bool, json: bool, global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    let records = client.list_with_modules(modules).await?;
+    if json {
+        println!("{}", serde_json::to_string(&records)?);
+    } else {
+        render::list(&records, global.color());
+    }
+    Ok(())
+}
+
+pub async fn jlist(pretty: bool, global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    let records = client.list_with_modules(true).await?;
+    if pretty {
+        println!("{}", serde_json::to_string_pretty(&records)?);
+    } else {
+        println!("{}", serde_json::to_string(&records)?);
+    }
+    Ok(())
+}
+
+pub async fn describe(targets: Vec<String>, global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    let (tokens, _apps) = expand_targets(&targets)?;
+    let records = client.describe(tokens).await?;
+    render::describe(&records, global.color());
+    Ok(())
+}
+
+pub async fn pid(name: Option<String>, global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    let records = client.list_with_modules(true).await?;
+    let mut pids = Vec::new();
+    for record in &records {
+        if let Some(name) = &name {
+            if record.name != *name {
+                continue;
+            }
+        }
+        if let Some(pid) = record.pid {
+            pids.push(pid.to_string());
+        }
+    }
+    if pids.is_empty() {
+        bail!("no running process found");
+    }
+    println!("{}", pids.join(" "));
+    Ok(())
+}
+
+pub async fn id(name: String, global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    let records = client.list_with_modules(true).await?;
+    let ids: Vec<String> = records
+        .iter()
+        .filter(|r| r.name == name)
+        .map(|r| r.id.to_string())
+        .collect();
+    if ids.is_empty() {
+        bail!("no process named `{name}`");
+    }
+    println!("{}", ids.join(" "));
+    Ok(())
+}
+
+pub async fn ping(global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    match client.request(Command::Ping).await? {
+        (Reply::Pong { .. }, _) => {
+            println!("pong");
+            Ok(())
+        }
+        _ => bail!("unexpected reply from the daemon"),
+    }
+}
+
+pub async fn report(global: &Global) -> Result<()> {
+    let paths = Paths::new();
+    println!(
+        "Ferrite {} (protocol {})",
+        VERSION,
+        ferrite_proto::PROTOCOL_VERSION
+    );
+    println!("Home:     {}", paths.home().display());
+    println!(
+        "OS:       {} {}",
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+    println!("Cores:    {}", util::available_cpus());
+    let node = std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string());
+    println!(
+        "Node:     {}",
+        node.unwrap_or_else(|| "not installed".into())
+    );
+    match connect(global).await {
+        Ok(mut client) => {
+            if let (Reply::Json { value }, _) = client.request(Command::Info).await? {
+                println!("Daemon:   running (pid {})", value["pid"]);
+                println!("Daemon up since: {}", value["started_at"]);
+                println!("Managed apps: {}", value["apps"]);
+            }
+            let records = client.list_with_modules(true).await?;
+            for record in records {
+                println!(
+                    "  [{}] {} — {} (pid {})",
+                    record.id,
+                    record.name,
+                    record.status.as_str(),
+                    record
+                        .pid
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "-".into())
+                );
+            }
+        }
+        Err(error) => println!("Daemon:   not reachable ({error})"),
+    }
+    Ok(())
+}
+
+pub async fn logs(targets: Vec<String>, global: &Global) -> Result<()> {
+    let client = connect(global).await?;
+    let mut ids = Vec::new();
+    let mut names = Vec::new();
+    for token in &targets {
+        if let Ok(id) = token.parse::<i64>() {
+            ids.push(id);
+        } else if !token.eq_ignore_ascii_case("all") {
+            names.push(token.clone());
+        }
+    }
+    let mut bus = client
+        .subscribe(Subscription::for_targets(ids, names))
+        .await?;
+    let color = global.color();
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => return Ok(()),
+            event = bus.next_event() => {
+                match event {
+                    Some(Event::LogOut { id, name, line }) => print_log(color, id, &name, &line, false),
+                    Some(Event::LogErr { id, name, line }) => print_log(color, id, &name, &line, true),
+                    Some(_) => {}
+                    None => return Ok(()),
+                }
+            }
+        }
+    }
+}
+
+fn print_log(color: bool, id: i64, name: &str, line: &str, is_err: bool) {
+    if color {
+        let prefix =
+            format!("\u{1b}[90m{id}\u{1b}[0m|\u{1b}[36m{name}\u{1b}[0m \u{1b}[90m|\u{1b}[0m");
+        if is_err {
+            eprintln!("{prefix} \u{1b}[31m{line}\u{1b}[0m");
+        } else {
+            println!("{prefix} {line}");
+        }
+    } else if is_err {
+        eprintln!("{id}|{name} | {line}");
+    } else {
+        println!("{id}|{name} | {line}");
+    }
+}
+
+pub async fn flush(targets: Vec<String>, global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    client.request(Command::Flush { targets }).await?;
+    if !global.silent {
+        println!("logs flushed");
+    }
+    Ok(())
+}
+
+pub async fn reload_logs(global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    client.request(Command::ReloadLogs).await?;
+    if !global.silent {
+        println!("log files reopened");
+    }
+    Ok(())
+}
+
+pub async fn save(global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    if let (Reply::Text { text }, _) = client.request(Command::Save).await? {
+        if !global.silent {
+            println!("{text}");
+        }
+    }
+    Ok(())
+}
+
+pub async fn resurrect(force: bool, global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    if let (Reply::Text { text }, warnings) = client.request(Command::Resurrect { force }).await? {
+        if !global.silent {
+            println!("{text}");
+        }
+        for warning in warnings {
+            eprintln!("fe: {warning}");
+        }
+    }
+    Ok(())
+}
+
+fn pm2_log_targets(paths: &Paths, app: &StartOptions) -> Vec<(PathBuf, PathBuf)> {
+    let instances = app.resolved_instances();
+    let per_instance =
+        app.exec_mode.is_cluster() && !app.is_node_cluster() && instances > 1 && !app.merge_logs;
+    if per_instance {
+        (0..instances)
+            .map(|instance| paths.log_paths(&app.app_name(), Some(instance)))
+            .collect()
+    } else {
+        vec![paths.log_paths(&app.app_name(), None)]
+    }
+}
+
+fn describe_log_plan(sources: &[pm2::LogFile], targets: &[(PathBuf, PathBuf)]) -> String {
+    if sources.is_empty() {
+        return "no PM2 log files found".to_string();
+    }
+    let out = sources
+        .iter()
+        .filter(|file| matches!(file.kind, pm2::LogKind::Out))
+        .count();
+    let err = sources.len() - out;
+    let destinations: Vec<String> = targets
+        .iter()
+        .map(|(out, err)| format!("{} / {}", out.display(), err.display()))
+        .collect();
+    format!(
+        "{out} stdout + {err} stderr file(s) -> {}",
+        destinations.join(", ")
+    )
+}
+
+fn print_import_plan(
+    app: &pm2::ImportedApp,
+    sources: &[pm2::LogFile],
+    targets: &[(PathBuf, PathBuf)],
+    no_logs: bool,
+    conflict: bool,
+    force: bool,
+) {
+    let options = &app.options;
+    println!(
+        "  {} - {}, {} instance(s)",
+        options.app_name(),
+        options.exec_mode,
+        options.resolved_instances()
+    );
+    println!("    script: {}", options.script);
+    if options.namespace != ferrite_proto::config::DEFAULT_NAMESPACE {
+        println!("    namespace: {}", options.namespace);
+    }
+    if conflict {
+        if force {
+            println!("    would replace the managed process");
+        } else {
+            println!("    would skip: already managed (use --force)");
+        }
+    } else {
+        println!("    would import");
+    }
+    if no_logs {
+        println!("    logs: disabled (--no-logs)");
+    } else {
+        println!("    logs: {}", describe_log_plan(sources, targets));
+        let missing = sources.iter().filter(|file| !file.path.exists()).count();
+        if missing > 0 {
+            println!("    warning: {missing} PM2 log file(s) do not exist and would be skipped");
+        }
+    }
+}
+
+pub async fn import_pm2(
+    source: Option<PathBuf>,
+    force: bool,
+    no_logs: bool,
+    dry_run: bool,
+    global: &Global,
+) -> Result<()> {
+    let (path, pm2_home) = match source {
+        Some(path) if path.is_dir() => (path.join("dump.pm2"), Some(path)),
+        Some(path) => {
+            let home = path.parent().map(Path::to_path_buf);
+            (path, home)
+        }
+        None => {
+            let dump = pm2::default_dump_path();
+            let home = dump.parent().map(Path::to_path_buf);
+            (dump, home)
+        }
+    };
+    let dump = pm2::load_dump(&path)?;
+    if dump.apps.is_empty() && dump.modules.is_empty() {
+        bail!("no processes saved in {}", path.display());
+    }
+
+    if !global.silent {
+        for warning in &dump.warnings {
+            eprintln!("fe: {warning}");
+        }
+        for module in &dump.modules {
+            let version = module
+                .version
+                .as_deref()
+                .map(|version| format!(" {version}"))
+                .unwrap_or_default();
+            if module.logrotate {
+                eprintln!(
+                    "fe: PM2 module `{}`{version} is not imported; Ferrite has built-in log rotation (`fe install ferrite-logrotate`, then `fe set ferrite-logrotate:max_size 10M`)",
+                    module.name
+                );
+            } else {
+                eprintln!(
+                    "fe: PM2 module `{}`{version} is not imported; Ferrite does not run PM2 modules",
+                    module.name
+                );
+            }
+        }
+    }
+
+    let mut client = if dry_run {
+        Client::connect_existing().await.ok()
+    } else {
+        Some(connect(global).await?)
+    };
+    let existing = match client.as_mut() {
+        Some(client) if !dry_run => client.list_with_modules(true).await?,
+        Some(client) => client.list_with_modules(true).await.unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let paths = Paths::new();
+    let mut to_start = Vec::new();
+    let mut skipped = 0usize;
+    let mut would_import = 0usize;
+
+    if dry_run && !global.silent {
+        println!("dry run: {}", path.display());
+        if client.is_none() {
+            println!("  daemon not running: existing processes were not checked");
+        }
+        for module in &dump.modules {
+            println!("  {} - PM2 module, would skip", module.name);
+        }
+    }
+
+    for mut app in dump.apps {
+        if let Some(namespace) = &global.namespace {
+            app.options.namespace = namespace.clone();
+        }
+        let name = app.options.app_name();
+        let conflict = existing.iter().any(|record| record.name == name);
+        let sources = if no_logs {
+            Vec::new()
+        } else {
+            pm2::collect_logs(pm2_home.as_deref(), &name, &app.logs)
+        };
+        let targets = pm2_log_targets(&paths, &app.options);
+
+        if dry_run {
+            if !global.silent {
+                print_import_plan(&app, &sources, &targets, no_logs, conflict, force);
+            }
+            if conflict && !force {
+                skipped += 1;
+            } else {
+                would_import += 1;
+            }
+            continue;
+        }
+
+        if conflict {
+            if !force {
+                skipped += 1;
+                if !global.silent {
+                    eprintln!("fe: `{name}` is already managed, skipped");
+                }
+                continue;
+            }
+            if let Some(client) = client.as_mut() {
+                client.delete(vec![name.clone()]).await?;
+            }
+        }
+
+        if !no_logs {
+            let out_targets: Vec<PathBuf> = targets.iter().map(|(out, _)| out.clone()).collect();
+            let err_targets: Vec<PathBuf> = targets.iter().map(|(_, err)| err.clone()).collect();
+            let missing = sources.iter().filter(|file| !file.path.exists()).count();
+            if missing > 0 && !global.silent {
+                eprintln!("fe: {missing} PM2 log file(s) for `{name}` are missing, skipping them");
+            }
+            match pm2::append_sources(&sources, &out_targets, &err_targets) {
+                Ok(0) => {}
+                Ok(bytes) if !global.silent => {
+                    eprintln!("fe: imported {bytes} byte(s) of logs for `{name}`");
+                }
+                Ok(_) => {}
+                Err(error) if !global.silent => {
+                    eprintln!("fe: cannot import logs for `{name}`: {error}");
+                }
+                Err(_) => {}
+            }
+        }
+        to_start.push(app.options);
+    }
+
+    if dry_run {
+        if !global.silent {
+            println!(
+                "dry run: {would_import} process(es) would be imported, {skipped} skipped, {} module(s) ignored; nothing was started or copied",
+                dump.modules.len()
+            );
+        }
+        return Ok(());
+    }
+
+    if to_start.is_empty() {
+        if !global.silent {
+            println!(
+                "imported 0 process(es) from {} ({skipped} already managed, {} module(s) ignored)",
+                path.display(),
+                dump.modules.len()
+            );
+        }
+        return Ok(());
+    }
+
+    let count = to_start.len();
+    let records = client
+        .as_mut()
+        .expect("non-dry-run import has a daemon client")
+        .start(to_start, None, Vec::new(), false)
+        .await?;
+    if !global.silent {
+        render::started(&records, global.color());
+        println!("imported {count} process(es) from {}", path.display());
+    }
+    Ok(())
+}
+
+pub async fn send_signal(signal: String, targets: Vec<String>, global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    client.send_signal(&signal, targets).await?;
+    if !global.silent {
+        println!("signal sent");
+    }
+    Ok(())
+}
+
+pub async fn send(target: String, message: String, global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    client
+        .request(Command::Send {
+            targets: vec![target],
+            message,
+        })
+        .await?;
+    Ok(())
+}
+
+pub async fn trigger(
+    target: String,
+    action: String,
+    params: Vec<String>,
+    global: &Global,
+) -> Result<()> {
+    let mut client = connect(global).await?;
+    let joined = params.join(" ");
+    let value: Value = if joined.trim().is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_str(&joined).unwrap_or(Value::String(joined))
+    };
+    match client
+        .request(Command::Trigger {
+            targets: vec![target],
+            action,
+            params: value,
+        })
+        .await?
+    {
+        (Reply::Text { text }, _) => {
+            if !global.silent {
+                println!("{text}");
+            }
+        }
+        (other, _) => println!("{other:?}"),
+    }
+    Ok(())
+}
+
+pub async fn attach(target: String, global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    let mut ids = Vec::new();
+    let mut names = Vec::new();
+    if let Ok(id) = target.parse::<i64>() {
+        ids.push(id);
+    } else {
+        names.push(target.clone());
+    }
+    let mut bus = client
+        .subscribe(Subscription::for_targets(ids, names))
+        .await?;
+    eprintln!("fe: attached to {target} — Ctrl-C detaches");
+    let (line_tx, mut line_rx) = tokio::sync::mpsc::channel::<String>(64);
+    std::thread::spawn(move || {
+        use std::io::BufRead;
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines().map_while(std::result::Result::ok) {
+            if line_tx.blocking_send(line).is_err() {
+                break;
+            }
+        }
+    });
+    let mut last_input_error: Option<String> = None;
+    loop {
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {
+                eprintln!("fe: detached");
+                return Ok(());
+            }
+            event = bus.next_event() => match event {
+                Some(Event::LogOut { line, .. }) => println!("{line}"),
+                Some(Event::LogErr { line, .. }) => eprintln!("{line}"),
+                Some(_) => {}
+                None => return Ok(()),
+            },
+            Some(line) = line_rx.recv() => {
+                let result = client
+                    .request(Command::Broadcast {
+                        targets: vec![target.clone()],
+                        message: line,
+                    })
+                    .await;
+                match result {
+                    Ok(_) => last_input_error = None,
+                    Err(e) => {
+                        let message = e.to_string();
+                        if last_input_error.as_deref() != Some(message.as_str()) {
+                            eprintln!("fe: cannot forward input to {target}: {message}");
+                            last_input_error = Some(message);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn parse_value(input: &str) -> Value {
+    match serde_json::from_str::<Value>(input) {
+        Ok(value @ (Value::Number(_) | Value::Bool(_) | Value::Array(_) | Value::Object(_))) => {
+            value
+        }
+        _ => Value::String(input.to_string()),
+    }
+}
+
+async fn mutate_config(global: &Global, mutate: impl FnOnce(&mut GlobalConfig)) -> Result<()> {
+    let paths = Paths::new();
+    paths.ensure()?;
+    let _lock = FileLock::try_acquire(&paths.home().join("config.lock"))?;
+    let mut config = GlobalConfig::load(&paths.config_file());
+    mutate(&mut config);
+    config.save(&paths.config_file())?;
+    if let Ok(mut client) = Client::connect_existing().await {
+        let _ = client.request(Command::ReloadLogs).await;
+    }
+    let _ = global;
+    Ok(())
+}
+
+pub async fn set(key: String, value: String, global: &Global) -> Result<()> {
+    mutate_config(global, |config| config.set(&key, parse_value(&value))).await?;
+    if !global.silent {
+        println!("{key} = {value}");
+    }
+    Ok(())
+}
+
+pub fn get(key: String) -> Result<()> {
+    let paths = Paths::new();
+    let config = GlobalConfig::load(&paths.config_file());
+    match config.get(&key) {
+        Some(Value::String(text)) => println!("{text}"),
+        Some(value) => println!("{value}"),
+        None => bail!("key `{key}` is not set"),
+    }
+    Ok(())
+}
+
+pub fn conf(key: Option<String>) -> Result<()> {
+    let paths = Paths::new();
+    let config = GlobalConfig::load(&paths.config_file());
+    if let Some(key) = key {
+        match config.get(&key) {
+            Some(Value::String(text)) => println!("{text}"),
+            Some(value) => println!("{value}"),
+            None => bail!("key `{key}` is not set"),
+        }
+        return Ok(());
+    }
+    println!("{}", serde_json::to_string_pretty(&config.values)?);
+    Ok(())
+}
+
+pub async fn unset(key: String, global: &Global) -> Result<()> {
+    mutate_config(global, |config| {
+        config.unset(&key);
+    })
+    .await?;
+    if !global.silent {
+        println!("unset {key}");
+    }
+    Ok(())
+}
+
+pub async fn multiset(pairs: Vec<String>, global: &Global) -> Result<()> {
+    let mut assignments: Vec<(String, String)> = Vec::new();
+    let mut index = 0;
+    while index < pairs.len() {
+        let item = &pairs[index];
+        if let Some((key, value)) = item.split_once('=') {
+            assignments.push((key.to_string(), value.to_string()));
+            index += 1;
+        } else if index + 1 < pairs.len() {
+            assignments.push((item.clone(), pairs[index + 1].clone()));
+            index += 2;
+        } else {
+            bail!("`{item}` has no value (expected key value pairs)");
+        }
+    }
+    mutate_config(global, |config| {
+        for (key, value) in &assignments {
+            config.set(key, parse_value(value));
+        }
+    })
+    .await?;
+    if !global.silent {
+        for (key, value) in assignments {
+            println!("{key} = {value}");
+        }
+    }
+    Ok(())
+}
+
+pub async fn env(targets: Vec<String>, global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    let (tokens, _apps) = expand_targets(&targets)?;
+    match client.request(Command::Env { targets: tokens }).await? {
+        (Reply::Json { value }, _) => {
+            // A single app prints its environment directly; several apps are
+            // grouped by name so the output stays unambiguous.
+            if let Some(map) = value.as_object() {
+                if map.len() == 1 {
+                    if let Some(inner) = map.values().next() {
+                        println!("{}", serde_json::to_string_pretty(inner)?);
+                        return Ok(());
+                    }
+                }
+            }
+            println!("{}", serde_json::to_string_pretty(&value)?);
+        }
+        _ => bail!("unexpected reply from the daemon"),
+    }
+    Ok(())
+}
+
+pub async fn update(global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    client.save().await?;
+    let _ = client.kill_daemon().await;
+    drop(client);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let mut client = Client::connect().await?;
+    client.resurrect().await?;
+    if !global.silent {
+        println!("daemon restarted with the saved process list");
+    }
+    Ok(())
+}
+
+pub fn ecosystem(format: Option<String>, force: bool, global: &Global) -> Result<()> {
+    let cwd = std::env::current_dir()?;
+    let files: Vec<(&str, &str)> = match format.as_deref().unwrap_or("js") {
+        "js" | "javascript" => vec![("ecosystem.config.js", ECOSYSTEM_JS)],
+        "json" => vec![("ecosystem.config.json", ECOSYSTEM_JSON)],
+        other => bail!("unsupported ecosystem format `{other}` (use js or json)"),
+    };
+    for (name, content) in files {
+        let path = cwd.join(name);
+        if path.exists() && !force {
+            bail!(
+                "{} already exists (use --force to overwrite)",
+                path.display()
+            );
+        }
+        std::fs::write(&path, content)?;
+        if !global.silent {
+            println!("created {}", path.display());
+        }
+    }
+    Ok(())
+}
+
+pub async fn web(port: Option<u16>, host: Option<String>, token: Option<String>) -> Result<()> {
+    let host = host.unwrap_or_else(|| "127.0.0.1".to_string());
+    let port = port.unwrap_or(9615);
+    let addr: std::net::SocketAddr = format!("{host}:{port}")
+        .parse()
+        .map_err(|_| anyhow!("invalid address `{host}:{port}`"))?;
+    if !addr.ip().is_loopback() && token.is_none() {
+        bail!("--token is required when binding the web API outside 127.0.0.1");
+    }
+    ferrite_api::web::serve(addr, token).await
+}
+
+pub async fn serve(
+    path: Option<String>,
+    port: Option<u16>,
+    spa: bool,
+    name: Option<String>,
+    user: Option<String>,
+    pass: Option<String>,
+    global: &Global,
+) -> Result<()> {
+    let path = path.unwrap_or_else(|| ".".to_string());
+    let root = std::fs::canonicalize(&path).map_err(|e| anyhow!("cannot serve `{path}`: {e}"))?;
+    if !root.is_dir() {
+        bail!("{} is not a directory", root.display());
+    }
+    if user.is_some() != pass.is_some() {
+        bail!("--basic-auth-username and --basic-auth-password must be used together");
+    }
+    let port = port.unwrap_or(8080);
+    let exe = std::env::current_exe().context("cannot resolve the fe binary")?;
+    let name = name.unwrap_or_else(|| {
+        format!(
+            "serve-{}",
+            root.file_name().and_then(|n| n.to_str()).unwrap_or("root")
+        )
+    });
+    let mut opts = StartOptions::new(exe.to_string_lossy().to_string());
+    opts.name = Some(name);
+    opts.interpreter = Some("none".to_string());
+    opts.args = vec![
+        "__serve".to_string(),
+        root.to_string_lossy().to_string(),
+        "--port".to_string(),
+        port.to_string(),
+    ];
+    if spa {
+        opts.args.push("--spa".to_string());
+    }
+    if let (Some(user), Some(pass)) = (user, pass) {
+        opts.args.push("--user".to_string());
+        opts.args.push(user);
+        opts.args.push("--pass".to_string());
+        opts.args.push(pass);
+    }
+    opts.normalize();
+    let mut client = connect(global).await?;
+    let records = client.start(vec![opts], None, Vec::new(), false).await?;
+    if !global.silent {
+        render::started(&records, global.color());
+        println!("serving {} at http://127.0.0.1:{port}", root.display());
+    }
+    Ok(())
+}
+
+pub fn deploy(
+    file: Option<String>,
+    env_name: Option<String>,
+    args: Vec<String>,
+    force: bool,
+) -> Result<()> {
+    let file = match file {
+        Some(file) => PathBuf::from(file),
+        None => {
+            let cwd = std::env::current_dir()?;
+            Ecosystem::find_in_dir(&cwd)
+                .ok_or_else(|| anyhow!("no ecosystem file found in {}", cwd.display()))?
+        }
+    };
+    let env_name = env_name
+        .ok_or_else(|| anyhow!("usage: fe deploy <ecosystem file> <environment> [command]"))?;
+    ferrite_deploy::run(&file, &env_name, &args, force)
+}
+
+pub async fn install(specs: Vec<String>, name: Option<String>, global: &Global) -> Result<()> {
+    if specs.is_empty() {
+        bail!("usage: fe install <npm-package | git-url | local-path | builtin>");
+    }
+    let spec = specs.join(" ");
+    match spec.as_str() {
+        "ferrite-logrotate" | "fe-logrotate" => {
+            mutate_config(global, |config| {
+                config.set("ferrite-logrotate:enabled", Value::String("true".into()));
+                config.set("ferrite-logrotate:max_size", Value::String("10M".into()));
+                config.set("ferrite-logrotate:retain", Value::from(30));
+                config.set("ferrite-logrotate:workerInterval", Value::from(30));
+            })
+            .await?;
+            if !global.silent {
+                println!("log rotation enabled (max_size=10M, retain=30)");
+                println!("configure with: fe set ferrite-logrotate:<max_size|retain|compress|dateFormat> <value>");
+            }
+            return Ok(());
+        }
+        "ferrite-auto-pull" => {
+            bail!("ferrite-auto-pull is not implemented natively; use `fe start ... --watch` or a cron job running `fe reload <app>`")
+        }
+        _ => {}
+    }
+    install_module(&spec, name, global).await
+}
+
+async fn install_module(spec: &str, name: Option<String>, global: &Global) -> Result<()> {
+    let paths = Paths::new();
+    paths.ensure()?;
+    let work = paths.modules_dir().join(util::sanitize_name(spec));
+    std::fs::create_dir_all(&work)?;
+    let local = Path::new(spec);
+
+    let (package_name, script, cwd) = if local.exists() {
+        let dest = work.join("module");
+        if dest.exists() {
+            std::fs::remove_dir_all(&dest)?;
+        }
+        copy_dir(local, &dest)?;
+        let (name, script) = read_package(&dest)?;
+        (name, script, dest)
+    } else {
+        let package_json = work.join("package.json");
+        if !package_json.exists() {
+            std::fs::write(&package_json, MODULE_PACKAGE_JSON)?;
+        }
+        let status = std::process::Command::new("npm")
+            .args(["install", "--no-audit", "--no-fund", spec])
+            .current_dir(&work)
+            .status()
+            .context("npm is required to install modules")?;
+        if !status.success() {
+            bail!("npm install failed for `{spec}`");
+        }
+        let manifest: Value = serde_json::from_str(&std::fs::read_to_string(&package_json)?)?;
+        let dependency = manifest
+            .get("dependencies")
+            .and_then(|d| d.as_object())
+            .and_then(|d| d.keys().next_back().cloned())
+            .ok_or_else(|| anyhow!("npm did not record a dependency for `{spec}`"))?;
+        let dep_dir = work.join("node_modules").join(&dependency);
+        let (name, script) = read_package(&dep_dir)?;
+        (name, script, dep_dir)
+    };
+
+    let app_name = name.unwrap_or(package_name);
+    let mut opts = StartOptions::new(script.to_string_lossy().to_string());
+    opts.name = Some(app_name.clone());
+    opts.cwd = Some(cwd.to_string_lossy().to_string());
+    opts.module = true;
+    opts.normalize();
+    let mut client = connect(global).await?;
+    client.start(vec![opts], None, Vec::new(), false).await?;
+    if !global.silent {
+        println!("installed module `{app_name}` (hidden from `fe list` unless --modules)");
+    }
+    Ok(())
+}
+
+fn read_package(dir: &Path) -> Result<(String, PathBuf)> {
+    let manifest_path = dir.join("package.json");
+    let manifest: Value = serde_json::from_str(
+        &std::fs::read_to_string(&manifest_path)
+            .with_context(|| format!("cannot read {}", manifest_path.display()))?,
+    )?;
+    let name = manifest
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+        .or_else(|| dir.file_name().and_then(|n| n.to_str()).map(str::to_string))
+        .unwrap_or_else(|| "module".to_string());
+    let main = manifest
+        .get("main")
+        .and_then(|v| v.as_str())
+        .unwrap_or("index.js");
+    let mut script = dir.join(main);
+    if !script.exists() {
+        script = dir.join("index.js");
+    }
+    if !script.exists() {
+        bail!(
+            "module `{name}` has no entry point (looked for {})",
+            script.display()
+        );
+    }
+    Ok((name, script))
+}
+
+fn copy_dir(from: &Path, to: &Path) -> Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let target = to.join(entry.file_name());
+        let file_type = entry.file_type()?;
+        if file_type.is_dir() {
+            let name = entry.file_name();
+            if name == "node_modules" || name == ".git" {
+                continue;
+            }
+            copy_dir(&entry.path(), &target)?;
+        } else if file_type.is_file() {
+            std::fs::copy(entry.path(), &target)?;
+        }
+    }
+    Ok(())
+}
+
+pub async fn uninstall(name: String, global: &Global) -> Result<()> {
+    if name == "ferrite-logrotate" || name == "fe-logrotate" {
+        mutate_config(global, |config| {
+            for key in [
+                "max_size",
+                "retain",
+                "workerInterval",
+                "compress",
+                "dateFormat",
+                "rotateInterval",
+            ] {
+                config.unset(&format!("ferrite-logrotate:{key}"));
+            }
+            config.set("ferrite-logrotate:enabled", Value::String("false".into()));
+        })
+        .await?;
+        if !global.silent {
+            println!("log rotation disabled");
+        }
+        return Ok(());
+    }
+    let mut client = connect(global).await?;
+    client.delete(vec![name.clone()]).await?;
+    let paths = Paths::new();
+    let dir = paths.modules_dir().join(util::sanitize_name(&name));
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir)?;
+    }
+    if !global.silent {
+        println!("uninstalled `{name}`");
+    }
+    Ok(())
+}
+
+pub fn module_generate(name: String) -> Result<()> {
+    let dir = std::env::current_dir()?.join(&name);
+    if dir.exists() {
+        bail!("{} already exists", dir.display());
+    }
+    std::fs::create_dir_all(&dir)?;
+    let manifest = format!(
+        "{{\n  \"name\": \"{}\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"main\": \"index.js\"\n}}\n",
+        name
+    );
+    std::fs::write(dir.join("package.json"), manifest)?;
+    std::fs::write(dir.join("index.js"), MODULE_INDEX_JS)?;
+    println!("created {}", dir.display());
+    println!("run it with: fe install ./{}", name);
+    Ok(())
+}
+
+pub fn npm_command(subcommand: &str) -> Result<()> {
+    let status = std::process::Command::new("npm")
+        .arg(subcommand)
+        .status()
+        .context("npm is required for this command")?;
+    if !status.success() {
+        bail!("npm {subcommand} failed");
+    }
+    Ok(())
+}
+
+pub fn startup(
+    system: Option<String>,
+    user: Option<String>,
+    home: Option<String>,
+    service_name: Option<String>,
+    install: bool,
+) -> Result<()> {
+    let system = match system {
+        Some(name) => name.parse::<InitSystem>()?,
+        None => detect_init(),
+    };
+    let mut options = StartupOptions::new(system);
+    if let Some(user) = user {
+        options.user = user;
+    }
+    if let Some(home) = home {
+        options.home = PathBuf::from(home);
+    }
+    if let Some(name) = service_name {
+        options.service_name = name;
+    }
+    let unit = options.generate();
+    println!("{unit}");
+    println!("# detected init system: {system}");
+    println!("# install with:");
+    println!("#   {}", options.install_command());
+    if install {
+        let unit_path = options.unit_path();
+        let temp = std::env::temp_dir().join(format!("fe-unit-{}", std::process::id()));
+        std::fs::write(&temp, &unit)?;
+        let copy = format!("install -m 644 {} {}", temp.display(), unit_path.display());
+        let copy_status = std::process::Command::new("sudo")
+            .arg("sh")
+            .arg("-c")
+            .arg(&copy)
+            .status()
+            .context("cannot run the privileged install command")?;
+        if !copy_status.success() {
+            bail!(
+                "failed to install {} (root privileges are required)",
+                unit_path.display()
+            );
+        }
+        let enable = options.install_command();
+        let enable_status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&enable)
+            .status()
+            .context("cannot enable the service")?;
+        if !enable_status.success() {
+            bail!("failed to enable the service: {enable}");
+        }
+        println!("installed {}", unit_path.display());
+    }
+    Ok(())
+}
+
+pub fn unstartup(
+    system: Option<String>,
+    service_name: Option<String>,
+    install: bool,
+) -> Result<()> {
+    let system = match system {
+        Some(name) => name.parse::<InitSystem>()?,
+        None => detect_init(),
+    };
+    let mut options = StartupOptions::new(system);
+    if let Some(name) = service_name {
+        options.service_name = name;
+    }
+    let command = options.uninstall_command();
+    println!("# remove with:\n#   {command}");
+    if install {
+        let status = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&command)
+            .status()
+            .context("cannot run the uninstall command")?;
+        if !status.success() {
+            bail!("failed to remove the service; run manually: {command}");
+        }
+        println!("removed");
+    }
+    Ok(())
+}

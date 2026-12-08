@@ -1,0 +1,729 @@
+//! Start options (CLI flags + ecosystem keys) and the global config store.
+
+use std::collections::BTreeMap;
+use std::fmt;
+use std::io;
+use std::path::Path;
+use std::str::FromStr;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde_json::Value;
+
+use crate::paths::Paths;
+use crate::util::{available_cpus, default_log_name, parse_memory, shell_split};
+
+pub const DEFAULT_NAMESPACE: &str = "default";
+pub const DEFAULT_MAX_RESTARTS: u32 = 16;
+pub const DEFAULT_MIN_UPTIME_MS: u64 = 1000;
+pub const DEFAULT_KILL_TIMEOUT_MS: u64 = 1600;
+pub const DEFAULT_LISTEN_TIMEOUT_MS: u64 = 3000;
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum ExecMode {
+    #[default]
+    Fork,
+    Cluster,
+}
+
+impl ExecMode {
+    pub fn is_cluster(&self) -> bool {
+        matches!(self, ExecMode::Cluster)
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ExecMode::Fork => "fork",
+            ExecMode::Cluster => "cluster",
+        }
+    }
+}
+
+impl fmt::Display for ExecMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for ExecMode {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "fork" => Ok(ExecMode::Fork),
+            "cluster" => Ok(ExecMode::Cluster),
+            other => Err(format!(
+                "unknown exec mode `{other}` (expected `fork` or `cluster`)"
+            )),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum Watch {
+    #[default]
+    Off,
+    All,
+    Paths(Vec<String>),
+}
+
+impl Watch {
+    pub fn is_on(&self) -> bool {
+        !matches!(self, Watch::Off)
+    }
+
+    pub fn paths(&self) -> Vec<String> {
+        match self {
+            Watch::Off => Vec::new(),
+            Watch::All => vec![".".to_string()],
+            Watch::Paths(p) => p.clone(),
+        }
+    }
+}
+
+impl Serialize for Watch {
+    fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Watch::Off => s.serialize_bool(false),
+            Watch::All => s.serialize_bool(true),
+            Watch::Paths(p) => p.serialize(s),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Watch {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let v = Value::deserialize(d)?;
+        Ok(match v {
+            Value::Bool(true) => Watch::All,
+            Value::Bool(false) | Value::Null => Watch::Off,
+            Value::String(s) => Watch::Paths(vec![s]),
+            Value::Array(items) => {
+                let mut out = Vec::new();
+                for it in items {
+                    match it {
+                        Value::String(s) => out.push(s),
+                        other => {
+                            return Err(serde::de::Error::custom(format!(
+                                "watch entries must be strings, got {other}"
+                            )))
+                        }
+                    }
+                }
+                Watch::Paths(out)
+            }
+            other => {
+                return Err(serde::de::Error::custom(format!(
+                    "watch must be a boolean or an array of paths, got {other}"
+                )))
+            }
+        })
+    }
+}
+
+fn de_args<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    let v = Value::deserialize(d)?;
+    match v {
+        Value::Null => Ok(Vec::new()),
+        Value::String(s) => Ok(shell_split(&s)),
+        Value::Array(items) => {
+            let mut out = Vec::new();
+            for it in items {
+                match it {
+                    Value::String(s) => out.push(s),
+                    other => out.push(value_to_string(other)),
+                }
+            }
+            Ok(out)
+        }
+        other => Ok(vec![value_to_string(other)]),
+    }
+}
+
+fn de_env<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
+    let raw = BTreeMap::<String, Value>::deserialize(d)?;
+    Ok(raw
+        .into_iter()
+        .map(|(k, v)| (k, value_to_string(v)))
+        .collect())
+}
+
+fn de_instances<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+    let v = Value::deserialize(d)?;
+    match v {
+        Value::Null => Ok(1),
+        Value::Number(n) => Ok(n.as_i64().unwrap_or(1)),
+        Value::String(s) => {
+            if s.eq_ignore_ascii_case("max") {
+                Ok(0)
+            } else {
+                s.trim()
+                    .parse::<i64>()
+                    .map_err(|_| serde::de::Error::custom(format!("invalid instances `{s}`")))
+            }
+        }
+        other => Err(serde::de::Error::custom(format!(
+            "instances must be a number or \"max\", got {other}"
+        ))),
+    }
+}
+
+fn de_exit_codes<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<i32>, D::Error> {
+    let v = Value::deserialize(d)?;
+    match v {
+        Value::Null => Ok(Vec::new()),
+        Value::Number(n) => Ok(vec![n.as_i64().unwrap_or(0) as i32]),
+        Value::String(s) => Ok(s
+            .split(',')
+            .filter_map(|p| p.trim().parse::<i32>().ok())
+            .collect()),
+        Value::Array(items) => Ok(items
+            .into_iter()
+            .filter_map(|i| i.as_i64().map(|n| n as i32))
+            .collect()),
+        other => Err(serde::de::Error::custom(format!(
+            "stop_exit_codes must be a number or array, got {other}"
+        ))),
+    }
+}
+
+fn de_duration<'de, D: Deserializer<'de>>(d: D) -> Result<u64, D::Error> {
+    let v = Value::deserialize(d)?;
+    match v {
+        Value::Number(n) => Ok(n.as_u64().unwrap_or(0)),
+        Value::String(s) => crate::util::parse_duration_ms(&s)
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid duration `{s}`"))),
+        other => Err(serde::de::Error::custom(format!(
+            "expected a duration, got {other}"
+        ))),
+    }
+}
+
+fn de_duration_opt<'de, D: Deserializer<'de>>(d: D) -> Result<Option<u64>, D::Error> {
+    let v = Value::deserialize(d)?;
+    match v {
+        Value::Null => Ok(None),
+        Value::Number(n) => Ok(n.as_u64()),
+        Value::String(s) => crate::util::parse_duration_ms(&s)
+            .map(Some)
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid duration `{s}`"))),
+        other => Err(serde::de::Error::custom(format!(
+            "expected a duration, got {other}"
+        ))),
+    }
+}
+
+pub fn value_to_string(v: Value) -> String {
+    match v {
+        Value::String(s) => s,
+        Value::Null => String::new(),
+        Value::Bool(b) => b.to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// Everything needed to launch and supervise an app. Every field is accepted
+/// both as a CLI flag and as an ecosystem key.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StartOptions {
+    pub name: Option<String>,
+    pub script: String,
+    #[serde(deserialize_with = "de_args")]
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+    pub interpreter: Option<String>,
+    #[serde(alias = "node_args", deserialize_with = "de_args")]
+    pub interpreter_args: Vec<String>,
+    #[serde(alias = "execMode")]
+    pub exec_mode: ExecMode,
+    #[serde(alias = "instance", deserialize_with = "de_instances")]
+    pub instances: i64,
+    pub namespace: String,
+    pub shell: bool,
+    pub uid: Option<String>,
+    pub gid: Option<String>,
+    pub user: Option<String>,
+    pub windows_hide: bool,
+    pub automation: bool,
+
+    pub autorestart: bool,
+    pub max_restarts: u32,
+    #[serde(deserialize_with = "de_duration")]
+    pub min_uptime: u64,
+    #[serde(deserialize_with = "de_duration")]
+    pub restart_delay: u64,
+    #[serde(deserialize_with = "de_duration_opt")]
+    pub exp_backoff_restart_delay: Option<u64>,
+    #[serde(deserialize_with = "de_exit_codes")]
+    pub stop_exit_codes: Vec<i32>,
+    pub max_memory_restart: Option<String>,
+    pub cron_restart: Option<String>,
+    pub autostart: bool,
+    #[serde(deserialize_with = "de_duration")]
+    pub kill_timeout: u64,
+    #[serde(deserialize_with = "de_duration_opt")]
+    pub kill_retry_time: Option<u64>,
+    pub treekill: bool,
+    pub force: bool,
+
+    pub wait_ready: bool,
+    #[serde(deserialize_with = "de_duration")]
+    pub listen_timeout: u64,
+    pub shutdown_with_message: bool,
+
+    pub watch: Watch,
+    #[serde(deserialize_with = "de_args")]
+    pub ignore_watch: Vec<String>,
+    #[serde(deserialize_with = "de_duration")]
+    pub watch_delay: u64,
+    pub watch_options: Option<Value>,
+
+    pub out_file: Option<String>,
+    pub error_file: Option<String>,
+    pub log_file: Option<String>,
+    pub pid_file: Option<String>,
+    pub merge_logs: bool,
+    pub log_date_format: Option<String>,
+    pub time: bool,
+    pub log_type: Option<String>,
+    pub disable_logs: bool,
+    pub combine_logs: bool,
+
+    #[serde(deserialize_with = "de_env")]
+    pub env: BTreeMap<String, String>,
+    #[serde(deserialize_with = "de_args")]
+    pub filter_env: Vec<String>,
+    pub instance_var: Option<String>,
+    pub increment_var: Option<String>,
+    pub source_map_support: bool,
+
+    #[serde(deserialize_with = "de_args")]
+    pub post_update: Vec<String>,
+    pub vizion: bool,
+
+    pub module: bool,
+
+    /// Unrecognised ecosystem keys, preserved and reported as warnings.
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, Value>,
+}
+
+impl Default for StartOptions {
+    fn default() -> Self {
+        StartOptions {
+            name: None,
+            script: String::new(),
+            args: Vec::new(),
+            cwd: None,
+            interpreter: None,
+            interpreter_args: Vec::new(),
+            exec_mode: ExecMode::Fork,
+            instances: 1,
+            namespace: DEFAULT_NAMESPACE.to_string(),
+            shell: false,
+            uid: None,
+            gid: None,
+            user: None,
+            windows_hide: false,
+            automation: true,
+            autorestart: true,
+            max_restarts: DEFAULT_MAX_RESTARTS,
+            min_uptime: DEFAULT_MIN_UPTIME_MS,
+            restart_delay: 0,
+            exp_backoff_restart_delay: None,
+            stop_exit_codes: Vec::new(),
+            max_memory_restart: None,
+            cron_restart: None,
+            autostart: true,
+            kill_timeout: DEFAULT_KILL_TIMEOUT_MS,
+            kill_retry_time: None,
+            treekill: true,
+            force: false,
+            wait_ready: false,
+            listen_timeout: DEFAULT_LISTEN_TIMEOUT_MS,
+            shutdown_with_message: false,
+            watch: Watch::Off,
+            ignore_watch: Vec::new(),
+            watch_delay: 1000,
+            watch_options: None,
+            out_file: None,
+            error_file: None,
+            log_file: None,
+            pid_file: None,
+            merge_logs: false,
+            log_date_format: None,
+            time: false,
+            log_type: None,
+            disable_logs: false,
+            combine_logs: false,
+            env: BTreeMap::new(),
+            filter_env: Vec::new(),
+            instance_var: None,
+            increment_var: None,
+            source_map_support: false,
+            post_update: Vec::new(),
+            vizion: true,
+            module: false,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+impl StartOptions {
+    pub fn new(script: impl Into<String>) -> Self {
+        StartOptions {
+            script: script.into(),
+            ..Default::default()
+        }
+    }
+
+    /// Normalise derived fields and return warnings for unrecognised keys.
+    pub fn normalize(&mut self) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for key in self.extra.keys() {
+            let is_env_block = key.starts_with("env_") || key.starts_with("env-");
+            let ignored = matches!(
+                key.as_str(),
+                "pmx" | "trace" | "vizion_id" | "version" | "execMode"
+            );
+            if is_env_block || ignored {
+                continue;
+            }
+            warnings.push(format!("unknown option `{key}` ignored"));
+        }
+        if self.name.is_none() {
+            let base = if self.script.is_empty() {
+                "app".to_string()
+            } else {
+                default_log_name(&self.script)
+            };
+            self.name = Some(base);
+        }
+        if self.namespace.is_empty() {
+            self.namespace = DEFAULT_NAMESPACE.to_string();
+        }
+        warnings
+    }
+
+    pub fn app_name(&self) -> String {
+        self.name
+            .clone()
+            .unwrap_or_else(|| default_log_name(&self.script))
+    }
+
+    /// Names of the `env_<name>` blocks defined in the ecosystem entry.
+    pub fn env_block_names(&self) -> Vec<String> {
+        self.extra
+            .keys()
+            .filter_map(|k| {
+                k.strip_prefix("env_")
+                    .or_else(|| k.strip_prefix("env-"))
+                    .map(|s| s.to_string())
+            })
+            .collect()
+    }
+
+    /// Environment variables of an `env_<name>` block.
+    pub fn env_block(&self, name: &str) -> BTreeMap<String, String> {
+        let key = format!("env_{name}");
+        let alt = format!("env-{name}");
+        match self.extra.get(&key).or_else(|| self.extra.get(&alt)) {
+            Some(Value::Object(map)) => map
+                .iter()
+                .map(|(k, v)| (k.clone(), value_to_string(v.clone())))
+                .collect(),
+            _ => BTreeMap::new(),
+        }
+    }
+
+    /// Merge `env` with the selected deployment environment block.
+    pub fn merge_env(&self, selected: Option<&str>) -> BTreeMap<String, String> {
+        let mut env = self.env.clone();
+        if let Some(name) = selected {
+            for (k, v) in self.env_block(name) {
+                env.insert(k, v);
+            }
+        }
+        env
+    }
+
+    /// True when this app will be launched through Ferrite's Node cluster
+    /// wrapper (one process that forks workers and merges their output).
+    pub fn is_node_cluster(&self) -> bool {
+        if !self.exec_mode.is_cluster() {
+            return false;
+        }
+        if let Some(interpreter) = self.interpreter.as_deref().map(str::trim) {
+            // An explicit `none` (or empty) interpreter disables inference, so
+            // a .js script is executed directly rather than through Node.
+            if interpreter.is_empty() || interpreter.eq_ignore_ascii_case("none") {
+                return false;
+            }
+            let name = Path::new(interpreter)
+                .file_name()
+                .and_then(|name| name.to_str())
+                .unwrap_or(interpreter);
+            return name.eq_ignore_ascii_case("node") || name.eq_ignore_ascii_case("nodejs");
+        }
+        matches!(
+            Path::new(&self.script)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .as_str(),
+            "js" | "mjs" | "cjs"
+        )
+    }
+
+    pub fn resolved_instances(&self) -> usize {
+        if !self.exec_mode.is_cluster() {
+            return 1;
+        }
+        let cpus = available_cpus() as i64;
+        let want = if self.instances == 0 {
+            cpus
+        } else if self.instances < 0 {
+            cpus + self.instances
+        } else {
+            self.instances
+        };
+        want.max(1) as usize
+    }
+
+    pub fn max_memory_bytes(&self) -> Option<u64> {
+        self.max_memory_restart.as_deref().and_then(parse_memory)
+    }
+
+    pub fn instance_var(&self) -> &str {
+        self.instance_var.as_deref().unwrap_or("NODE_APP_INSTANCE")
+    }
+
+    /// Resolve the pid file path for this app.
+    pub fn pid_path(&self, paths: &Paths, id: i64) -> std::path::PathBuf {
+        match &self.pid_file {
+            Some(p) if !p.is_empty() => crate::util::expand_tilde(p),
+            _ => paths.pid_path(&self.app_name(), id),
+        }
+    }
+}
+
+/// Global settings stored in `~/.ferrite/config`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct GlobalConfig {
+    #[serde(flatten)]
+    pub values: BTreeMap<String, Value>,
+}
+
+impl GlobalConfig {
+    pub fn load(path: &Path) -> Self {
+        match std::fs::read_to_string(path) {
+            Ok(text) => serde_json::from_str(&text).unwrap_or_default(),
+            Err(_) => GlobalConfig::default(),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> io::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let text = serde_json::to_string_pretty(self).map_err(io::Error::other)?;
+        let tmp = path.with_extension("tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(tmp, path)
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.values.get(key)
+    }
+
+    pub fn get_string(&self, key: &str) -> Option<String> {
+        self.values.get(key).map(|v| value_to_string(v.clone()))
+    }
+
+    /// Look up by full key, then by suffix (`logrotate:max_size`).
+    pub fn lookup(&self, key: &str) -> Option<String> {
+        if let Some(v) = self.get_string(key) {
+            return Some(v);
+        }
+        self.values
+            .iter()
+            .find(|(k, _)| k.ends_with(key))
+            .map(|(_, v)| value_to_string(v.clone()))
+    }
+
+    pub fn set(&mut self, key: &str, value: Value) {
+        self.values.insert(key.to_string(), value);
+    }
+
+    pub fn unset(&mut self, key: &str) -> bool {
+        self.values.remove(key).is_some()
+    }
+
+    pub fn sample_interval_ms(&self) -> u64 {
+        self.lookup("sample_interval")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|v| v.clamp(100, 60_000))
+            .unwrap_or(1000)
+    }
+
+    pub fn rotation(&self) -> RotationSettings {
+        let enabled = !matches!(
+            self.lookup("logrotate:enabled").as_deref(),
+            Some("false") | Some("0") | Some("no")
+        );
+        let max_size = self
+            .lookup("logrotate:max_size")
+            .and_then(|v| parse_memory(&v))
+            .unwrap_or(10 * 1024 * 1024);
+        let retain = self
+            .lookup("logrotate:retain")
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .unwrap_or(30);
+        let compress = matches!(
+            self.lookup("logrotate:compress").as_deref(),
+            Some("true") | Some("1") | Some("yes")
+        );
+        let date_format = self.lookup("logrotate:dateFormat");
+        let rotate_interval = self.lookup("logrotate:rotateInterval");
+        let worker_interval_ms = self
+            .lookup("logrotate:workerInterval")
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|s| s.saturating_mul(1000))
+            .unwrap_or(30_000);
+        RotationSettings {
+            enabled,
+            max_size,
+            retain,
+            compress,
+            date_format,
+            rotate_interval,
+            worker_interval_ms,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct RotationSettings {
+    pub enabled: bool,
+    pub max_size: u64,
+    pub retain: usize,
+    pub compress: bool,
+    pub date_format: Option<String>,
+    pub rotate_interval: Option<String>,
+    pub worker_interval_ms: u64,
+}
+
+impl Default for RotationSettings {
+    fn default() -> Self {
+        RotationSettings {
+            enabled: true,
+            max_size: 10 * 1024 * 1024,
+            retain: 30,
+            compress: false,
+            date_format: None,
+            rotate_interval: None,
+            worker_interval_ms: 30_000,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn ecosystem_defaults_and_aliases() {
+        let opts: StartOptions = serde_json::from_value(json!({
+            "name": "api",
+            "script": "./server.js",
+            "node_args": "--max-old-space-size=512",
+            "instances": "max",
+            "exec_mode": "cluster",
+            "max_memory_restart": "300M",
+            "watch": ["src"],
+            "ignore_watch": ["node_modules"],
+            "env": { "PORT": 3000, "NODE_ENV": "production" },
+            "env_staging": { "NODE_ENV": "staging" }
+        }))
+        .unwrap();
+        assert_eq!(opts.app_name(), "api");
+        assert_eq!(opts.exec_mode, ExecMode::Cluster);
+        assert_eq!(opts.interpreter_args, vec!["--max-old-space-size=512"]);
+        assert_eq!(opts.instances, 0);
+        assert_eq!(opts.max_memory_bytes(), Some(300 * 1024 * 1024));
+        assert_eq!(opts.env.get("PORT").unwrap(), "3000");
+        assert_eq!(
+            opts.env_block("staging").get("NODE_ENV").unwrap(),
+            "staging"
+        );
+        assert_eq!(opts.watch, Watch::Paths(vec!["src".into()]));
+        assert_eq!(opts.resolved_instances(), available_cpus());
+        assert_eq!(
+            opts.merge_env(Some("staging")).get("NODE_ENV").unwrap(),
+            "staging"
+        );
+    }
+
+    #[test]
+    fn defaults_are_pm2_like() {
+        let opts = StartOptions::default();
+        assert!(opts.autorestart);
+        assert_eq!(opts.max_restarts, 16);
+        assert_eq!(opts.min_uptime, 1000);
+        assert_eq!(opts.kill_timeout, 1600);
+        assert!(opts.treekill);
+        assert!(opts.autostart);
+        assert_eq!(opts.namespace, "default");
+        assert_eq!(
+            opts.resolved_instances(),
+            1,
+            "fork mode is always one instance"
+        );
+    }
+
+    #[test]
+    fn durations_accept_strings() {
+        let opts: StartOptions = serde_json::from_value(json!({
+            "script": "a.js",
+            "min_uptime": "2s",
+            "kill_timeout": 500
+        }))
+        .unwrap();
+        assert_eq!(opts.min_uptime, 2000);
+        assert_eq!(opts.kill_timeout, 500);
+    }
+
+    #[test]
+    fn unknown_keys_warn() {
+        let mut opts: StartOptions = serde_json::from_value(json!({
+            "script": "a.js",
+            "totally_unknown": 1,
+            "env_production": { "A": "b" }
+        }))
+        .unwrap();
+        let warnings = opts.normalize();
+        assert_eq!(warnings, vec!["unknown option `totally_unknown` ignored"]);
+    }
+
+    #[test]
+    fn names_derive_from_script() {
+        let mut opts = StartOptions::new("./build/worker.py");
+        opts.normalize();
+        assert_eq!(opts.app_name(), "worker");
+    }
+
+    #[test]
+    fn global_config_lookup_and_rotation() {
+        let mut cfg = GlobalConfig::default();
+        cfg.set("ferrite:sample_interval", json!("250"));
+        cfg.set("ferrite-logrotate:max_size", json!("1M"));
+        cfg.set("ferrite-logrotate:retain", json!(5));
+        assert_eq!(cfg.sample_interval_ms(), 250);
+        let rot = cfg.rotation();
+        assert_eq!(rot.max_size, 1024 * 1024);
+        assert_eq!(rot.retain, 5);
+        assert!(rot.enabled);
+    }
+}

@@ -1,0 +1,516 @@
+//! `fe` — Ferrite command line interface.
+
+mod commands;
+mod monit;
+mod render;
+mod serve;
+
+use std::io::IsTerminal;
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use anyhow::Result;
+use clap::{Args, CommandFactory, Parser, Subcommand};
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "fe",
+    version,
+    about = "Ferrite — a PM2-compatible process manager",
+    arg_required_else_help = true
+)]
+pub struct Cli {
+    /// Disable colored output
+    #[arg(long, global = true)]
+    pub no_color: bool,
+    /// Suppress informational output
+    #[arg(short = 's', long, global = true)]
+    pub silent: bool,
+    /// Run the daemon in the foreground for debugging
+    #[arg(long, global = true)]
+    pub no_daemon: bool,
+    /// Namespace used when starting apps
+    #[arg(long, global = true)]
+    pub namespace: Option<String>,
+    #[command(subcommand)]
+    pub command: Cmd,
+}
+
+#[derive(Args, Debug, Default)]
+pub struct StartArgs {
+    /// Script, ecosystem file, shell command or already-managed target
+    #[arg(value_name = "TARGET")]
+    pub targets: Vec<String>,
+    #[arg(short = 'n', long)]
+    pub name: Option<String>,
+    #[arg(short = 'i', long)]
+    pub instances: Option<String>,
+    #[arg(long, alias = "exec_mode")]
+    pub exec_mode: Option<String>,
+    #[arg(long)]
+    pub interpreter: Option<String>,
+    #[arg(long, alias = "node_args", alias = "node-args")]
+    pub interpreter_args: Option<String>,
+    #[arg(long)]
+    pub cwd: Option<String>,
+    #[arg(long)]
+    pub shell: bool,
+    #[arg(long)]
+    pub watch: bool,
+    #[arg(long)]
+    pub ignore_watch: Vec<String>,
+    #[arg(long)]
+    pub watch_delay: Option<u64>,
+    #[arg(long, alias = "max_memory_restart")]
+    pub max_memory_restart: Option<String>,
+    #[arg(long, alias = "max_restarts")]
+    pub max_restarts: Option<u32>,
+    #[arg(long, alias = "min_uptime")]
+    pub min_uptime: Option<String>,
+    #[arg(long, alias = "restart_delay")]
+    pub restart_delay: Option<u64>,
+    #[arg(long)]
+    pub exp_backoff_restart_delay: Option<u64>,
+    #[arg(long, alias = "cron_restart")]
+    pub cron_restart: Option<String>,
+    #[arg(long)]
+    pub no_autorestart: bool,
+    #[arg(long)]
+    pub stop_exit_codes: Vec<i32>,
+    #[arg(long, alias = "kill_timeout")]
+    pub kill_timeout: Option<u64>,
+    #[arg(long)]
+    pub no_treekill: bool,
+    #[arg(long, alias = "wait_ready")]
+    pub wait_ready: bool,
+    #[arg(long, alias = "listen_timeout")]
+    pub listen_timeout: Option<u64>,
+    #[arg(long, alias = "shutdown_with_message")]
+    pub shutdown_with_message: bool,
+    #[arg(short = 'o', long, alias = "output", alias = "out_file")]
+    pub out_file: Option<String>,
+    #[arg(short = 'e', long, alias = "error", alias = "error_file")]
+    pub error_file: Option<String>,
+    #[arg(short = 'l', long, alias = "log", alias = "log_file")]
+    pub log_file: Option<String>,
+    #[arg(long, alias = "merge_logs")]
+    pub merge_logs: bool,
+    #[arg(long, alias = "log_date_format")]
+    pub log_date_format: Option<String>,
+    #[arg(long)]
+    pub time: bool,
+    /// Select an `env_<name>` block from an ecosystem file
+    #[arg(long)]
+    pub env: Option<String>,
+    /// Only start the named apps from an ecosystem file
+    #[arg(long)]
+    pub only: Option<String>,
+    #[arg(long)]
+    pub force: bool,
+    #[arg(long)]
+    pub user: Option<String>,
+    #[arg(long)]
+    pub uid: Option<String>,
+    #[arg(long)]
+    pub gid: Option<String>,
+    #[arg(long)]
+    pub no_automation: bool,
+    /// Print the started records as JSON
+    #[arg(long)]
+    pub json: bool,
+    /// Arguments passed to the app (after `--`)
+    #[arg(last = true)]
+    pub args: Vec<String>,
+}
+
+#[derive(Subcommand, Debug)]
+#[allow(clippy::large_enum_variant)]
+pub enum Cmd {
+    /// Start an app, ecosystem file or shell command
+    Start(StartArgs),
+    /// Stop a process (keeps it in the list)
+    Stop {
+        #[arg(value_name = "TARGET", required = true)]
+        targets: Vec<String>,
+    },
+    /// Restart a process
+    Restart {
+        #[arg(value_name = "TARGET", required = true)]
+        targets: Vec<String>,
+        /// Refresh the environment from this shell
+        #[arg(long)]
+        update_env: bool,
+    },
+    /// Zero-downtime reload (cluster apps), restart otherwise
+    Reload {
+        #[arg(value_name = "TARGET", required = true)]
+        targets: Vec<String>,
+    },
+    /// Reload using the app's shutdown message protocol
+    #[command(name = "gracefulReload", visible_alias = "graceful-reload")]
+    GracefulReload {
+        #[arg(value_name = "TARGET", required = true)]
+        targets: Vec<String>,
+    },
+    /// Stop a process and remove it from the list
+    #[command(visible_alias = "del")]
+    Delete {
+        #[arg(value_name = "TARGET", required = true)]
+        targets: Vec<String>,
+    },
+    /// Scale a cluster-mode app
+    Scale { name: String, n: String },
+    /// Reset restart counters
+    Reset {
+        #[arg(value_name = "TARGET", required = true)]
+        targets: Vec<String>,
+    },
+    /// Stop everything and shut the daemon down
+    Kill,
+    /// List managed processes
+    #[command(visible_aliases = ["ls", "l", "status"])]
+    List {
+        #[arg(long)]
+        modules: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Raw JSON process list
+    Jlist,
+    /// Pretty JSON process list
+    Prettylist,
+    /// Show every detail of a process
+    #[command(visible_alias = "show")]
+    Describe {
+        #[arg(value_name = "TARGET", required = true)]
+        targets: Vec<String>,
+    },
+    /// Interactive dashboard (CPU/memory sparklines + logs)
+    Monit,
+    /// Print pids
+    Pid { name: Option<String> },
+    /// Print ids for a name
+    Id { name: String },
+    /// Check whether the daemon is alive
+    Ping,
+    /// Print a diagnostic bundle
+    Report,
+    /// Stream logs
+    Logs {
+        #[arg(value_name = "TARGET")]
+        targets: Vec<String>,
+    },
+    /// Truncate log files
+    #[command(visible_alias = "flushLogs")]
+    Flush {
+        #[arg(value_name = "TARGET")]
+        targets: Vec<String>,
+    },
+    /// Reopen log files (for external logrotate)
+    #[command(name = "reloadLogs", visible_alias = "reload-logs")]
+    ReloadLogs,
+    /// Install a module or a built-in module
+    Install {
+        spec: Vec<String>,
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Uninstall a module
+    Uninstall { name: String },
+    /// Scaffold a new module
+    #[command(name = "module:generate", visible_alias = "module-generate")]
+    ModuleGenerate { name: String },
+    /// Publish a module with npm
+    Publish,
+    /// Package a module with npm pack
+    Package,
+    /// Persist the current process list
+    Save,
+    /// Restore processes from the dump file
+    Resurrect {
+        #[arg(long)]
+        force: bool,
+    },
+    /// Import every process saved by `pm2 save`
+    #[command(name = "import", visible_alias = "import-pm2")]
+    Import {
+        /// PM2 home directory or dump file (default: $PM2_HOME or ~/.pm2)
+        #[arg(value_name = "PATH")]
+        path: Option<PathBuf>,
+        /// Replace processes that are already managed
+        #[arg(long)]
+        force: bool,
+        /// Do not copy historical log files from the PM2 directory
+        #[arg(long)]
+        no_logs: bool,
+        /// Parse the dump and report what would happen without starting anything
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Generate and install an init service
+    Startup {
+        system: Option<String>,
+        #[arg(short = 'u', long)]
+        user: Option<String>,
+        #[arg(long = "hp")]
+        home: Option<String>,
+        #[arg(long)]
+        service_name: Option<String>,
+        #[arg(long)]
+        install: bool,
+    },
+    /// Remove the generated init service
+    Unstartup {
+        system: Option<String>,
+        #[arg(long)]
+        service_name: Option<String>,
+        #[arg(long)]
+        install: bool,
+    },
+    /// Send a signal to a process
+    #[command(name = "sendSignal", visible_alias = "send-signal")]
+    SendSignal {
+        signal: String,
+        #[arg(value_name = "TARGET", required = true)]
+        targets: Vec<String>,
+    },
+    /// Write a line to the app's stdin
+    Send {
+        target: String,
+        #[arg(value_name = "MESSAGE", required = true)]
+        message: Vec<String>,
+    },
+    /// Invoke a custom action exposed by a Node app
+    Trigger {
+        target: String,
+        action: String,
+        #[arg(last = true)]
+        params: Vec<String>,
+    },
+    /// Attach this terminal to a process (Ctrl-C detaches)
+    Attach { target: String },
+    /// Set a global config key
+    Set { key: String, value: String },
+    /// Read a global config key
+    Get { key: String },
+    /// Print the whole config
+    Conf { key: Option<String> },
+    /// Remove a global config key
+    Unset { key: String },
+    /// Set several keys at once (`k1 v1 k2 v2` or `k1=v1`)
+    Multiset {
+        #[arg(value_name = "PAIR", required = true)]
+        pairs: Vec<String>,
+    },
+    /// Print a process environment
+    Env {
+        #[arg(value_name = "TARGET", required = true)]
+        targets: Vec<String>,
+    },
+    /// Restart the daemon preserving the process list
+    Update,
+    /// Generate a sample ecosystem file
+    #[command(visible_alias = "init")]
+    Ecosystem {
+        #[arg(long)]
+        format: Option<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Serve the web UI and HTTP JSON API
+    Web {
+        port: Option<u16>,
+        #[arg(long)]
+        host: Option<String>,
+        #[arg(long)]
+        token: Option<String>,
+    },
+    /// Serve a directory as a managed process
+    Serve {
+        path: Option<String>,
+        port: Option<u16>,
+        #[arg(long)]
+        spa: bool,
+        #[arg(long)]
+        name: Option<String>,
+        #[arg(long = "basic-auth-username")]
+        basic_auth_username: Option<String>,
+        #[arg(long = "basic-auth-password")]
+        basic_auth_password: Option<String>,
+    },
+    /// Static file server used by `fe serve`
+    #[command(name = "__serve", hide = true)]
+    InternalServe {
+        root: String,
+        #[arg(long)]
+        port: u16,
+        #[arg(long)]
+        spa: bool,
+        #[arg(long)]
+        user: Option<String>,
+        #[arg(long)]
+        pass: Option<String>,
+    },
+    /// Deploy with SSH + git
+    Deploy {
+        file: Option<String>,
+        env_name: Option<String>,
+        #[arg(value_name = "COMMAND")]
+        args: Vec<String>,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Print shell completions
+    Completion { shell: Option<String> },
+}
+
+pub struct Global {
+    pub no_color: bool,
+    pub silent: bool,
+    pub no_daemon: bool,
+    pub namespace: Option<String>,
+}
+
+impl Global {
+    pub fn color(&self) -> bool {
+        !self.no_color && std::env::var_os("NO_COLOR").is_none() && std::io::stdout().is_terminal()
+    }
+}
+
+#[tokio::main(flavor = "multi_thread")]
+async fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let global = Global {
+        no_color: cli.no_color,
+        silent: cli.silent,
+        no_daemon: cli.no_daemon,
+        namespace: cli.namespace,
+    };
+    match dispatch(cli.command, &global).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("fe: {error:#}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
+    use commands as c;
+    match command {
+        Cmd::Start(args) => c::start(args, global).await,
+        Cmd::Stop { targets } => c::stop(targets, global).await,
+        Cmd::Restart {
+            targets,
+            update_env,
+        } => c::restart(targets, update_env, global).await,
+        Cmd::Reload { targets } => c::reload(targets, false, global).await,
+        Cmd::GracefulReload { targets } => c::reload(targets, true, global).await,
+        Cmd::Delete { targets } => c::delete(targets, global).await,
+        Cmd::Scale { name, n } => c::scale(name, n, global).await,
+        Cmd::Reset { targets } => c::reset(targets, global).await,
+        Cmd::Kill => c::kill(global).await,
+        Cmd::List { modules, json } => c::list(modules, json, global).await,
+        Cmd::Jlist => c::jlist(false, global).await,
+        Cmd::Prettylist => c::jlist(true, global).await,
+        Cmd::Describe { targets } => c::describe(targets, global).await,
+        Cmd::Monit => monit::run(global).await,
+        Cmd::Pid { name } => c::pid(name, global).await,
+        Cmd::Id { name } => c::id(name, global).await,
+        Cmd::Ping => c::ping(global).await,
+        Cmd::Report => c::report(global).await,
+        Cmd::Logs { targets } => c::logs(targets, global).await,
+        Cmd::Flush { targets } => c::flush(targets, global).await,
+        Cmd::ReloadLogs => c::reload_logs(global).await,
+        Cmd::Install { spec, name } => c::install(spec, name, global).await,
+        Cmd::Uninstall { name } => c::uninstall(name, global).await,
+        Cmd::ModuleGenerate { name } => c::module_generate(name),
+        Cmd::Publish => c::npm_command("publish"),
+        Cmd::Package => c::npm_command("pack"),
+        Cmd::Save => c::save(global).await,
+        Cmd::Resurrect { force } => c::resurrect(force, global).await,
+        Cmd::Import {
+            path,
+            force,
+            no_logs,
+            dry_run,
+        } => c::import_pm2(path, force, no_logs, dry_run, global).await,
+        Cmd::Startup {
+            system,
+            user,
+            home,
+            service_name,
+            install,
+        } => c::startup(system, user, home, service_name, install),
+        Cmd::Unstartup {
+            system,
+            service_name,
+            install,
+        } => c::unstartup(system, service_name, install),
+        Cmd::SendSignal { signal, targets } => c::send_signal(signal, targets, global).await,
+        Cmd::Send { target, message } => c::send(target, message.join(" "), global).await,
+        Cmd::Trigger {
+            target,
+            action,
+            params,
+        } => c::trigger(target, action, params, global).await,
+        Cmd::Attach { target } => c::attach(target, global).await,
+        Cmd::Set { key, value } => c::set(key, value, global).await,
+        Cmd::Get { key } => c::get(key),
+        Cmd::Conf { key } => c::conf(key),
+        Cmd::Unset { key } => c::unset(key, global).await,
+        Cmd::Multiset { pairs } => c::multiset(pairs, global).await,
+        Cmd::Env { targets } => c::env(targets, global).await,
+        Cmd::Update => c::update(global).await,
+        Cmd::Ecosystem { format, force } => c::ecosystem(format, force, global),
+        Cmd::Web { port, host, token } => c::web(port, host, token).await,
+        Cmd::Serve {
+            path,
+            port,
+            spa,
+            name,
+            basic_auth_username,
+            basic_auth_password,
+        } => {
+            c::serve(
+                path,
+                port,
+                spa,
+                name,
+                basic_auth_username,
+                basic_auth_password,
+                global,
+            )
+            .await
+        }
+        Cmd::InternalServe {
+            root,
+            port,
+            spa,
+            user,
+            pass,
+        } => serve::run(root, port, spa, user.zip(pass), global).await,
+        Cmd::Deploy {
+            file,
+            env_name,
+            args,
+            force,
+        } => c::deploy(file, env_name, args, force),
+        Cmd::Completion { shell } => completion(shell),
+    }
+}
+
+fn completion(shell: Option<String>) -> Result<()> {
+    use clap_complete::generate;
+    use clap_complete::shells::{Bash, Fish, Zsh};
+    let shell = shell.unwrap_or_else(|| "bash".to_string());
+    let mut cmd = Cli::command();
+    let mut out = std::io::stdout();
+    match shell.to_ascii_lowercase().as_str() {
+        "bash" => generate(Bash, &mut cmd, "fe", &mut out),
+        "zsh" => generate(Zsh, &mut cmd, "fe", &mut out),
+        "fish" => generate(Fish, &mut cmd, "fe", &mut out),
+        other => anyhow::bail!("unsupported shell `{other}` (choose bash, zsh or fish)"),
+    }
+    Ok(())
+}

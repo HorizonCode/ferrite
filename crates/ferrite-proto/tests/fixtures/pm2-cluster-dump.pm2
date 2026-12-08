@@ -1,0 +1,68 @@
+[
+  {
+    "name": "api",
+    "namespace": "default",
+    "pm_id": 0,
+    "pm_exec_path": "/srv/api/server.js",
+    "pm_cwd": "/srv/api",
+    "exec_interpreter": "node",
+    "exec_mode": "cluster_mode",
+    "args": [],
+    "node_args": [],
+    "autorestart": true,
+    "max_restarts": 16,
+    "env": {
+      "NODE_ENV": "production",
+      "PORT": "3000",
+      "PM2_HOME": "/home/deploy/.pm2",
+      "pm_id": 0,
+      "NODE_APP_INSTANCE": 0,
+      "unique_id": "5d3a2f5e-0d0f-4f1e-9d7a-0f0c4b2a8e10"
+    },
+    "pm_out_log_path": "/home/deploy/.pm2/logs/api-out-0.log",
+    "pm_err_log_path": "/home/deploy/.pm2/logs/api-error-0.log"
+  },
+  {
+    "name": "api",
+    "namespace": "default",
+    "pm_id": 1,
+    "pm_exec_path": "/srv/api/server.js",
+    "pm_cwd": "/srv/api",
+    "exec_interpreter": "node",
+    "exec_mode": "cluster_mode",
+    "args": [],
+    "node_args": [],
+    "autorestart": true,
+    "max_restarts": 16,
+    "env": {
+      "NODE_ENV": "production",
+      "PORT": "3000",
+      "PM2_HOME": "/home/deploy/.pm2",
+      "pm_id": 1,
+      "NODE_APP_INSTANCE": 1,
+      "unique_id": "ae9b1e45-3c11-4b8f-9d60-8a9c2f1c7b32"
+    },
+    "pm_out_log_path": "/home/deploy/.pm2/logs/api-out-1.log",
+    "pm_err_log_path": "/home/deploy/.pm2/logs/api-error-1.log"
+  },
+  {
+    "name": "worker",
+    "namespace": "default",
+    "pm_id": 2,
+    "pm_exec_path": "/srv/api/worker.py",
+    "pm_cwd": "/srv/api",
+    "exec_interpreter": "python3",
+    "exec_mode": "fork_mode",
+    "instances": 1,
+    "args": ["--queue", "default"],
+    "autorestart": true,
+    "env": {
+      "PYTHONUNBUFFERED": "1",
+      "PM2_HOME": "/home/deploy/.pm2",
+      "pm_id": 2,
+      "unique_id": "b41c7f18-5d6f-4b7a-a2b3-9e0e4d2c6f55"
+    },
+    "pm_out_log_path": "/home/deploy/.pm2/logs/worker-out.log",
+    "pm_err_log_path": "/home/deploy/.pm2/logs/worker-error.log"
+  }
+]

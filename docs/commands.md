@@ -1,0 +1,1021 @@
+# Ferrite CLI reference
+
+Generated from `fe --help` and each subcommand help. Re-generate with:
+
+```sh
+for c in start stop restart reload gracefulReload delete scale reset kill list jlist prettylist describe monit pid id ping report logs flush reloadLogs install uninstall "module:generate" publish package save resurrect import startup unstartup sendSignal send trigger attach set get conf unset multiset env update ecosystem web serve deploy completion; do
+  fe "$c" --help
+  echo
+done
+```
+
+## fe --help
+
+```
+Ferrite — a PM2-compatible process manager
+
+Usage: fe [OPTIONS] <COMMAND>
+
+Commands:
+  start            Start an app, ecosystem file or shell command
+  stop             Stop a process (keeps it in the list)
+  restart          Restart a process
+  reload           Zero-downtime reload (cluster apps), restart otherwise
+  gracefulReload   Reload using the app's shutdown message protocol [alias: graceful-reload]
+  delete           Stop a process and remove it from the list [alias: del]
+  scale            Scale a cluster-mode app
+  reset            Reset restart counters
+  kill             Stop everything and shut the daemon down
+  list             List managed processes [aliases: ls, l, status]
+  jlist            Raw JSON process list
+  prettylist       Pretty JSON process list
+  describe         Show every detail of a process [alias: show]
+  monit            Interactive dashboard (CPU/memory sparklines + logs)
+  pid              Print pids
+  id               Print ids for a name
+  ping             Check whether the daemon is alive
+  report           Print a diagnostic bundle
+  logs             Stream logs
+  flush            Truncate log files [alias: flushLogs]
+  reloadLogs       Reopen log files (for external logrotate) [alias: reload-logs]
+  install          Install a module or a built-in module
+  uninstall        Uninstall a module
+  module:generate  Scaffold a new module [alias: module-generate]
+  publish          Publish a module with npm
+  package          Package a module with npm pack
+  save             Persist the current process list
+  resurrect        Restore processes from the dump file
+  startup          Generate and install an init service
+  unstartup        Remove the generated init service
+  sendSignal       Send a signal to a process [alias: send-signal]
+  send             Write a line to the app's stdin
+  trigger          Invoke a custom action exposed by a Node app
+  attach           Attach this terminal to a process (Ctrl-C detaches)
+  set              Set a global config key
+  get              Read a global config key
+  conf             Print the whole config
+  unset            Remove a global config key
+  multiset         Set several keys at once (`k1 v1 k2 v2` or `k1=v1`)
+  env              Print a process environment
+  update           Restart the daemon preserving the process list
+  ecosystem        Generate a sample ecosystem file [alias: init]
+  web              Serve the HTTP JSON API
+  serve            Serve a directory as a managed process
+  deploy           Deploy with SSH + git
+  completion       Print shell completions
+  help             Print this message or the help of the given subcommand(s)
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+  -V, --version                Print version
+```
+
+## fe start
+
+```
+Start an app, ecosystem file or shell command
+
+Usage: fe start [OPTIONS] [TARGET]... [-- <ARGS>...]
+
+Arguments:
+  [TARGET]...  Script, ecosystem file, shell command or already-managed target
+  [ARGS]...    Arguments passed to the app (after `--`)
+
+Options:
+  -n, --name <NAME>
+          
+      --no-color
+          Disable colored output
+  -i, --instances <INSTANCES>
+          
+  -s, --silent
+          Suppress informational output
+      --exec-mode <EXEC_MODE>
+          
+      --no-daemon
+          Run the daemon in the foreground for debugging
+      --interpreter <INTERPRETER>
+          
+      --namespace <NAMESPACE>
+          Namespace used when starting apps
+      --interpreter-args <INTERPRETER_ARGS>
+          
+      --cwd <CWD>
+          
+      --shell
+          
+      --watch
+          
+      --ignore-watch <IGNORE_WATCH>
+          
+      --watch-delay <WATCH_DELAY>
+          
+      --max-memory-restart <MAX_MEMORY_RESTART>
+          
+      --max-restarts <MAX_RESTARTS>
+          
+      --min-uptime <MIN_UPTIME>
+          
+      --restart-delay <RESTART_DELAY>
+          
+      --exp-backoff-restart-delay <EXP_BACKOFF_RESTART_DELAY>
+          
+      --cron-restart <CRON_RESTART>
+          
+      --no-autorestart
+          
+      --stop-exit-codes <STOP_EXIT_CODES>
+          
+      --kill-timeout <KILL_TIMEOUT>
+          
+      --no-treekill
+          
+      --wait-ready
+          
+      --listen-timeout <LISTEN_TIMEOUT>
+          
+      --shutdown-with-message
+          
+  -o, --out-file <OUT_FILE>
+          
+  -e, --error-file <ERROR_FILE>
+          
+  -l, --log-file <LOG_FILE>
+          
+      --merge-logs
+          
+      --log-date-format <LOG_DATE_FORMAT>
+          
+      --time
+          
+      --env <ENV>
+          Select an `env_<name>` block from an ecosystem file
+      --only <ONLY>
+          Only start the named apps from an ecosystem file
+      --force
+          
+      --user <USER>
+          
+      --uid <UID>
+          
+      --gid <GID>
+          
+      --no-automation
+          
+      --json
+          Print the started records as JSON
+  -h, --help
+          Print help
+```
+
+## fe stop
+
+```
+Stop a process (keeps it in the list)
+
+Usage: fe stop [OPTIONS] <TARGET>...
+
+Arguments:
+  <TARGET>...  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe restart
+
+```
+Restart a process
+
+Usage: fe restart [OPTIONS] <TARGET>...
+
+Arguments:
+  <TARGET>...  
+
+Options:
+      --no-color               Disable colored output
+      --update-env             Refresh the environment from this shell
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe reload
+
+```
+Zero-downtime reload (cluster apps), restart otherwise
+
+Usage: fe reload [OPTIONS] <TARGET>...
+
+Arguments:
+  <TARGET>...  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe gracefulReload
+
+```
+Reload using the app's shutdown message protocol
+
+Usage: fe gracefulReload [OPTIONS] <TARGET>...
+
+Arguments:
+  <TARGET>...  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe delete
+
+```
+Stop a process and remove it from the list
+
+Usage: fe delete [OPTIONS] <TARGET>...
+
+Arguments:
+  <TARGET>...  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe scale
+
+```
+Scale a cluster-mode app
+
+Usage: fe scale [OPTIONS] <NAME> <N>
+
+Arguments:
+  <NAME>  
+  <N>     
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe reset
+
+```
+Reset restart counters
+
+Usage: fe reset [OPTIONS] <TARGET>...
+
+Arguments:
+  <TARGET>...  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe kill
+
+```
+Stop everything and shut the daemon down
+
+Usage: fe kill [OPTIONS]
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe list
+
+```
+List managed processes
+
+Usage: fe list [OPTIONS]
+
+Options:
+      --modules                
+      --no-color               Disable colored output
+      --json                   
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe jlist
+
+```
+Raw JSON process list
+
+Usage: fe jlist [OPTIONS]
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe prettylist
+
+```
+Pretty JSON process list
+
+Usage: fe prettylist [OPTIONS]
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe describe
+
+```
+Show every detail of a process
+
+Usage: fe describe [OPTIONS] <TARGET>...
+
+Arguments:
+  <TARGET>...  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe monit
+
+```
+Interactive dashboard (CPU/memory sparklines + logs)
+
+Usage: fe monit [OPTIONS]
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe pid
+
+```
+Print pids
+
+Usage: fe pid [OPTIONS] [NAME]
+
+Arguments:
+  [NAME]  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe id
+
+```
+Print ids for a name
+
+Usage: fe id [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe ping
+
+```
+Check whether the daemon is alive
+
+Usage: fe ping [OPTIONS]
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe report
+
+```
+Print a diagnostic bundle
+
+Usage: fe report [OPTIONS]
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe logs
+
+```
+Stream logs
+
+Usage: fe logs [OPTIONS] [TARGET]...
+
+Arguments:
+  [TARGET]...  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe flush
+
+```
+Truncate log files
+
+Usage: fe flush [OPTIONS] [TARGET]...
+
+Arguments:
+  [TARGET]...  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe reloadLogs
+
+```
+Reopen log files (for external logrotate)
+
+Usage: fe reloadLogs [OPTIONS]
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe install
+
+```
+Install a module or a built-in module
+
+Usage: fe install [OPTIONS] [SPEC]...
+
+Arguments:
+  [SPEC]...  
+
+Options:
+      --name <NAME>            
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe uninstall
+
+```
+Uninstall a module
+
+Usage: fe uninstall [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe module:generate
+
+```
+Scaffold a new module
+
+Usage: fe module:generate [OPTIONS] <NAME>
+
+Arguments:
+  <NAME>  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe publish
+
+```
+Publish a module with npm
+
+Usage: fe publish [OPTIONS]
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe package
+
+```
+Package a module with npm pack
+
+Usage: fe package [OPTIONS]
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe save
+
+```
+Persist the current process list
+
+Usage: fe save [OPTIONS]
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe resurrect
+
+```
+Restore processes from the dump file
+
+Usage: fe resurrect [OPTIONS]
+
+Options:
+      --force                  
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe import
+
+```
+Import every process saved by `pm2 save`
+
+Usage: fe import [OPTIONS] [PATH]
+
+Arguments:
+  [PATH]  PM2 home directory or dump file (default: $PM2_HOME or ~/.pm2)
+
+Options:
+      --force                  Replace processes that are already managed
+      --no-color               Disable colored output
+      --no-logs                Do not copy historical log files from the PM2 directory
+  -s, --silent                 Suppress informational output
+      --dry-run                Parse the dump and report what would happen without starting anything
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+`fe import` reads one saved entry per PM2 process and merges the per-worker
+entries of a cluster app back into one Ferrite app, using the worker count as
+`instances`. PM2 modules (`pmx_module`, `axm_options.isModule`, or a
+`pm2-logrotate` name/script) are reported and skipped rather than started; a
+detected `pm2-logrotate` points at Ferrite's built-in rotation
+(`fe install ferrite-logrotate`).
+
+Historical logs from the dump's per-instance `pm_out_log_path` and
+`pm_err_log_path` are appended to Ferrite's logs. A direct (non-Node) cluster
+app keeps one log pair per instance (`<name>-<instance>-out.log` and
+`<name>-<instance>-error.log`); Node cluster apps merge worker output into one
+log pair, matching the wrapper's shared stdout.
+
+`--dry-run` prints the apps that would be imported, existing-name conflicts,
+module warnings and log destinations. It checks conflicts only when a daemon
+is already running, and never copies logs or starts processes.
+
+## fe startup
+
+```
+Generate and install an init service
+
+Usage: fe startup [OPTIONS] [SYSTEM]
+
+Arguments:
+  [SYSTEM]  
+
+Options:
+      --no-color                     Disable colored output
+  -u, --user <USER>                  
+      --hp <HOME>                    
+  -s, --silent                       Suppress informational output
+      --no-daemon                    Run the daemon in the foreground for debugging
+      --service-name <SERVICE_NAME>  
+      --install                      
+      --namespace <NAMESPACE>        Namespace used when starting apps
+  -h, --help                         Print help
+```
+
+## fe unstartup
+
+```
+Remove the generated init service
+
+Usage: fe unstartup [OPTIONS] [SYSTEM]
+
+Arguments:
+  [SYSTEM]  
+
+Options:
+      --no-color                     Disable colored output
+      --service-name <SERVICE_NAME>  
+      --install                      
+  -s, --silent                       Suppress informational output
+      --no-daemon                    Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>        Namespace used when starting apps
+  -h, --help                         Print help
+```
+
+## fe sendSignal
+
+```
+Send a signal to a process
+
+Usage: fe sendSignal [OPTIONS] <SIGNAL> <TARGET>...
+
+Arguments:
+  <SIGNAL>     
+  <TARGET>...  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe send
+
+```
+Write a line to the app's stdin
+
+Usage: fe send [OPTIONS] <TARGET> <MESSAGE>...
+
+Arguments:
+  <TARGET>      
+  <MESSAGE>...  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe trigger
+
+```
+Invoke a custom action exposed by a Node app
+
+Usage: fe trigger [OPTIONS] <TARGET> <ACTION> [-- <PARAMS>...]
+
+Arguments:
+  <TARGET>     
+  <ACTION>     
+  [PARAMS]...  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe attach
+
+```
+Attach this terminal to a process (Ctrl-C detaches)
+
+Usage: fe attach [OPTIONS] <TARGET>
+
+Arguments:
+  <TARGET>  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+Typed lines go to the app's stdin. For a Node app started with
+`--exec-mode cluster`, each line is broadcast to every worker as an IPC message
+(workers would otherwise race for a line on their shared stdin). Other cluster
+apps receive the line on every instance's stdin. If the input cannot be
+delivered, `fe` prints an explicit error instead of discarding it.
+
+## fe set
+
+```
+Set a global config key
+
+Usage: fe set [OPTIONS] <KEY> <VALUE>
+
+Arguments:
+  <KEY>    
+  <VALUE>  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe get
+
+```
+Read a global config key
+
+Usage: fe get [OPTIONS] <KEY>
+
+Arguments:
+  <KEY>  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe conf
+
+```
+Print the whole config
+
+Usage: fe conf [OPTIONS] [KEY]
+
+Arguments:
+  [KEY]  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe unset
+
+```
+Remove a global config key
+
+Usage: fe unset [OPTIONS] <KEY>
+
+Arguments:
+  <KEY>  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe multiset
+
+```
+Set several keys at once (`k1 v1 k2 v2` or `k1=v1`)
+
+Usage: fe multiset [OPTIONS] <PAIR>...
+
+Arguments:
+  <PAIR>...  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe env
+
+```
+Print a process environment
+
+Usage: fe env [OPTIONS] <TARGET>...
+
+Arguments:
+  <TARGET>...  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe update
+
+```
+Restart the daemon preserving the process list
+
+Usage: fe update [OPTIONS]
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe ecosystem
+
+```
+Generate a sample ecosystem file
+
+Usage: fe ecosystem [OPTIONS]
+
+Options:
+      --format <FORMAT>        
+      --no-color               Disable colored output
+      --force                  
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe web
+
+```
+Serve the web UI and HTTP JSON API
+
+Usage: fe web [OPTIONS] [PORT]
+
+Arguments:
+  [PORT]  
+
+Options:
+      --host <HOST>            
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --token <TOKEN>          
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+Serves the embedded dashboard at `/` and JSON under `/api`:
+`GET /api/processes`, `GET /api/processes/:id`,
+`POST /api/processes/:id/{restart,reload,stop,delete}`, and
+`GET /api/logs/:id` (SSE). The legacy `/processes…` and `/logs/:id` paths keep
+working. `--token` protects the API and log stream; static UI files remain
+public. The UI is embedded in the binary, so no Node.js is needed at runtime.
+
+## fe serve
+
+```
+Serve a directory as a managed process
+
+Usage: fe serve [OPTIONS] [PATH] [PORT]
+
+Arguments:
+  [PATH]  
+  [PORT]  
+
+Options:
+      --no-color                                   Disable colored output
+      --spa                                        
+      --name <NAME>                                
+  -s, --silent                                     Suppress informational output
+      --basic-auth-username <BASIC_AUTH_USERNAME>  
+      --no-daemon                                  Run the daemon in the foreground for debugging
+      --basic-auth-password <BASIC_AUTH_PASSWORD>  
+      --namespace <NAMESPACE>                      Namespace used when starting apps
+  -h, --help                                       Print help
+```
+
+## fe deploy
+
+```
+Deploy with SSH + git
+
+Usage: fe deploy [OPTIONS] [FILE] [ENV_NAME] [-- <ARGS>...]
+
+Arguments:
+  [FILE]      
+  [ENV_NAME]  
+  [ARGS]...   
+
+Options:
+      --force                  
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe completion
+
+```
+Print shell completions
+
+Usage: fe completion [OPTIONS] [SHELL]
+
+Arguments:
+  [SHELL]  
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```

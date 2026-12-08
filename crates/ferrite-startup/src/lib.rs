@@ -1,0 +1,465 @@
+//! Init-system unit generation (`fe startup` / `fe unstartup`).
+
+use std::path::PathBuf;
+use std::str::FromStr;
+
+use anyhow::{anyhow, Result};
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum InitSystem {
+    Systemd,
+    Upstart,
+    Launchd,
+    OpenRc,
+    Rcd,
+    SystemV,
+    Windows,
+}
+
+impl InitSystem {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            InitSystem::Systemd => "systemd",
+            InitSystem::Upstart => "upstart",
+            InitSystem::Launchd => "launchd",
+            InitSystem::OpenRc => "openrc",
+            InitSystem::Rcd => "rcd",
+            InitSystem::SystemV => "systemv",
+            InitSystem::Windows => "windows",
+        }
+    }
+}
+
+impl std::fmt::Display for InitSystem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for InitSystem {
+    type Err = anyhow::Error;
+    fn from_str(s: &str) -> Result<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "systemd" => Ok(InitSystem::Systemd),
+            "upstart" => Ok(InitSystem::Upstart),
+            "launchd" | "darwin" => Ok(InitSystem::Launchd),
+            "openrc" => Ok(InitSystem::OpenRc),
+            "rcd" | "freebsd" => Ok(InitSystem::Rcd),
+            "systemv" | "sysv" => Ok(InitSystem::SystemV),
+            "windows" => Ok(InitSystem::Windows),
+            other => Err(anyhow!(
+                "unknown init system `{other}` (expected systemd, upstart, launchd, openrc, rcd, systemv or windows)"
+            )),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn detect() -> InitSystem {
+    InitSystem::Launchd
+}
+
+#[cfg(target_os = "freebsd")]
+pub fn detect() -> InitSystem {
+    InitSystem::Rcd
+}
+
+#[cfg(target_os = "windows")]
+pub fn detect() -> InitSystem {
+    InitSystem::Windows
+}
+
+#[cfg(all(
+    unix,
+    not(any(target_os = "macos", target_os = "freebsd", target_os = "windows"))
+))]
+pub fn detect() -> InitSystem {
+    if std::path::Path::new("/run/systemd/system").exists() {
+        InitSystem::Systemd
+    } else if std::path::Path::new("/sbin/initctl").exists() {
+        InitSystem::Upstart
+    } else if std::path::Path::new("/sbin/openrc-run").exists() {
+        InitSystem::OpenRc
+    } else {
+        InitSystem::SystemV
+    }
+}
+
+#[cfg(not(any(unix, target_os = "windows")))]
+pub fn detect() -> InitSystem {
+    InitSystem::SystemV
+}
+
+#[derive(Clone, Debug)]
+pub struct StartupOptions {
+    pub system: InitSystem,
+    pub user: String,
+    pub home: PathBuf,
+    pub service_name: String,
+    pub bin_dir: PathBuf,
+}
+
+impl StartupOptions {
+    pub fn new(system: InitSystem) -> Self {
+        let user = std::env::var("USER")
+            .or_else(|_| std::env::var("USERNAME"))
+            .unwrap_or_else(|_| "root".to_string());
+        let bin_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("/usr/local/bin"));
+        StartupOptions {
+            system,
+            user,
+            home: ferrite_proto_paths_home(),
+            service_name: "ferrite".to_string(),
+            bin_dir,
+        }
+    }
+
+    fn daemon(&self) -> String {
+        self.bin_dir.join("fe-daemon").to_string_lossy().to_string()
+    }
+
+    fn cli(&self) -> String {
+        self.bin_dir.join("fe").to_string_lossy().to_string()
+    }
+
+    fn home_str(&self) -> String {
+        self.home.to_string_lossy().to_string()
+    }
+
+    pub fn unit_path(&self) -> PathBuf {
+        match self.system {
+            InitSystem::Systemd => {
+                PathBuf::from(format!("/etc/systemd/system/{}.service", self.service_name))
+            }
+            InitSystem::Upstart => PathBuf::from(format!("/etc/init/{}.conf", self.service_name)),
+            InitSystem::Launchd => PathBuf::from(format!(
+                "/Library/LaunchDaemons/dev.ferrite.{}.plist",
+                self.service_name
+            )),
+            InitSystem::OpenRc => PathBuf::from(format!("/etc/init.d/{}", self.service_name)),
+            InitSystem::Rcd => PathBuf::from(format!("/usr/local/etc/rc.d/{}", self.service_name)),
+            InitSystem::SystemV => PathBuf::from(format!("/etc/init.d/{}", self.service_name)),
+            InitSystem::Windows => {
+                PathBuf::from(format!("%ProgramData%\\ferrite\\{}.xml", self.service_name))
+            }
+        }
+    }
+
+    pub fn generate(&self) -> String {
+        match self.system {
+            InitSystem::Systemd => self.systemd(),
+            InitSystem::Upstart => self.upstart(),
+            InitSystem::Launchd => self.launchd(),
+            InitSystem::OpenRc => self.openrc(),
+            InitSystem::Rcd => self.rcd(),
+            InitSystem::SystemV => self.sysv(),
+            InitSystem::Windows => self.windows(),
+        }
+    }
+
+    pub fn install_command(&self) -> String {
+        match self.system {
+            InitSystem::Systemd => format!(
+                "sudo systemctl daemon-reload && sudo systemctl enable --now {}",
+                self.service_name
+            ),
+            InitSystem::Upstart => format!(
+                "sudo initctl reload-configuration && sudo start {}",
+                self.service_name
+            ),
+            InitSystem::Launchd => format!("sudo launchctl load -w {}", self.unit_path().display()),
+            InitSystem::OpenRc => format!(
+                "sudo rc-update add {} default && sudo rc-service {} start",
+                self.service_name, self.service_name
+            ),
+            InitSystem::Rcd => format!(
+                "sudo sysrc {}_enable=YES && sudo service {} start",
+                self.service_name, self.service_name
+            ),
+            InitSystem::SystemV => format!(
+                "sudo update-rc.d {} defaults && sudo service {} start",
+                self.service_name, self.service_name
+            ),
+            InitSystem::Windows => format!(
+                "sc create {} binPath= \"{}\" start= auto",
+                self.service_name,
+                self.daemon()
+            ),
+        }
+    }
+
+    pub fn uninstall_command(&self) -> String {
+        match self.system {
+            InitSystem::Systemd => format!(
+                "sudo systemctl disable --now {} && sudo rm -f {}",
+                self.service_name,
+                self.unit_path().display()
+            ),
+            InitSystem::Upstart => format!(
+                "sudo stop {} && sudo rm -f {}",
+                self.service_name,
+                self.unit_path().display()
+            ),
+            InitSystem::Launchd => format!(
+                "sudo launchctl unload -w {} && sudo rm -f {}",
+                self.unit_path().display(),
+                self.unit_path().display()
+            ),
+            InitSystem::OpenRc => format!(
+                "sudo rc-service {} stop && sudo rc-update del {} default && sudo rm -f {}",
+                self.service_name,
+                self.service_name,
+                self.unit_path().display()
+            ),
+            InitSystem::Rcd => format!(
+                "sudo service {} stop && sudo rm -f {}",
+                self.service_name,
+                self.unit_path().display()
+            ),
+            InitSystem::SystemV => format!(
+                "sudo service {} stop && sudo rm -f {}",
+                self.service_name,
+                self.unit_path().display()
+            ),
+            InitSystem::Windows => format!("sc delete {}", self.service_name),
+        }
+    }
+
+    fn systemd(&self) -> String {
+        format!(
+            "[Unit]\n\
+             Description=Ferrite process manager ({service})\n\
+             After=network.target\n\
+             \n\
+             [Service]\n\
+             Type=simple\n\
+             User={user}\n\
+             Environment=FERRITE_HOME={home}\n\
+             Environment=PATH={bin}:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin\n\
+             ExecStart={daemon}\n\
+             ExecStartPost=-{cli} resurrect\n\
+             Restart=on-failure\n\
+             RestartSec=2\n\
+             KillMode=process\n\
+             LimitNOFILE=65535\n\
+             \n\
+             [Install]\n\
+             WantedBy=multi-user.target\n",
+            service = self.service_name,
+            user = self.user,
+            home = self.home_str(),
+            bin = self.bin_dir.display(),
+            daemon = self.daemon(),
+            cli = self.cli(),
+        )
+    }
+
+    fn launchd(&self) -> String {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+             <plist version=\"1.0\">\n\
+             <dict>\n\
+             \x20 <key>Label</key>\n\
+             \x20 <string>dev.ferrite.{service}</string>\n\
+             \x20 <key>ProgramArguments</key>\n\
+             \x20 <array>\n\
+             \x20   <string>/bin/sh</string>\n\
+             \x20   <string>-c</string>\n\
+             \x20   <string>{cli} resurrect; exec {daemon}</string>\n\
+             \x20 </array>\n\
+             \x20 <key>RunAtLoad</key>\n\
+             \x20 <true/>\n\
+             \x20 <key>KeepAlive</key>\n\
+             \x20 <true/>\n\
+             \x20 <key>EnvironmentVariables</key>\n\
+             \x20 <dict>\n\
+             \x20   <key>FERRITE_HOME</key>\n\
+             \x20   <string>{home}</string>\n\
+             \x20 </dict>\n\
+             \x20 <key>StandardOutPath</key>\n\
+             \x20 <string>{home}/ferrite.log</string>\n\
+             \x20 <key>StandardErrorPath</key>\n\
+             \x20 <string>{home}/ferrite.log</string>\n\
+             </dict>\n\
+             </plist>\n",
+            service = self.service_name,
+            cli = self.cli(),
+            daemon = self.daemon(),
+            home = self.home_str(),
+        )
+    }
+
+    fn upstart(&self) -> String {
+        format!(
+            "# Ferrite process manager\n\
+             description \"ferrite process manager\"\n\
+             start on filesystem or runlevel [2345]\n\
+             stop on shutdown\n\
+             respawn\n\
+             respawn limit 10 5\n\
+             setuid {user}\n\
+             env FERRITE_HOME={home}\n\
+             exec {daemon}\n",
+            user = self.user,
+            home = self.home_str(),
+            daemon = self.daemon(),
+        )
+    }
+
+    fn openrc(&self) -> String {
+        format!(
+            "#!/sbin/openrc-run\n\
+             name=\"{service}\"\n\
+             description=\"Ferrite process manager\"\n\
+             command=\"{daemon}\"\n\
+             command_user=\"{user}\"\n\
+             command_background=true\n\
+             pidfile=\"/run/{service}.pid\"\n\
+             export FERRITE_HOME=\"{home}\"\n\
+             depend() {{ need net }}\n",
+            service = self.service_name,
+            daemon = self.daemon(),
+            user = self.user,
+            home = self.home_str(),
+        )
+    }
+
+    fn rcd(&self) -> String {
+        format!(
+            "#!/bin/sh\n\
+             # PROVIDE: {service}\n\
+             # REQUIRE: LOGIN NETWORKING\n\
+             # KEYWORD: shutdown\n\
+             . /etc/rc.subr\n\
+             name=\"{service}\"\n\
+             rcvar=\"{service}_enable\"\n\
+             command=\"{daemon}\"\n\
+             command_args=\"\"\n\
+             export FERRITE_HOME=\"{home}\"\n\
+             load_rc_config $name\n\
+             run_rc_command \"$1\"\n",
+            service = self.service_name,
+            daemon = self.daemon(),
+            home = self.home_str(),
+        )
+    }
+
+    fn sysv(&self) -> String {
+        format!(
+            "#!/bin/sh\n\
+             ### BEGIN INIT INFO\n\
+             # Provides:          {service}\n\
+             # Required-Start:    $network $remote_fs\n\
+             # Required-Stop:     $network $remote_fs\n\
+             # Default-Start:     2 3 4 5\n\
+             # Default-Stop:      0 1 6\n\
+             # Short-Description: Ferrite process manager\n\
+             ### END INIT INFO\n\
+             DAEMON=\"{daemon}\"\n\
+             NAME=\"{service}\"\n\
+             export FERRITE_HOME=\"{home}\"\n\
+             case \"$1\" in\n\
+             \x20 start) su -s /bin/sh {user} -c \"$DAEMON\" & echo \"$NAME started\" ;;\n\
+             \x20 stop) \"{cli}\" kill ;;\n\
+             \x20 restart) \"{cli}\" update ;;\n\
+             \x20 status) \"{cli}\" ping ;;\n\
+             \x20 *) echo \"usage: $0 {{start|stop|restart|status}}\" ; exit 1 ;;\n\
+             esac\n",
+            service = self.service_name,
+            daemon = self.daemon(),
+            home = self.home_str(),
+            user = self.user,
+            cli = self.cli(),
+        )
+    }
+
+    fn windows(&self) -> String {
+        format!(
+            "Ferrite runs as a Windows service via `sc`:\n\
+             \x20 sc create {service} binPath= \"{daemon}\" start= auto\n\
+             \x20 sc description {service} \"Ferrite process manager\"\n\
+             \x20 sc start {service}\n\
+             Windows support for the daemon IPC socket is not implemented yet.\n",
+            service = self.service_name,
+            daemon = self.daemon(),
+        )
+    }
+}
+
+fn ferrite_proto_paths_home() -> PathBuf {
+    // Avoid a dependency cycle: resolve the same way ferrite-proto does.
+    for key in ["FERRITE_HOME", "PM2_HOME"] {
+        if let Ok(value) = std::env::var(key) {
+            if !value.is_empty() {
+                return PathBuf::from(value);
+            }
+        }
+    }
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".to_string());
+    PathBuf::from(home).join(".ferrite")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn opts(system: InitSystem) -> StartupOptions {
+        StartupOptions {
+            system,
+            user: "deploy".into(),
+            home: PathBuf::from("/var/lib/ferrite"),
+            service_name: "ferrite".into(),
+            bin_dir: PathBuf::from("/usr/local/bin"),
+        }
+    }
+
+    #[test]
+    fn parses_names() {
+        assert_eq!(
+            InitSystem::from_str("systemd").unwrap(),
+            InitSystem::Systemd
+        );
+        assert_eq!(
+            InitSystem::from_str("launchd").unwrap(),
+            InitSystem::Launchd
+        );
+        assert!(InitSystem::from_str("nope").is_err());
+    }
+
+    #[test]
+    fn systemd_unit_is_valid() {
+        let unit = opts(InitSystem::Systemd).generate();
+        assert!(unit.contains("[Unit]"));
+        assert!(unit.contains("ExecStart=/usr/local/bin/fe-daemon"));
+        assert!(unit.contains("WantedBy=multi-user.target"));
+        assert!(unit.contains("FERRITE_HOME=/var/lib/ferrite"));
+    }
+
+    #[test]
+    fn launchd_plist_loads() {
+        let plist = opts(InitSystem::Launchd).generate();
+        assert!(plist.contains("<key>Label</key>"));
+        assert!(plist.contains("dev.ferrite.ferrite"));
+        assert!(plist.trim_end().ends_with("</plist>"));
+    }
+
+    #[test]
+    fn install_commands_mention_service() {
+        for system in [
+            InitSystem::Systemd,
+            InitSystem::Upstart,
+            InitSystem::OpenRc,
+            InitSystem::Rcd,
+            InitSystem::SystemV,
+        ] {
+            let cmd = opts(system).install_command();
+            assert!(cmd.contains("ferrite"), "{system:?} -> {cmd}");
+        }
+    }
+}

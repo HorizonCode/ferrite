@@ -1,0 +1,679 @@
+//! End-to-end acceptance tests driving the real `fe` / `fe-daemon` binaries.
+//!
+//! Each test gets an isolated `FERRITE_HOME`, so the daemons do not interfere.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
+use std::sync::Once;
+use std::time::{Duration, Instant};
+
+fn fe_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_fe"))
+}
+
+fn ensure_daemon_binary() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        // Cargo does not necessarily rebuild another package's binaries for
+        // this test target, so build the daemon explicitly to avoid testing a
+        // stale binary.
+        let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let status = Command::new(env!("CARGO"))
+            .args(["build", "-q", "-p", "ferrite-daemon", "--bin", "fe-daemon"])
+            .current_dir(workspace)
+            .status()
+            .expect("cargo build fe-daemon");
+        assert!(status.success(), "could not build fe-daemon");
+        let daemon = fe_bin().parent().unwrap().join("fe-daemon");
+        assert!(daemon.exists(), "fe-daemon missing at {}", daemon.display());
+    });
+}
+
+struct Sandbox {
+    base: PathBuf,
+    home: PathBuf,
+    work: PathBuf,
+}
+
+impl Sandbox {
+    fn new(tag: &str) -> Sandbox {
+        ensure_daemon_binary();
+        let base = std::env::temp_dir().join(format!(
+            "ferrite-it-{}-{}-{}",
+            std::process::id(),
+            tag,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis()
+        ));
+        let home = base.join("home");
+        let work = base.join("work");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&work).unwrap();
+        Sandbox { base, home, work }
+    }
+
+    fn write_script(&self, name: &str, body: &str) -> PathBuf {
+        let path = self.work.join(name);
+        std::fs::write(&path, body).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = std::fs::metadata(&path).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&path, perms).unwrap();
+        }
+        path
+    }
+
+    fn fe(&self, args: &[&str]) -> Output {
+        Command::new(fe_bin())
+            .args(args)
+            .current_dir(&self.work)
+            .env("FERRITE_HOME", &self.home)
+            .env("NO_COLOR", "1")
+            .env_remove("PM2_HOME")
+            .output()
+            .expect("run fe")
+    }
+
+    fn fe_ok(&self, args: &[&str]) -> String {
+        let output = self.fe(args);
+        assert!(
+            output.status.success(),
+            "fe {:?} failed\nstdout: {}\nstderr: {}",
+            args,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).to_string()
+    }
+
+    fn jlist(&self) -> Vec<serde_json::Value> {
+        let output = self.fe(&["jlist"]);
+        if !output.status.success() {
+            return Vec::new();
+        }
+        serde_json::from_slice(&output.stdout).unwrap_or_default()
+    }
+
+    fn wait_for(
+        &self,
+        what: &str,
+        mut predicate: impl FnMut(&[serde_json::Value]) -> bool,
+    ) -> Vec<serde_json::Value> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let records = self.jlist();
+            if predicate(&records) {
+                return records;
+            }
+            if Instant::now() >= deadline {
+                panic!(
+                    "timed out waiting for {what}; last state: {}",
+                    serde_json::to_string_pretty(&records).unwrap_or_default()
+                );
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+}
+
+impl Drop for Sandbox {
+    fn drop(&mut self) {
+        let _ = self.fe(&["kill"]);
+        let _ = std::fs::remove_dir_all(&self.base);
+    }
+}
+
+fn status_of(records: &[serde_json::Value], index: usize) -> String {
+    records
+        .get(index)
+        .and_then(|r| r.get("status"))
+        .and_then(|s| s.as_str())
+        .unwrap_or("missing")
+        .to_string()
+}
+
+#[test]
+fn start_crash_restart_stop_delete() {
+    let sandbox = Sandbox::new("lifecycle");
+    sandbox.write_script("app.sh", "#!/bin/bash\nwhile true; do sleep 1; done\n");
+    sandbox.fe_ok(&["start", "app.sh"]);
+
+    let records = sandbox.wait_for("app to be online", |r| {
+        !r.is_empty() && status_of(r, 0) == "online"
+    });
+    let pid = records[0]["pid"].as_u64().expect("pid") as i32;
+    assert_eq!(records[0]["name"], "app");
+    assert_eq!(records[0]["id"], 0);
+
+    // Kill it hard: the daemon must notice and restart it.
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(pid, libc::SIGKILL);
+    }
+
+    let records = sandbox.wait_for("automatic restart", |r| {
+        !r.is_empty()
+            && r[0]["restart_count"].as_u64().unwrap_or(0) >= 1
+            && status_of(r, 0) == "online"
+            && r[0]["pid"].as_u64().unwrap_or(0) as i32 != pid
+    });
+    assert_eq!(records[0]["id"], 0, "id must stay stable across restarts");
+
+    sandbox.fe_ok(&["stop", "0"]);
+    sandbox.wait_for("stopped state", |r| {
+        !r.is_empty() && status_of(r, 0) == "stopped"
+    });
+
+    sandbox.fe_ok(&["delete", "all"]);
+    let records = sandbox.wait_for("empty list", |r| r.is_empty());
+    assert!(records.is_empty());
+}
+
+#[test]
+fn crash_loop_ends_errored() {
+    let sandbox = Sandbox::new("crashloop");
+    sandbox.write_script("crash.sh", "#!/bin/bash\nexit 3\n");
+    sandbox.fe_ok(&[
+        "start",
+        "crash.sh",
+        "--max-restarts",
+        "2",
+        "--min-uptime",
+        "5s",
+        "--restart-delay",
+        "10",
+    ]);
+    let records = sandbox.wait_for("errored state", |r| {
+        !r.is_empty() && status_of(r, 0) == "errored"
+    });
+    assert!(records[0]["unstable_restarts"].as_u64().unwrap_or(0) >= 3);
+}
+
+#[test]
+fn save_and_resurrect_across_daemon_restart() {
+    let sandbox = Sandbox::new("resurrect");
+    sandbox.write_script("worker.sh", "#!/bin/bash\nwhile true; do sleep 1; done\n");
+    sandbox.fe_ok(&["start", "worker.sh", "-n", "worker"]);
+    sandbox.wait_for("worker online", |r| {
+        !r.is_empty() && status_of(r, 0) == "online"
+    });
+
+    sandbox.fe_ok(&["save"]);
+    sandbox.fe_ok(&["kill"]);
+    // The daemon is gone; `resurrect` must start a new one and restore the app.
+    sandbox.fe_ok(&["resurrect"]);
+    let records = sandbox.wait_for("resurrected app", |r| {
+        !r.is_empty() && r[0]["name"] == "worker" && status_of(r, 0) == "online"
+    });
+    assert_eq!(records[0]["name"], "worker");
+}
+
+#[test]
+fn cluster_scale_trigger_and_save() {
+    let node_ready = Command::new("node")
+        .arg("--version")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false);
+    if !node_ready {
+        eprintln!("skipping cluster test: node is not installed");
+        return;
+    }
+    let sandbox = Sandbox::new("cluster");
+    sandbox.write_script(
+        "server.js",
+        "const http = require('http');\n\
+         http.createServer((req, res) => res.end('ok')).listen(0, () => {\n\
+           if (process.send) process.send({ type: 'ready' });\n\
+         });\n\
+         process.on('message', (msg) => {\n\
+           if (msg && msg.type === 'trigger') {\n\
+             process.send({ type: 'trigger:reply', replyId: msg.replyId, data: { ok: true } });\n\
+           }\n\
+         });\n",
+    );
+    sandbox.fe_ok(&[
+        "start",
+        "server.js",
+        "--name",
+        "api",
+        "--exec-mode",
+        "cluster",
+        "-i",
+        "2",
+        "--wait-ready",
+        "--listen-timeout",
+        "5000",
+    ]);
+    sandbox.wait_for("cluster app online", |records| {
+        !records.is_empty() && status_of(records, 0) == "online" && records[0]["instances"] == 2
+    });
+
+    let reply = sandbox.fe_ok(&["trigger", "api", "ping"]);
+    assert!(reply.contains("\"ok\":true"), "trigger reply: {reply}");
+
+    let send = sandbox.fe(&["send", "api", "hello"]);
+    assert!(
+        !send.status.success(),
+        "cluster send should fail explicitly"
+    );
+    assert!(
+        String::from_utf8_lossy(&send.stderr).contains("cluster"),
+        "unexpected error: {}",
+        String::from_utf8_lossy(&send.stderr)
+    );
+
+    sandbox.fe_ok(&["scale", "api", "3"]);
+    sandbox.wait_for("scaled instance count", |records| {
+        !records.is_empty() && records[0]["instances"] == 3
+    });
+
+    // The scaled count must survive save/resurrect too.
+    sandbox.fe_ok(&["save"]);
+    sandbox.fe_ok(&["kill"]);
+    sandbox.fe_ok(&["resurrect"]);
+    sandbox.wait_for("resurrected instance count", |records| {
+        !records.is_empty() && status_of(records, 0) == "online" && records[0]["instances"] == 3
+    });
+}
+
+#[test]
+fn attach_broadcasts_input_to_cluster_workers() {
+    let node_ready = Command::new("node")
+        .arg("--version")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false);
+    if !node_ready {
+        eprintln!("skipping cluster attach test: node is not installed");
+        return;
+    }
+    let sandbox = Sandbox::new("attach-cluster");
+    sandbox.write_script(
+        "server.js",
+        "const http = require('http');\n\
+         process.on('message', (msg) => {\n\
+           if (typeof msg === 'string') console.log('GOT ' + msg + ' pid=' + process.pid);\n\
+         });\n\
+         http.createServer((req, res) => res.end('ok')).listen(0, () => {\n\
+           if (process.send) process.send({ type: 'ready' });\n\
+         });\n",
+    );
+    sandbox.fe_ok(&[
+        "start",
+        "server.js",
+        "--name",
+        "api",
+        "--exec-mode",
+        "cluster",
+        "-i",
+        "2",
+        "--wait-ready",
+        "--listen-timeout",
+        "5000",
+    ]);
+    sandbox.wait_for("cluster workers online", |records| {
+        !records.is_empty() && status_of(records, 0) == "online" && records[0]["instances"] == 2
+    });
+
+    let mut attach = Command::new(fe_bin())
+        .args(["attach", "api"])
+        .current_dir(&sandbox.work)
+        .env("FERRITE_HOME", &sandbox.home)
+        .env("NO_COLOR", "1")
+        .env_remove("PM2_HOME")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn fe attach");
+    {
+        let stdin = attach.stdin.as_mut().expect("attach stdin");
+        writeln!(stdin, "attach-broadcast").expect("write attach stdin");
+        stdin.flush().expect("flush attach stdin");
+    }
+
+    let log = sandbox.home.join("logs").join("api-out.log");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut delivered = 0;
+    let mut contents = String::new();
+    while Instant::now() < deadline {
+        contents = std::fs::read_to_string(&log).unwrap_or_default();
+        delivered = contents
+            .lines()
+            .filter(|line| line.contains("GOT attach-broadcast"))
+            .count();
+        if delivered >= 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let _ = attach.kill();
+    let _ = attach.wait();
+
+    assert!(
+        delivered >= 2,
+        "attach input reached {delivered} cluster workers; log:\n{contents}"
+    );
+}
+
+#[test]
+fn imports_a_pm2_home_with_logs() {
+    let sandbox = Sandbox::new("pm2-import");
+    let script = sandbox.write_script("saved.sh", "#!/bin/bash\nwhile true; do sleep 1; done\n");
+    let pm2_home = sandbox.work.join("pm2");
+    let logs = pm2_home.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(logs.join("saved-out.log"), "historical out\n").unwrap();
+    std::fs::write(logs.join("saved-error.log"), "historical err\n").unwrap();
+    std::fs::write(logs.join("unrelated-out.log"), "nope\n").unwrap();
+    let dump = serde_json::json!([{
+        "name": "saved",
+        "pm_exec_path": script.to_string_lossy(),
+        "pm_cwd": sandbox.work.to_string_lossy(),
+        "exec_interpreter": "none",
+        "exec_mode": "fork",
+        "instances": 1,
+        "env": {"FROM_PM2": "yes", "pm_id": 0, "PM2_HOME": "/tmp/pm2"},
+        "out_file": "/tmp/pm2/saved-out.log"
+    }]);
+    std::fs::write(
+        pm2_home.join("dump.pm2"),
+        serde_json::to_vec(&dump).unwrap(),
+    )
+    .unwrap();
+    let pm2_arg = pm2_home.to_str().unwrap();
+
+    let output = sandbox.fe_ok(&["import", pm2_arg]);
+    assert!(output.contains("imported 1 process"), "{output}");
+
+    let records = sandbox.wait_for("imported app online", |records| {
+        !records.is_empty() && records[0]["name"] == "saved" && status_of(records, 0) == "online"
+    });
+    assert_eq!(records[0]["env"]["FROM_PM2"], "yes");
+    // PM2's own home is filtered; Ferrite injects its own.
+    assert_eq!(
+        records[0]["env"]["PM2_HOME"],
+        sandbox.home.to_string_lossy().as_ref()
+    );
+    let out_path = records[0]["out_log_path"].as_str().unwrap().to_string();
+    let err_path = records[0]["err_log_path"].as_str().unwrap().to_string();
+    let out = std::fs::read_to_string(&out_path).unwrap();
+    assert!(out.contains("historical out"), "{out}");
+    assert!(!out.contains("nope"), "unrelated logs must not be copied");
+    assert!(std::fs::read_to_string(&err_path)
+        .unwrap()
+        .contains("historical err"));
+
+    // A second import skips the managed process and does not duplicate history.
+    let output = sandbox.fe_ok(&["import", pm2_arg]);
+    assert!(output.contains("imported 0 process"), "{output}");
+    assert_eq!(sandbox.jlist().len(), 1);
+    let out = std::fs::read_to_string(&out_path).unwrap();
+    assert_eq!(out.matches("historical out").count(), 1, "{out}");
+}
+
+#[test]
+fn pm2_import_dry_run_reports_without_starting() {
+    let sandbox = Sandbox::new("pm2-dry-run");
+    let script = sandbox.write_script("dry.sh", "#!/bin/bash\nwhile true; do sleep 1; done\n");
+    let pm2_home = sandbox.work.join("pm2");
+    let logs = pm2_home.join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::write(logs.join("dry-out.log"), "historical dry out\n").unwrap();
+    let dump = serde_json::json!([
+        {
+            "name": "pm2-logrotate",
+            "pm_id": 0,
+            "pm_exec_path": "/usr/local/lib/node_modules/pm2-logrotate/app.js",
+            "exec_interpreter": "node",
+            "exec_mode": "fork_mode",
+            "version": "3.0.0",
+            "pmx_module": true,
+            "env": {}
+        },
+        {
+            "name": "dry",
+            "pm_id": 1,
+            "pm_exec_path": script.to_string_lossy(),
+            "pm_cwd": sandbox.work.to_string_lossy(),
+            "exec_interpreter": "none",
+            "exec_mode": "fork_mode",
+            "instances": 1,
+            "env": {"FROM_PM2": "yes"},
+            "pm_out_log_path": logs.join("dry-out.log").to_string_lossy(),
+            "pm_err_log_path": logs.join("dry-error.log").to_string_lossy()
+        }
+    ]);
+    std::fs::write(
+        pm2_home.join("dump.pm2"),
+        serde_json::to_vec(&dump).unwrap(),
+    )
+    .unwrap();
+    let pm2_arg = pm2_home.to_str().unwrap();
+
+    let output = sandbox.fe(&["import", "--dry-run", pm2_arg]);
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.contains("dry run"), "{stdout}");
+    assert!(stdout.contains("dry - fork, 1 instance(s)"), "{stdout}");
+    assert!(stdout.contains("would import"), "{stdout}");
+    assert!(stdout.contains("dry-out.log"), "{stdout}");
+    assert!(
+        stdout.contains("1 process(es) would be imported"),
+        "{stdout}"
+    );
+    assert!(
+        stdout.contains("pm2-logrotate - PM2 module, would skip"),
+        "{stdout}"
+    );
+    assert!(stderr.contains("pm2-logrotate"), "{stderr}");
+    assert!(stderr.contains("fe install ferrite-logrotate"), "{stderr}");
+
+    assert!(
+        !sandbox.home.join("logs").join("dry-out.log").exists(),
+        "dry run must not copy PM2 logs"
+    );
+    assert!(
+        sandbox.jlist().is_empty(),
+        "dry run must not start imported processes"
+    );
+}
+
+#[test]
+fn pm2_import_maps_cluster_logs_per_instance() {
+    let sandbox = Sandbox::new("pm2-cluster");
+    let script = sandbox.write_script("cluster.sh", "#!/bin/bash\nwhile true; do sleep 1; done\n");
+    let pm2_home = sandbox.work.join("pm2");
+    let logs = sandbox.work.join("pm2-logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::create_dir_all(&pm2_home).unwrap();
+    std::fs::write(logs.join("cluster-out-0.log"), "history zero\n").unwrap();
+    std::fs::write(logs.join("cluster-out-1.log"), "history one\n").unwrap();
+    std::fs::write(logs.join("cluster-error-0.log"), "error zero\n").unwrap();
+    std::fs::write(logs.join("cluster-error-1.log"), "error one\n").unwrap();
+
+    let entry = |instance: usize| {
+        serde_json::json!({
+            "name": "cluster",
+            "pm_id": instance,
+            "pm_exec_path": script.to_string_lossy(),
+            "pm_cwd": sandbox.work.to_string_lossy(),
+            "exec_interpreter": "none",
+            "exec_mode": "cluster_mode",
+            "env": {
+                "pm_id": instance,
+                "NODE_APP_INSTANCE": instance
+            },
+            "pm_out_log_path": logs.join(format!("cluster-out-{instance}.log")).to_string_lossy(),
+            "pm_err_log_path": logs.join(format!("cluster-error-{instance}.log")).to_string_lossy()
+        })
+    };
+    let dump = serde_json::json!([entry(0), entry(1)]);
+    std::fs::write(
+        pm2_home.join("dump.pm2"),
+        serde_json::to_vec(&dump).unwrap(),
+    )
+    .unwrap();
+
+    let output = sandbox.fe_ok(&["import", pm2_home.to_str().unwrap()]);
+    assert!(output.contains("imported 1 process"), "{output}");
+
+    let log_dir = sandbox.home.join("logs");
+    let out0 = std::fs::read_to_string(log_dir.join("cluster-0-out.log")).unwrap();
+    let out1 = std::fs::read_to_string(log_dir.join("cluster-1-out.log")).unwrap();
+    assert!(out0.contains("history zero"), "{out0}");
+    assert!(!out0.contains("history one"), "{out0}");
+    assert!(out1.contains("history one"), "{out1}");
+    assert!(!out1.contains("history zero"), "{out1}");
+    assert!(std::fs::read_to_string(log_dir.join("cluster-0-error.log"))
+        .unwrap()
+        .contains("error zero"));
+    assert!(std::fs::read_to_string(log_dir.join("cluster-1-error.log"))
+        .unwrap()
+        .contains("error one"));
+    assert!(
+        !log_dir.join("cluster-out.log").exists(),
+        "direct cluster apps must not merge instance logs"
+    );
+
+    let records = sandbox.wait_for("cluster app online", |records| {
+        records.len() == 1 && status_of(records, 0) == "online"
+    });
+    assert_eq!(records[0]["instances"], 2);
+}
+
+#[test]
+fn ecosystem_file_starts_all_apps() {
+    let sandbox = Sandbox::new("ecosystem");
+    sandbox.write_script("one.sh", "#!/bin/bash\nwhile true; do sleep 1; done\n");
+    sandbox.write_script("two.sh", "#!/bin/bash\nwhile true; do sleep 1; done\n");
+    let config = r#"{
+        "apps": [
+            {"name": "one", "script": "./one.sh"},
+            {"name": "two", "script": "./two.sh"}
+        ]
+    }"#;
+    std::fs::write(sandbox.work.join("ecosystem.config.json"), config).unwrap();
+
+    sandbox.fe_ok(&["start", "ecosystem.config.json"]);
+    let records = sandbox.wait_for("both apps online", |r| {
+        r.len() == 2 && r.iter().all(|app| app["status"] == "online")
+    });
+    assert_eq!(records.len(), 2);
+
+    // --only starts a single app; both are already tracked, so stop one.
+    sandbox.fe_ok(&["stop", "two"]);
+    sandbox.wait_for("two stopped", |r| {
+        r.iter()
+            .any(|app| app["name"] == "two" && app["status"] == "stopped")
+    });
+}
+
+#[test]
+fn logs_are_written_and_flushed() {
+    let sandbox = Sandbox::new("logs");
+    sandbox.write_script(
+        "chatty.sh",
+        "#!/bin/bash\nfor i in $(seq 1 5); do echo \"line-$i\"; done\nsleep 30\n",
+    );
+    sandbox.fe_ok(&["start", "chatty.sh"]);
+    sandbox.wait_for("app online", |r| !r.is_empty());
+
+    let log = sandbox.home.join("logs").join("chatty-out.log");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut content = String::new();
+    while Instant::now() < deadline {
+        content = std::fs::read_to_string(&log).unwrap_or_default();
+        if content.contains("line-5") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(content.contains("line-1"), "log content: {content:?}");
+    assert!(content.contains("line-5"), "log content: {content:?}");
+
+    sandbox.fe_ok(&["flush", "0"]);
+    let content = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(content.is_empty(), "flush left: {content:?}");
+}
+
+#[test]
+fn list_json_and_jlist_include_spec_fields() {
+    let sandbox = Sandbox::new("json");
+    sandbox.write_script("idle.sh", "#!/bin/bash\nsleep 30\n");
+    sandbox.fe_ok(&["start", "idle.sh", "-n", "idle"]);
+    let records = sandbox.wait_for("online", |r| !r.is_empty() && status_of(r, 0) == "online");
+    let record = &records[0];
+    for field in [
+        "id",
+        "name",
+        "namespace",
+        "pid",
+        "status",
+        "restart_count",
+        "unstable_restarts",
+        "created_at",
+        "uptime",
+        "cpu",
+        "memory",
+        "exec_mode",
+        "script",
+        "args",
+        "cwd",
+        "interpreter",
+        "interpreter_args",
+        "env",
+        "out_log_path",
+        "err_log_path",
+        "pid_path",
+        "version",
+        "vcs",
+        "watching",
+    ] {
+        assert!(
+            record.get(field).is_some(),
+            "jlist record missing `{field}`: {record}"
+        );
+    }
+    let plain = sandbox.fe(&["list", "--json"]);
+    assert!(plain.status.success());
+    let parsed: serde_json::Value = serde_json::from_slice(&plain.stdout).unwrap();
+    assert_eq!(parsed.as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn unknown_script_is_rejected() {
+    let sandbox = Sandbox::new("missing");
+    let output = sandbox.fe(&["start", "does-not-exist.js"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("not found") || stderr.contains("was not found"),
+        "unexpected error: {stderr}"
+    );
+}
+
+#[test]
+fn config_store_round_trip() {
+    let sandbox = Sandbox::new("config");
+    sandbox.fe_ok(&["set", "ferrite:sample_interval", "500"]);
+    let value = sandbox.fe_ok(&["get", "ferrite:sample_interval"]);
+    assert_eq!(value.trim(), "500");
+    sandbox.fe_ok(&["unset", "ferrite:sample_interval"]);
+    assert!(!sandbox
+        .fe(&["get", "ferrite:sample_interval"])
+        .status
+        .success());
+}
