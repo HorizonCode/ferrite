@@ -1,0 +1,110 @@
+#!/bin/sh
+# Remove Ferrite binaries installed by install.sh on macOS, Linux or FreeBSD.
+set -eu
+
+PREFIX=${PREFIX:-/usr/local}
+BINDIR=${BINDIR:-}
+PURGE=0
+REMOVE_SERVICE=0
+
+usage() {
+    cat <<'EOF'
+Uninstall Ferrite.
+
+Usage: ./uninstall.sh [options]
+
+Options:
+  --prefix DIR       installation prefix (default: /usr/local)
+  --bindir DIR       binary directory (default: PREFIX/bin)
+  --service          remove the `ferrite` init service first (may require sudo)
+  --purge            also delete the Ferrite home directory (tokens, logs, modules)
+  -h, --help         show this help
+
+Environment:
+  PREFIX, BINDIR, FERRITE_HOME, PM2_HOME
+EOF
+}
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --prefix) PREFIX=${2:?--prefix requires a directory}; shift 2 ;;
+        --bindir) BINDIR=${2:?--bindir requires a directory}; shift 2 ;;
+        --service) REMOVE_SERVICE=1; shift ;;
+        --purge) PURGE=1; shift ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "uninstall: unknown option $1" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
+if [ -z "$BINDIR" ]; then
+    BINDIR="$PREFIX/bin"
+fi
+
+FER_HOME=${FERRITE_HOME:-${PM2_HOME:-$HOME/.ferrite}}
+FE_BIN="$BINDIR/fe"
+if [ ! -x "$FE_BIN" ]; then
+    FE_BIN=$(command -v fe 2>/dev/null || true)
+fi
+
+if [ -f "$FER_HOME/ferrite.pid" ] && [ -n "$FE_BIN" ] && [ -x "$FE_BIN" ]; then
+    daemon_pid=$(sed -n '1p' "$FER_HOME/ferrite.pid" 2>/dev/null || true)
+    if [ -n "$daemon_pid" ] && kill -0 "$daemon_pid" 2>/dev/null; then
+        echo "stopping the Ferrite daemon..."
+        "$FE_BIN" kill >/dev/null 2>&1 || true
+        count=0
+        while [ -f "$FER_HOME/ferrite.pid" ] && [ "$count" -lt 50 ]; do
+            sleep 0.1
+            count=$((count + 1))
+        done
+    fi
+fi
+
+if [ "$REMOVE_SERVICE" -eq 1 ]; then
+    if [ -n "$FE_BIN" ] && [ -x "$FE_BIN" ]; then
+        if ! "$FE_BIN" unstartup --install; then
+            echo "uninstall: could not remove the init service; continuing with binaries" >&2
+        fi
+    else
+        echo "uninstall: fe not found; cannot remove the init service" >&2
+    fi
+fi
+
+removed=0
+for binary in fe fe-daemon fe-runtime; do
+    path="$BINDIR/$binary"
+    if [ -f "$path" ]; then
+        if ! rm -f "$path"; then
+            echo "uninstall: cannot remove $path; run with sudo" >&2
+            exit 1
+        fi
+        echo "removed $path"
+        removed=$((removed + 1))
+    fi
+done
+
+ASSET_DIR="$PREFIX/share/ferrite/assets"
+for asset in ferrite-icon-dark.svg ferrite-icon-light.svg ferrite-logo-dark.svg ferrite-logo-light.svg ferrite-icon-dark.ico ferrite-icon-dark.icns; do
+    if [ -f "$ASSET_DIR/$asset" ]; then
+        rm -f "$ASSET_DIR/$asset"
+        removed=$((removed + 1))
+    fi
+done
+rmdir "$ASSET_DIR" 2>/dev/null || true
+
+if [ "$PURGE" -eq 1 ]; then
+    purge_target=${FER_HOME%/}
+    if [ -z "$purge_target" ] || [ "$purge_target" = "/" ] || [ "$purge_target" = "." ] || [ "$purge_target" = "${HOME%/}" ]; then
+        echo "uninstall: refusing to purge unsafe home '$FER_HOME'" >&2
+        exit 1
+    fi
+    if [ -d "$FER_HOME" ]; then
+        rm -rf "$FER_HOME"
+        echo "removed $FER_HOME"
+    fi
+else
+    echo "kept the Ferrite home at $FER_HOME (use --purge to remove it)"
+fi
+
+if [ "$removed" -eq 0 ]; then
+    echo "uninstall: no Ferrite binaries found in $BINDIR" >&2
+fi
