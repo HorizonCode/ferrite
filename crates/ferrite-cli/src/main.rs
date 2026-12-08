@@ -3,6 +3,7 @@
 mod commands;
 mod monit;
 mod render;
+mod self_uninstall;
 mod serve;
 
 use std::io::IsTerminal;
@@ -138,19 +139,25 @@ pub enum Cmd {
         #[arg(value_name = "TARGET", required = true)]
         targets: Vec<String>,
         /// Refresh the environment from this shell
-        #[arg(long)]
-        update_env: bool,
+        #[arg(long = "reload-env", alias = "update-env")]
+        reload_env: bool,
     },
     /// Zero-downtime reload (cluster apps), restart otherwise
     Reload {
         #[arg(value_name = "TARGET", required = true)]
         targets: Vec<String>,
+        /// Refresh the environment from this shell
+        #[arg(long = "reload-env", alias = "update-env")]
+        reload_env: bool,
     },
     /// Reload using the app's shutdown message protocol
     #[command(name = "gracefulReload", visible_alias = "graceful-reload")]
     GracefulReload {
         #[arg(value_name = "TARGET", required = true)]
         targets: Vec<String>,
+        /// Refresh the environment from this shell
+        #[arg(long = "reload-env", alias = "update-env")]
+        reload_env: bool,
     },
     /// Stop a process and remove it from the list
     #[command(visible_alias = "del")]
@@ -215,8 +222,17 @@ pub enum Cmd {
         #[arg(long)]
         name: Option<String>,
     },
-    /// Uninstall a module
-    Uninstall { name: String },
+    /// Uninstall a module, or the Ferrite binaries with --self
+    Uninstall {
+        #[arg(value_name = "MODULE")]
+        name: Option<String>,
+        /// Remove the Ferrite binaries in this executable's directory
+        #[arg(long = "self", conflicts_with = "name")]
+        self_uninstall: bool,
+        /// Also remove the Ferrite home directory (requires --self)
+        #[arg(long)]
+        purge: bool,
+    },
     /// Scaffold a new module
     #[command(name = "module:generate", visible_alias = "module-generate")]
     ModuleGenerate { name: String },
@@ -317,14 +333,8 @@ pub enum Cmd {
         #[arg(long)]
         force: bool,
     },
-    /// Serve the web UI and HTTP JSON API
-    Web {
-        port: Option<u16>,
-        #[arg(long)]
-        host: Option<String>,
-        #[arg(long)]
-        token: Option<String>,
-    },
+    /// Show the daemon's web UI address and access token
+    Web,
     /// Serve a directory as a managed process
     Serve {
         path: Option<String>,
@@ -402,10 +412,16 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
         Cmd::Stop { targets } => c::stop(targets, global).await,
         Cmd::Restart {
             targets,
-            update_env,
-        } => c::restart(targets, update_env, global).await,
-        Cmd::Reload { targets } => c::reload(targets, false, global).await,
-        Cmd::GracefulReload { targets } => c::reload(targets, true, global).await,
+            reload_env,
+        } => c::restart(targets, reload_env, global).await,
+        Cmd::Reload {
+            targets,
+            reload_env,
+        } => c::reload(targets, false, reload_env, global).await,
+        Cmd::GracefulReload {
+            targets,
+            reload_env,
+        } => c::reload(targets, true, reload_env, global).await,
         Cmd::Delete { targets } => c::delete(targets, global).await,
         Cmd::Scale { name, n } => c::scale(name, n, global).await,
         Cmd::Reset { targets } => c::reset(targets, global).await,
@@ -423,7 +439,11 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
         Cmd::Flush { targets } => c::flush(targets, global).await,
         Cmd::ReloadLogs => c::reload_logs(global).await,
         Cmd::Install { spec, name } => c::install(spec, name, global).await,
-        Cmd::Uninstall { name } => c::uninstall(name, global).await,
+        Cmd::Uninstall {
+            name,
+            self_uninstall,
+            purge,
+        } => c::uninstall(name, self_uninstall, purge, global).await,
         Cmd::ModuleGenerate { name } => c::module_generate(name),
         Cmd::Publish => c::npm_command("publish"),
         Cmd::Package => c::npm_command("pack"),
@@ -463,7 +483,7 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
         Cmd::Env { targets } => c::env(targets, global).await,
         Cmd::Update => c::update(global).await,
         Cmd::Ecosystem { format, force } => c::ecosystem(format, force, global),
-        Cmd::Web { port, host, token } => c::web(port, host, token).await,
+        Cmd::Web => c::web(global).await,
         Cmd::Serve {
             path,
             port,

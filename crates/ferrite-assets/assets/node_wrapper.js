@@ -119,7 +119,7 @@ if (cfg.mode === 'cluster') {
     }, 250);
   });
 
-  function shutdown() {
+  function shutdown(graceful) {
     if (shuttingDown) return;
     shuttingDown = true;
     const ids = Object.keys(cluster.workers || {});
@@ -131,7 +131,7 @@ if (cfg.mode === 'cluster') {
       const worker = cluster.workers[id];
       if (!worker) continue;
       try {
-        if (cfg.shutdownWithMessage) {
+        if (cfg.shutdownWithMessage || graceful) {
           worker.send({ type: 'shutdown' });
         } else {
           worker.process.kill('SIGINT');
@@ -150,7 +150,7 @@ if (cfg.mode === 'cluster') {
     }, Math.min(killTimeout, 10_000));
   }
 
-  function rollingReload() {
+  function rollingReload(graceful) {
     const ids = Object.keys(cluster.workers || {});
     if (!ids.length) {
       for (let i = 0; i < wanted; i++) forkWorker();
@@ -172,6 +172,35 @@ if (cfg.mode === 'cluster') {
       const finish = () => {
         if (settled) return;
         settled = true;
+        if (graceful) {
+          let advanced = false;
+          let timer = null;
+          const advance = () => {
+            if (advanced) return;
+            advanced = true;
+            if (timer) clearTimeout(timer);
+            setTimeout(step, 100);
+          };
+          old.once('exit', advance);
+          try {
+            old.send({ type: 'shutdown' });
+          } catch (_) {
+            try {
+              old.process.kill('SIGINT');
+            } catch (_) {
+              /* already gone */
+            }
+          }
+          timer = setTimeout(() => {
+            try {
+              old.process.kill('SIGINT');
+            } catch (_) {
+              /* already gone */
+            }
+            advance();
+          }, Math.min(killTimeout, 10_000));
+          return;
+        }
         try {
           old.process.kill('SIGINT');
         } catch (_) {
@@ -205,13 +234,13 @@ if (cfg.mode === 'cluster') {
     emit({ t: 'scaled', instances: wanted });
   }
 
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
-  process.on('SIGHUP', () => rollingReload());
+  process.on('SIGINT', () => shutdown(false));
+  process.on('SIGTERM', () => shutdown(false));
+  process.on('SIGHUP', () => rollingReload(false));
 
   onCommand((cmd) => {
-    if (cmd.cmd === 'shutdown') return shutdown();
-    if (cmd.cmd === 'reload') return rollingReload();
+    if (cmd.cmd === 'shutdown') return shutdown(Boolean(cmd.graceful));
+    if (cmd.cmd === 'reload') return rollingReload(Boolean(cmd.graceful));
     if (cmd.cmd === 'scale') return scale(Number(cmd.instances) || 1);
     if (cmd.cmd === 'trigger') {
       const replyId = ++replySeq;
@@ -300,11 +329,11 @@ if (cfg.mode === 'cluster') {
   process.on('SIGTERM', () => forwardSignal('SIGTERM'));
 
   let shutdownTimer = null;
-  function shutdown() {
+  function shutdown(graceful) {
     if (closing) return;
     closing = true;
     try {
-      if (cfg.shutdownWithMessage) child.send({ type: 'shutdown' });
+      if (cfg.shutdownWithMessage || graceful) child.send({ type: 'shutdown' });
       else child.kill('SIGINT');
     } catch (_) {
       /* already gone */
@@ -320,7 +349,7 @@ if (cfg.mode === 'cluster') {
   }
 
   onCommand((cmd) => {
-    if (cmd.cmd === 'shutdown') return shutdown();
+    if (cmd.cmd === 'shutdown') return shutdown(Boolean(cmd.graceful));
     if (cmd.cmd === 'trigger') {
       const replyId = ++replySeq;
       const payload = Object.assign({ type: 'trigger', action: cmd.action, replyId: replyId }, cmd.params || {});

@@ -1,15 +1,17 @@
 //! Socket server and daemon lifecycle.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use anyhow::{Context, Result};
+use ferrite_proto::config::GlobalConfig;
 use ferrite_proto::events::Subscription;
 use ferrite_proto::framing::{read_frame, write_frame};
 use ferrite_proto::lock::FileLock;
 use ferrite_proto::paths::Paths;
 use ferrite_proto::rpc::{Request, Response};
 use tokio::io::AsyncWriteExt;
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::{TcpListener, UnixListener, UnixStream};
 use tokio::sync::broadcast;
 
 use crate::daemon::{rotation_loop, sample_loop, Daemon};
@@ -43,6 +45,7 @@ async fn run_unix() -> Result<()> {
         return Ok(());
     };
 
+    let _ = std::fs::remove_file(paths.web_url_file());
     let _ = std::fs::remove_file(paths.rpc_socket());
     let _ = std::fs::remove_file(paths.pub_socket());
     std::fs::write(paths.pid_file(), std::process::id().to_string())
@@ -54,6 +57,8 @@ async fn run_unix() -> Result<()> {
         .with_context(|| format!("cannot bind {}", paths.rpc_socket().display()))?;
     let pubsub = UnixListener::bind(paths.pub_socket())
         .with_context(|| format!("cannot bind {}", paths.pub_socket().display()))?;
+
+    start_web(&paths, &daemon).await;
 
     let rpc_daemon = daemon.clone();
     tokio::spawn(async move {
@@ -102,8 +107,75 @@ async fn run_unix() -> Result<()> {
     daemon.shutdown_all().await;
     let _ = std::fs::remove_file(paths.rpc_socket());
     let _ = std::fs::remove_file(paths.pub_socket());
+    let _ = std::fs::remove_file(paths.web_url_file());
     let _ = std::fs::remove_file(paths.pid_file());
     Ok(())
+}
+
+async fn start_web(paths: &Paths, daemon: &Arc<Daemon>) {
+    let config = daemon.config.read().await.clone();
+    if !config.web_enabled() {
+        let _ = std::fs::remove_file(paths.web_url_file());
+        println!("ferrite web UI disabled (web:enabled=false)");
+        return;
+    }
+    let addr = match web_address(&config) {
+        Ok(addr) => addr,
+        Err(error) => {
+            eprintln!("ferrite daemon: web UI disabled: {error:#}");
+            return;
+        }
+    };
+    let token = match ferrite_api::web::load_or_create_token(&paths.web_token_file()) {
+        Ok(token) => token,
+        Err(error) => {
+            eprintln!("ferrite daemon: web UI disabled: {error:#}");
+            return;
+        }
+    };
+    let listener = match TcpListener::bind(addr).await {
+        Ok(listener) => listener,
+        Err(error) => {
+            eprintln!("ferrite daemon: web UI unavailable at {addr}: {error}");
+            return;
+        }
+    };
+    let local = match listener.local_addr() {
+        Ok(local) => local,
+        Err(error) => {
+            eprintln!("ferrite daemon: web UI unavailable: {error}");
+            return;
+        }
+    };
+    if let Err(error) = std::fs::write(paths.web_url_file(), format!("http://{local}/\n")) {
+        eprintln!("ferrite daemon: cannot record the web UI address: {error}");
+    }
+    tokio::spawn(async move {
+        if let Err(error) = ferrite_api::web::serve_listener(listener, Some(token)).await {
+            eprintln!("ferrite daemon: web UI stopped: {error:#}");
+        }
+    });
+}
+
+fn web_address(config: &GlobalConfig) -> Result<SocketAddr> {
+    let host = config
+        .lookup("web:host")
+        .unwrap_or_else(|| "127.0.0.1".to_string());
+    let port = config
+        .lookup("web:port")
+        .map(|value| value.trim().parse::<u16>())
+        .transpose()
+        .context("invalid web:port (expected 1-65535)")?
+        .unwrap_or(ferrite_api::web::DEFAULT_PORT);
+    let host = host.trim();
+    let target = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    target
+        .parse()
+        .with_context(|| format!("invalid web address `{host}:{port}`"))
 }
 
 async fn handle_rpc(mut stream: UnixStream, daemon: Arc<Daemon>) {

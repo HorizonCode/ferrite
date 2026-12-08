@@ -10,6 +10,8 @@
 //!   dump.ferrite      saved process list
 //!   dump.ferrite.bak  previous dump
 //!   config            global settings
+//!   web.token         web API access token
+//!   web.url           bound web UI address
 //!   logs/             <name>-out.log, <name>-error.log
 //!   pids/             <name>-<id>.pid
 //!   modules/          installed modules
@@ -133,6 +135,14 @@ impl Paths {
 
     pub fn config_file(&self) -> PathBuf {
         self.home.join("config")
+    }
+
+    pub fn web_token_file(&self) -> PathBuf {
+        self.home.join("web.token")
+    }
+
+    pub fn web_url_file(&self) -> PathBuf {
+        self.home.join("web.url")
     }
 
     pub fn logs_dir(&self) -> PathBuf {

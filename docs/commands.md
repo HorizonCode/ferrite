@@ -39,7 +39,7 @@ Commands:
   flush            Truncate log files [alias: flushLogs]
   reloadLogs       Reopen log files (for external logrotate) [alias: reload-logs]
   install          Install a module or a built-in module
-  uninstall        Uninstall a module
+  uninstall        Uninstall a module or the Ferrite binaries
   module:generate  Scaffold a new module [alias: module-generate]
   publish          Publish a module with npm
   package          Package a module with npm pack
@@ -59,7 +59,7 @@ Commands:
   env              Print a process environment
   update           Restart the daemon preserving the process list
   ecosystem        Generate a sample ecosystem file [alias: init]
-  web              Serve the HTTP JSON API
+  web              Show the web UI URL and access token
   serve            Serve a directory as a managed process
   deploy           Deploy with SSH + git
   completion       Print shell completions
@@ -202,7 +202,7 @@ Arguments:
 
 Options:
       --no-color               Disable colored output
-      --update-env             Refresh the environment from this shell
+      --reload-env             Refresh the environment from this shell
   -s, --silent                 Suppress informational output
       --no-daemon              Run the daemon in the foreground for debugging
       --namespace <NAMESPACE>  Namespace used when starting apps
@@ -221,11 +221,15 @@ Arguments:
 
 Options:
       --no-color               Disable colored output
+      --reload-env             Refresh the environment from this shell
   -s, --silent                 Suppress informational output
       --no-daemon              Run the daemon in the foreground for debugging
       --namespace <NAMESPACE>  Namespace used when starting apps
   -h, --help                   Print help
 ```
+
+With `--reload-env`, a cluster reload becomes a full restart so the refreshed
+environment reaches every new worker.
 
 ## fe gracefulReload
 
@@ -239,6 +243,7 @@ Arguments:
 
 Options:
       --no-color               Disable colored output
+      --reload-env             Refresh the environment from this shell
   -s, --silent                 Suppress informational output
       --no-daemon              Run the daemon in the foreground for debugging
       --namespace <NAMESPACE>  Namespace used when starting apps
@@ -534,20 +539,32 @@ Options:
 ## fe uninstall
 
 ```
-Uninstall a module
+Uninstall a module, or the Ferrite binaries with --self
 
-Usage: fe uninstall [OPTIONS] <NAME>
+Usage: fe uninstall [OPTIONS] [MODULE]
 
 Arguments:
-  <NAME>  
+  [MODULE]
 
 Options:
       --no-color               Disable colored output
+      --self                   Remove the Ferrite binaries in this executable's directory
+      --purge                  Also remove the Ferrite home directory (requires --self)
   -s, --silent                 Suppress informational output
       --no-daemon              Run the daemon in the foreground for debugging
       --namespace <NAMESPACE>  Namespace used when starting apps
   -h, --help                   Print help
 ```
+
+`fe uninstall <module>` removes a module and its saved directory. With
+`--self`, it stops the running daemon and removes `fe`, `fe-daemon` and
+`fe-runtime` from the directory containing the running executable. Add
+`--purge` to delete `~/.ferrite` as well; without it, logs, tokens, modules and
+saved processes are kept.
+
+On Windows, `--self` is a no-op: uninstall Ferrite from **Settings > Apps >
+Installed apps** (or **Control Panel > Programs and Features**) so the
+installer removes its files and app-management entry together.
 
 ## fe module:generate
 
@@ -934,29 +951,38 @@ Options:
 ## fe web
 
 ```
-Serve the web UI and HTTP JSON API
+Show the daemon's web UI address and access token
 
-Usage: fe web [OPTIONS] [PORT]
-
-Arguments:
-  [PORT]  
+Usage: fe web
 
 Options:
-      --host <HOST>            
       --no-color               Disable colored output
   -s, --silent                 Suppress informational output
-      --token <TOKEN>          
       --no-daemon              Run the daemon in the foreground for debugging
       --namespace <NAMESPACE>  Namespace used when starting apps
   -h, --help                   Print help
 ```
 
-Serves the embedded dashboard at `/` and JSON under `/api`:
-`GET /api/processes`, `GET /api/processes/:id`,
-`POST /api/processes/:id/{restart,reload,stop,delete}`, and
-`GET /api/logs/:id` (SSE). The legacy `/processes…` and `/logs/:id` paths keep
-working. `--token` protects the API and log stream; static UI files remain
-public. The UI is embedded in the binary, so no Node.js is needed at runtime.
+The daemon starts the embedded dashboard and JSON API automatically on
+`127.0.0.1:9615`. `fe web` ensures the daemon is running and prints the web UI
+URL and the generated access token; paste that token into the dashboard's
+**Token** panel. The token is stored at `~/.ferrite/web.token` (mode `0600`) and
+is always required for `/api` and both SSE streams. Static UI files remain
+public. Change the bind address with `fe set web:host <host>` or
+`fe set web:port <port>`, then restart the daemon with `fe update`.
+
+Disable the embedded dashboard and HTTP API with `fe set web:enabled false`,
+then restart the daemon with `fe update`. The daemon then binds no web listener
+and `fe web` reports that the UI is disabled. Unix-socket commands and managed
+processes are unaffected. Re-enable it with `fe set web:enabled true` and
+another `fe update`.
+
+Routes: `GET /` (dashboard), `GET /api/processes`, `GET /api/processes/:id`,
+`POST /api/processes/:id/{start,restart,restart-env,reload,reload-env,stop,reset,delete}`,
+`POST /api/processes/:id/input` (JSON line for stdin), `GET /api/logs/:id` and
+`GET /api/events` (SSE). The legacy `/processes…` and `/logs/:id` paths keep
+working. The UI is embedded in the daemon binary, so no Node.js is needed at
+runtime.
 
 ## fe serve
 

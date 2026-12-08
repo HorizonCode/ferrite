@@ -47,6 +47,8 @@ pub enum Command {
         targets: Vec<String>,
         #[serde(default)]
         graceful: bool,
+        #[serde(default)]
+        env: Option<BTreeMap<String, String>>,
     },
     Delete {
         targets: Vec<String>,

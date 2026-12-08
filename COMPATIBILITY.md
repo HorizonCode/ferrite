@@ -31,7 +31,7 @@ rejected with an error.
 | `env` / `env_<name>` / `--env` | supported | `env_<name>` blocks live in the ecosystem entry and survive `save`/`resurrect`. |
 | `increment_var`, `instance_var`, `filter_env` | supported | `NODE_APP_INSTANCE` and `FERRITE_INSTANCE_ID` are both injected. |
 | Unknown start options | supported | Reported as warnings, never silently dropped. |
-| `--update-env` | supported | The CLI sends its own environment, which is merged into the app's `env`. |
+| `--reload-env` (alias `--update-env`) | supported | The CLI sends its own environment, which is merged into the app's `env`; restart, reload and gracefulReload accept it. |
 
 ## Cluster mode
 
@@ -70,7 +70,7 @@ rejected with an error.
 | Feature | Status | Notes |
 | --- | --- | --- |
 | `monit` | partial | Interactive dashboard with a process table, CPU/memory sparklines and a live log pane; `r`/`s`/`d` act on the selection and `q` quits. Requires a TTY, and shows one row per app (no worker rows). |
-| `web` | supported (superset of PM2's subset) | Embedded Svelte dashboard at `GET /` plus `GET /api/processes`, `GET /api/processes/:id`, `POST /api/processes/:id/{restart,stop,reload,delete}` and `GET /api/logs/:id` (SSE). The old `/processes…` and `/logs/:id` paths remain as aliases. `--token` protects `/api` and logs (Bearer header, or `?token=` for SSE) and is mandatory when binding outside loopback; static UI files stay public. PM2's Keymetrics export is not emulated. |
+| `web` | supported (superset of PM2's subset) | The daemon serves the embedded Svelte dashboard at `GET /` plus `GET /api/processes`, `GET /api/processes/:id`, `POST /api/processes/:id/{start,restart,restart-env,stop,reload,reload-env,reset,delete}`, `POST /api/processes/:id/input` (stdin line), `GET /api/logs/:id` (SSE) and `GET /api/events` (SSE process lifecycle). The old `/processes…` and `/logs/:id` paths remain as aliases. A random token is generated at `~/.ferrite/web.token` and protects `/api` and both SSE streams (Bearer header, or `?token=` for SSE); `fe web` prints the URL and token. Static UI files stay public. Bind with `web:host`/`web:port`, or disable the listener with `web:enabled=false`, and restart the daemon. PM2's Keymetrics export is not emulated. |
 | `serve` | supported | Managed static server with `--spa`, index fallback, path traversal protection and optional basic auth. |
 | `deploy` | supported | SSH + git via the system binaries; `setup`, `update`, `revert`, `curr`, `prev`, `exec`, `list`. |
 | Module system | partial | `install` supports npm specs, git URLs and local paths (npm required). `uninstall`, `module:generate`. `publish`/`package` shell out to npm. |

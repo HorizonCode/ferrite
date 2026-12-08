@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ferrite_assets::CONTROL_SENTINEL;
-use ferrite_proto::config::{ExecMode, StartOptions};
+use ferrite_proto::config::StartOptions;
 use ferrite_proto::cron::CronExpr;
 use ferrite_proto::events::Event;
 use ferrite_proto::paths::Paths;
@@ -18,6 +18,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::sync::{broadcast, mpsc, oneshot, RwLock};
 
 use crate::logs::LogRegistry;
+pub use crate::proc::uses_ipc;
 use crate::proc::{self, Launch};
 use crate::watch::{self, WatchConfig};
 
@@ -38,6 +39,7 @@ pub enum Ctl {
     },
     Reload {
         graceful: bool,
+        env: Option<BTreeMap<String, String>>,
         reply: oneshot::Sender<()>,
     },
     Scale {
@@ -349,9 +351,15 @@ impl Supervisor {
                 }
                 Action::Timer => {
                     next_start = None;
+                    // A restart cancels any trigger still waiting on the old
+                    // process; resolve it instead of leaving the caller stuck.
+                    if let Some(reply) = trigger_reply.take() {
+                        let _ =
+                            reply.send(Err("app restarted before answering the trigger".into()));
+                    }
+                    trigger_deadline = None;
                     self.start_all(&mut running, &exit_tx, &mut int_rx, None)
                         .await;
-                    trigger_deadline = None;
                 }
                 Action::Internal(internal) => match internal {
                     Internal::FileChanged => {
@@ -450,9 +458,20 @@ impl Supervisor {
                             .await;
                         let _ = reply.send(());
                     }
-                    Ctl::Reload { graceful, reply } => {
-                        self.reload(&mut running, &mut exit_rx, &exit_tx, &mut int_rx, graceful)
-                            .await;
+                    Ctl::Reload {
+                        graceful,
+                        env,
+                        reply,
+                    } => {
+                        self.reload(
+                            &mut running,
+                            &mut exit_rx,
+                            &exit_tx,
+                            &mut int_rx,
+                            graceful,
+                            env,
+                        )
+                        .await;
                         let _ = reply.send(());
                     }
                     Ctl::Scale { spec, reply } => {
@@ -588,6 +607,10 @@ impl Supervisor {
                         params,
                         reply,
                     } => {
+                        if running.is_empty() {
+                            let _ = reply.send(Err("app is not running".into()));
+                            continue;
+                        }
                         let mut sent = false;
                         if let Some(child) = running.first_mut() {
                             if child.is_wrapper {
@@ -721,25 +744,30 @@ impl Supervisor {
         env: Option<BTreeMap<String, String>>,
     ) {
         self.stop_all(running, exit_rx).await;
-        // `--update-env` values are applied last so they win over the
+        // `--reload-env` values are applied last so they win over the
         // ecosystem `env`/`env_<name>` blocks.
         let env_override = env.clone();
-        if let Some(env) = env {
-            for (k, v) in &env {
-                self.opts.env.insert(k.clone(), v.clone());
-            }
-            let selected = self.selected_env.clone();
-            self.env_display = proc::injected_env(
-                &self.paths,
-                &self.opts,
-                self.id,
-                0,
-                &BTreeMap::new(),
-                selected.as_deref(),
-            );
-        }
+        self.apply_env_override(&env);
         self.snap.write().await.restart_count += 1;
         self.start_all(running, exit_tx, int_rx, env_override).await;
+    }
+
+    fn apply_env_override(&mut self, env: &Option<BTreeMap<String, String>>) {
+        let Some(env) = env else {
+            return;
+        };
+        for (key, value) in env {
+            self.opts.env.insert(key.clone(), value.clone());
+        }
+        let selected = self.selected_env.clone();
+        self.env_display = proc::injected_env(
+            &self.paths,
+            &self.opts,
+            self.id,
+            0,
+            &BTreeMap::new(),
+            selected.as_deref(),
+        );
     }
 
     async fn reload(
@@ -748,14 +776,30 @@ impl Supervisor {
         exit_rx: &mut mpsc::Receiver<Exit>,
         exit_tx: &mpsc::Sender<Exit>,
         int_rx: &mut mpsc::Receiver<Internal>,
-        _graceful: bool,
+        graceful: bool,
+        env: Option<BTreeMap<String, String>>,
     ) {
+        if env.is_some() {
+            if graceful {
+                self.stop_all_graceful(running, exit_rx).await;
+                let env_override = env.clone();
+                self.apply_env_override(&env);
+                self.snap.write().await.restart_count += 1;
+                self.start_all(running, exit_tx, int_rx, env_override).await;
+            } else {
+                self.restart(running, exit_rx, exit_tx, int_rx, env).await;
+            }
+            return;
+        }
         if self.opts.exec_mode.is_cluster() {
             let mut sent = false;
             if let Some(child) = running.first_mut() {
                 if child.is_wrapper {
                     if let Some(stdin) = child.stdin.as_mut() {
-                        let line = "{\"cmd\":\"reload\"}\n";
+                        let line = format!(
+                            "{}\n",
+                            serde_json::json!({"cmd": "reload", "graceful": graceful})
+                        );
                         if stdin.write_all(line.as_bytes()).await.is_ok() {
                             let _ = stdin.flush().await;
                             sent = true;
@@ -792,7 +836,13 @@ impl Supervisor {
             self.snap.write().await.restart_count += 1;
             return;
         }
-        self.restart(running, exit_rx, exit_tx, int_rx, None).await;
+        if graceful {
+            self.stop_all_graceful(running, exit_rx).await;
+            self.snap.write().await.restart_count += 1;
+            self.start_all(running, exit_tx, int_rx, None).await;
+        } else {
+            self.restart(running, exit_rx, exit_tx, int_rx, None).await;
+        }
     }
 
     async fn scale(
@@ -1070,6 +1120,23 @@ impl Supervisor {
     }
 
     async fn stop_all(&mut self, running: &mut Vec<Running>, exit_rx: &mut mpsc::Receiver<Exit>) {
+        self.stop_all_with(running, exit_rx, false).await;
+    }
+
+    async fn stop_all_graceful(
+        &mut self,
+        running: &mut Vec<Running>,
+        exit_rx: &mut mpsc::Receiver<Exit>,
+    ) {
+        self.stop_all_with(running, exit_rx, true).await;
+    }
+
+    async fn stop_all_with(
+        &mut self,
+        running: &mut Vec<Running>,
+        exit_rx: &mut mpsc::Receiver<Exit>,
+        graceful: bool,
+    ) {
         if running.is_empty() {
             self.set_status(ProcStatus::Stopped, None).await;
             return;
@@ -1078,9 +1145,14 @@ impl Supervisor {
         let group_pids: Vec<u32> = running.iter().map(|r| r.pid).collect();
 
         for child in running.iter_mut() {
-            if self.opts.shutdown_with_message {
+            let use_message = self.opts.shutdown_with_message || (graceful && child.is_wrapper);
+            if use_message {
                 if let Some(stdin) = child.stdin.as_mut() {
-                    let line = "{\"cmd\":\"shutdown\"}\n";
+                    let line = if graceful && child.is_wrapper {
+                        "{\"cmd\":\"shutdown\",\"graceful\":true}\n"
+                    } else {
+                        "{\"cmd\":\"shutdown\"}\n"
+                    };
                     let _ = stdin.write_all(line.as_bytes()).await;
                     let _ = stdin.flush().await;
                 }
@@ -1243,24 +1315,9 @@ async fn cron_loop(expr: String, tx: mpsc::Sender<Internal>) {
     }
 }
 
-/// True when the app is expected to expose the Node IPC protocol.
-pub fn uses_ipc(opts: &StartOptions) -> bool {
-    opts.exec_mode == ExecMode::Cluster || opts.wait_ready || opts.shutdown_with_message
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn ipc_detection() {
-        let mut opts = StartOptions::new("a.js");
-        assert!(!uses_ipc(&opts));
-        opts.wait_ready = true;
-        assert!(uses_ipc(&opts));
-        opts.exec_mode = ExecMode::Cluster;
-        assert!(uses_ipc(&opts));
-    }
 
     #[test]
     fn snapshot_defaults_are_stopped() {

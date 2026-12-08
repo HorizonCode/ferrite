@@ -138,6 +138,7 @@ impl Client {
         self.request(Command::Reload {
             targets,
             graceful: false,
+            env: None,
         })
         .await
         .map(|_| ())

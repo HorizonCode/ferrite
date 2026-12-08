@@ -567,6 +567,17 @@ impl GlobalConfig {
             .unwrap_or(1000)
     }
 
+    /// The embedded dashboard/API is enabled unless explicitly turned off.
+    pub fn web_enabled(&self) -> bool {
+        let Some(value) = self.lookup("web:enabled") else {
+            return true;
+        };
+        !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "false" | "0" | "no" | "off"
+        )
+    }
+
     pub fn rotation(&self) -> RotationSettings {
         let enabled = !matches!(
             self.lookup("logrotate:enabled").as_deref(),
@@ -684,6 +695,33 @@ mod tests {
     }
 
     #[test]
+    fn node_cluster_detection_honours_explicit_interpreter() {
+        let mut opts = StartOptions::new("server.js");
+        opts.exec_mode = ExecMode::Cluster;
+        assert!(
+            opts.is_node_cluster(),
+            "a .js cluster app uses the Node wrapper"
+        );
+
+        opts.interpreter = Some("none".into());
+        assert!(
+            !opts.is_node_cluster(),
+            "an explicit none interpreter must not fall back to the script extension"
+        );
+
+        opts.interpreter = Some("node".into());
+        assert!(opts.is_node_cluster());
+
+        opts.interpreter = None;
+        opts.script = "worker.py".into();
+        assert!(!opts.is_node_cluster());
+
+        opts.exec_mode = ExecMode::Fork;
+        opts.script = "server.js".into();
+        assert!(!opts.is_node_cluster(), "fork apps never use the wrapper");
+    }
+
+    #[test]
     fn durations_accept_strings() {
         let opts: StartOptions = serde_json::from_value(json!({
             "script": "a.js",
@@ -725,5 +763,20 @@ mod tests {
         assert_eq!(rot.max_size, 1024 * 1024);
         assert_eq!(rot.retain, 5);
         assert!(rot.enabled);
+    }
+
+    #[test]
+    fn web_is_enabled_by_default_and_can_be_disabled() {
+        let mut cfg = GlobalConfig::default();
+        assert!(cfg.web_enabled());
+
+        cfg.set("web:enabled", json!(false));
+        assert!(!cfg.web_enabled());
+
+        cfg.set("web:enabled", json!("off"));
+        assert!(!cfg.web_enabled());
+
+        cfg.set("web:enabled", json!(true));
+        assert!(cfg.web_enabled());
     }
 }

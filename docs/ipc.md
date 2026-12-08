@@ -81,17 +81,27 @@ The daemon writes one JSON command per line to the wrapper's stdin:
 
 ```json
 {"cmd":"shutdown"}
-{"cmd":"reload"}
+{"cmd":"shutdown","graceful":true}
+{"cmd":"reload","graceful":false}
 {"cmd":"scale","instances":4}
 {"cmd":"trigger","action":"flush-cache","params":{"scope":"all"}}
 {"cmd":"send","message":"hello"}
 {"cmd":"broadcast","message":"hello"}
 ```
 
+The `graceful` field is optional and defaults to `false`. `fe reload` sends
+`graceful: false`; `fe gracefulReload` sends `graceful: true`.
+
 - In cluster mode `shutdown` sends `{type:'shutdown'}` to every worker when
-  `shutdown_with_message` is set (otherwise `SIGINT`), then disconnects.
+  `shutdown_with_message` is set or `graceful` is true (otherwise `SIGINT`),
+  then disconnects. In fork mode the same rule applies to the single child.
 - `reload` is a rolling restart: fork a replacement, wait for `listening` (or
-  `listen_timeout`), stop the old worker, move to the next.
+  `listen_timeout`), stop the old worker, move to the next. With
+  `graceful: false` the old worker is stopped with `SIGINT` immediately. With
+  `graceful: true` it first receives `{type:'shutdown'}`; the wrapper waits for
+  it to exit before moving to the next worker, and falls back to `SIGINT` if it
+  has not exited within `kill_timeout` (capped at 10 seconds). The
+  `shutdown_with_message` option is not required for this graceful path.
 - `scale` forks or stops workers to reach the requested count.
 - `trigger` sends `{type:'trigger', action, replyId, ...params}` to the app.
   The app may answer with `{type:'trigger:reply', replyId, data}`; Ferrite waits

@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
-use ferrite_proto::config::StartOptions;
+use ferrite_proto::config::{ExecMode, StartOptions};
 use ferrite_proto::paths::Paths;
 use ferrite_proto::util::{expand_tilde, resolve_path};
 
@@ -126,6 +126,11 @@ pub fn resolve_script(opts: &StartOptions, cwd: &Path) -> PathBuf {
     resolve_path(cwd, &opts.script)
 }
 
+/// True when the app needs the embedded Node wrapper for IPC.
+pub fn uses_ipc(opts: &StartOptions) -> bool {
+    opts.exec_mode == ExecMode::Cluster || opts.wait_ready || opts.shutdown_with_message
+}
+
 /// Choose direct execution or the embedded Node wrapper.
 pub fn plan_launch(
     opts: &StartOptions,
@@ -145,10 +150,7 @@ pub fn plan_launch(
         };
     }
 
-    let needs_wrapper = opts.exec_mode.is_cluster()
-        || opts.wait_ready
-        || opts.shutdown_with_message
-        || opts.watch.is_on() && false;
+    let needs_wrapper = uses_ipc(opts);
 
     if let Some(interp) = interpreter {
         if is_node_interpreter(interp) && needs_wrapper {
@@ -321,7 +323,7 @@ pub fn signal_pid(pid: i32, sig: i32) -> bool {
     unsafe { libc::kill(pid, sig) == 0 }
 }
 
-/// Dump the daemon's own environment (used for `--update-env`).
+/// Dump the daemon's own environment (used for `--reload-env`).
 pub fn current_env() -> BTreeMap<String, String> {
     std::env::vars().collect()
 }
@@ -329,7 +331,6 @@ pub fn current_env() -> BTreeMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ferrite_proto::config::ExecMode;
 
     #[test]
     fn shell_quoting() {
@@ -378,6 +379,20 @@ mod tests {
         let env = injected_env(&paths, &opts, 1, 0, &BTreeMap::new(), None);
         assert!(!env.contains_key("SECRET_TOKEN"));
         assert!(env.contains_key("PUBLIC"));
+    }
+
+    #[test]
+    fn ipc_wrapper_detection() {
+        let mut opts = StartOptions::new("a.js");
+        assert!(!uses_ipc(&opts));
+        opts.wait_ready = true;
+        assert!(uses_ipc(&opts));
+        opts.wait_ready = false;
+        opts.shutdown_with_message = true;
+        assert!(uses_ipc(&opts));
+        opts.shutdown_with_message = false;
+        opts.exec_mode = ExecMode::Cluster;
+        assert!(uses_ipc(&opts));
     }
 
     #[test]

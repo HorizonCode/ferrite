@@ -535,7 +535,11 @@ impl Daemon {
                 }
                 Ok((Reply::Ok, Vec::new()))
             }
-            Command::Reload { targets, graceful } => {
+            Command::Reload {
+                targets,
+                graceful,
+                env,
+            } => {
                 let apps = self.resolve(&targets).await?;
                 for app in apps {
                     let (tx, rx) = oneshot::channel();
@@ -543,6 +547,7 @@ impl Daemon {
                         .ctl
                         .send(Ctl::Reload {
                             graceful,
+                            env: env.clone(),
                             reply: tx,
                         })
                         .await

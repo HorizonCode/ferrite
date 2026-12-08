@@ -35,7 +35,7 @@ struct Args {
     /// Select an `env_<name>` block.
     #[arg(long)]
     env: Option<String>,
-    /// Start the HTTP API on 127.0.0.1:<port>.
+    /// Deprecated: the daemon always serves the web UI.
     #[arg(long)]
     web: bool,
     /// Exit as soon as every managed app has stopped.
@@ -44,7 +44,7 @@ struct Args {
     /// Only start the named apps from an ecosystem file.
     #[arg(long)]
     only: Option<String>,
-    /// Port for --web.
+    /// Deprecated: configure `web:port` instead.
     #[arg(long, default_value_t = 9615)]
     port: u16,
 }
@@ -173,12 +173,10 @@ async fn run(args: Args) -> Result<()> {
     );
 
     if args.web {
-        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], args.port));
-        tokio::spawn(async move {
-            if let Err(error) = ferrite_api::web::serve(addr, None).await {
-                eprintln!("fe-runtime: web API: {error}");
-            }
-        });
+        eprintln!(
+            "fe-runtime: the daemon always serves the web UI; --web/--port {} is no longer needed (set `web:port` before starting the daemon)",
+            args.port
+        );
     }
 
     let mut bus = client.subscribe(Subscription::default()).await?;

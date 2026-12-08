@@ -91,6 +91,32 @@ impl Sandbox {
         String::from_utf8_lossy(&output.stdout).to_string()
     }
 
+    fn fe_with_env(&self, args: &[&str], env: &[(&str, &str)]) -> Output {
+        let mut command = Command::new(fe_bin());
+        command
+            .args(args)
+            .current_dir(&self.work)
+            .env("FERRITE_HOME", &self.home)
+            .env("NO_COLOR", "1")
+            .env_remove("PM2_HOME");
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        command.output().expect("run fe with env")
+    }
+
+    fn fe_with_env_ok(&self, args: &[&str], env: &[(&str, &str)]) -> String {
+        let output = self.fe_with_env(args, env);
+        assert!(
+            output.status.success(),
+            "fe {:?} failed\nstdout: {}\nstderr: {}",
+            args,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).to_string()
+    }
+
     fn jlist(&self) -> Vec<serde_json::Value> {
         let output = self.fe(&["jlist"]);
         if !output.status.success() {
@@ -137,6 +163,30 @@ fn status_of(records: &[serde_json::Value], index: usize) -> String {
         .to_string()
 }
 
+fn node_available() -> bool {
+    Command::new("node")
+        .arg("--version")
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false)
+}
+
+fn start_cluster(sandbox: &Sandbox, script: &str) {
+    sandbox.fe_ok(&[
+        "start",
+        script,
+        "--name",
+        "api",
+        "--exec-mode",
+        "cluster",
+        "-i",
+        "2",
+        "--wait-ready",
+        "--listen-timeout",
+        "5000",
+    ]);
+}
+
 #[test]
 fn start_crash_restart_stop_delete() {
     let sandbox = Sandbox::new("lifecycle");
@@ -172,6 +222,52 @@ fn start_crash_restart_stop_delete() {
     sandbox.fe_ok(&["delete", "all"]);
     let records = sandbox.wait_for("empty list", |r| r.is_empty());
     assert!(records.is_empty());
+}
+
+#[test]
+fn reload_env_refreshes_environment_on_reload_and_restart() {
+    let sandbox = Sandbox::new("reload-env");
+    sandbox.write_script(
+        "env.sh",
+        "#!/bin/bash\necho \"RELOAD_ENV=$RELOAD_ENV\"\nsleep 30\n",
+    );
+    sandbox.fe_with_env_ok(
+        &["start", "env.sh", "--name", "envapp"],
+        &[("RELOAD_ENV", "before")],
+    );
+    sandbox.wait_for("env app online", |records| {
+        !records.is_empty() && status_of(records, 0) == "online"
+    });
+
+    let log = sandbox.home.join("logs").join("envapp-out.log");
+    let wait_for_env = |value: &str| {
+        let expected = format!("RELOAD_ENV={value}");
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            let contents = std::fs::read_to_string(&log).unwrap_or_default();
+            if contents.contains(&expected) {
+                return contents;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for {expected}; log:\n{contents}"
+            );
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    };
+    wait_for_env("before");
+
+    sandbox.fe_with_env_ok(
+        &["reload", "envapp", "--reload-env"],
+        &[("RELOAD_ENV", "after-reload")],
+    );
+    wait_for_env("after-reload");
+
+    sandbox.fe_with_env_ok(
+        &["restart", "envapp", "--reload-env"],
+        &[("RELOAD_ENV", "after-restart")],
+    );
+    wait_for_env("after-restart");
 }
 
 #[test]
@@ -215,12 +311,7 @@ fn save_and_resurrect_across_daemon_restart() {
 
 #[test]
 fn cluster_scale_trigger_and_save() {
-    let node_ready = Command::new("node")
-        .arg("--version")
-        .output()
-        .map(|output| output.status.success())
-        .unwrap_or(false);
-    if !node_ready {
+    if !node_available() {
         eprintln!("skipping cluster test: node is not installed");
         return;
     }
@@ -237,19 +328,7 @@ fn cluster_scale_trigger_and_save() {
            }\n\
          });\n",
     );
-    sandbox.fe_ok(&[
-        "start",
-        "server.js",
-        "--name",
-        "api",
-        "--exec-mode",
-        "cluster",
-        "-i",
-        "2",
-        "--wait-ready",
-        "--listen-timeout",
-        "5000",
-    ]);
+    start_cluster(&sandbox, "server.js");
     sandbox.wait_for("cluster app online", |records| {
         !records.is_empty() && status_of(records, 0) == "online" && records[0]["instances"] == 2
     });
@@ -268,7 +347,8 @@ fn cluster_scale_trigger_and_save() {
         String::from_utf8_lossy(&send.stderr)
     );
 
-    sandbox.fe_ok(&["scale", "api", "3"]);
+    let scaled = sandbox.fe_ok(&["scale", "api", "3"]);
+    assert!(scaled.contains("scaled `api` to 3 instances"), "{scaled}");
     sandbox.wait_for("scaled instance count", |records| {
         !records.is_empty() && records[0]["instances"] == 3
     });
@@ -284,12 +364,7 @@ fn cluster_scale_trigger_and_save() {
 
 #[test]
 fn attach_broadcasts_input_to_cluster_workers() {
-    let node_ready = Command::new("node")
-        .arg("--version")
-        .output()
-        .map(|output| output.status.success())
-        .unwrap_or(false);
-    if !node_ready {
+    if !node_available() {
         eprintln!("skipping cluster attach test: node is not installed");
         return;
     }
@@ -304,19 +379,7 @@ fn attach_broadcasts_input_to_cluster_workers() {
            if (process.send) process.send({ type: 'ready' });\n\
          });\n",
     );
-    sandbox.fe_ok(&[
-        "start",
-        "server.js",
-        "--name",
-        "api",
-        "--exec-mode",
-        "cluster",
-        "-i",
-        "2",
-        "--wait-ready",
-        "--listen-timeout",
-        "5000",
-    ]);
+    start_cluster(&sandbox, "server.js");
     sandbox.wait_for("cluster workers online", |records| {
         !records.is_empty() && status_of(records, 0) == "online" && records[0]["instances"] == 2
     });
@@ -360,6 +423,126 @@ fn attach_broadcasts_input_to_cluster_workers() {
         delivered >= 2,
         "attach input reached {delivered} cluster workers; log:\n{contents}"
     );
+}
+
+#[test]
+fn graceful_reload_uses_shutdown_message_protocol() {
+    if !node_available() {
+        eprintln!("skipping graceful reload test: node is not installed");
+        return;
+    }
+    let sandbox = Sandbox::new("graceful-reload");
+    sandbox.write_script(
+        "server.js",
+        "const fs = require('fs');\n\
+         const http = require('http');\n\
+         process.on('message', (msg) => {\n\
+           if (msg && msg.type === 'shutdown') {\n\
+             fs.appendFileSync('graceful-shutdown.log', process.pid + '\\n');\n\
+             process.exit(0);\n\
+           }\n\
+         });\n\
+         http.createServer((req, res) => res.end('ok')).listen(0, () => {\n\
+           if (process.send) process.send({ type: 'ready' });\n\
+         });\n",
+    );
+    sandbox.fe_ok(&[
+        "start",
+        "server.js",
+        "--name",
+        "graceful",
+        "--exec-mode",
+        "cluster",
+        "-i",
+        "2",
+        "--wait-ready",
+        "--listen-timeout",
+        "2000",
+    ]);
+    sandbox.wait_for("cluster app online", |records| {
+        !records.is_empty() && status_of(records, 0) == "online" && records[0]["instances"] == 2
+    });
+
+    sandbox.fe_ok(&["gracefulReload", "graceful"]);
+
+    let marker = sandbox.work.join("graceful-shutdown.log");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut stopped = 0;
+    while Instant::now() < deadline {
+        stopped = std::fs::read_to_string(&marker)
+            .unwrap_or_default()
+            .lines()
+            .count();
+        if stopped >= 2 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        stopped, 2,
+        "gracefulReload stopped {stopped} workers with the shutdown message"
+    );
+    sandbox.wait_for("graceful app online", |records| {
+        !records.is_empty() && status_of(records, 0) == "online" && records[0]["instances"] == 2
+    });
+}
+
+#[test]
+fn graceful_reload_uses_shutdown_message_protocol_in_fork_mode() {
+    if !node_available() {
+        eprintln!("skipping graceful reload test: node is not installed");
+        return;
+    }
+    let sandbox = Sandbox::new("graceful-reload-fork");
+    sandbox.write_script(
+        "server.js",
+        "const fs = require('fs');\n\
+         const http = require('http');\n\
+         process.on('message', (msg) => {\n\
+           if (msg && msg.type === 'shutdown') {\n\
+             fs.appendFileSync('graceful-shutdown.log', process.pid + '\\n');\n\
+             process.exit(0);\n\
+           }\n\
+         });\n\
+         http.createServer((req, res) => res.end('ok')).listen(0, () => {\n\
+           if (process.send) process.send({ type: 'ready' });\n\
+         });\n",
+    );
+    sandbox.fe_ok(&[
+        "start",
+        "server.js",
+        "--name",
+        "graceful-fork",
+        "--wait-ready",
+        "--listen-timeout",
+        "2000",
+    ]);
+    sandbox.wait_for("fork app online", |records| {
+        !records.is_empty() && status_of(records, 0) == "online"
+    });
+
+    sandbox.fe_ok(&["gracefulReload", "graceful-fork"]);
+
+    let marker = sandbox.work.join("graceful-shutdown.log");
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut stopped = 0;
+    while Instant::now() < deadline {
+        stopped = std::fs::read_to_string(&marker)
+            .unwrap_or_default()
+            .lines()
+            .count();
+        if stopped >= 1 {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert_eq!(
+        stopped, 1,
+        "gracefulReload stopped {stopped} fork apps with the shutdown message"
+    );
+    sandbox.wait_for("graceful fork app online", |records| {
+        !records.is_empty() && status_of(records, 0) == "online"
+    });
 }
 
 #[test]

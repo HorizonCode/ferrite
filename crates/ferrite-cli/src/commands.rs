@@ -352,7 +352,12 @@ pub async fn restart(targets: Vec<String>, update_env: bool, global: &Global) ->
     Ok(())
 }
 
-pub async fn reload(targets: Vec<String>, graceful: bool, global: &Global) -> Result<()> {
+pub async fn reload(
+    targets: Vec<String>,
+    graceful: bool,
+    update_env: bool,
+    global: &Global,
+) -> Result<()> {
     let mut client = connect(global).await?;
     let (tokens, _apps) = expand_targets(&targets)?;
     let existing = client.list_with_modules(true).await?;
@@ -360,10 +365,16 @@ pub async fn reload(targets: Vec<String>, graceful: bool, global: &Global) -> Re
     if keep.is_empty() {
         bail!("no matching process to reload");
     }
+    let env = if update_env {
+        Some(std::env::vars().collect::<BTreeMap<_, _>>())
+    } else {
+        None
+    };
     client
         .request(Command::Reload {
             targets: keep,
             graceful,
+            env,
         })
         .await?;
     if !global.silent {
@@ -580,8 +591,9 @@ pub async fn logs(targets: Vec<String>, global: &Global) -> Result<()> {
 
 fn print_log(color: bool, id: i64, name: &str, line: &str, is_err: bool) {
     if color {
-        let prefix =
-            format!("\u{1b}[90m{id}\u{1b}[0m|\u{1b}[36m{name}\u{1b}[0m \u{1b}[90m|\u{1b}[0m");
+        let prefix = format!(
+            "\u{1b}[90m{id:>2}\u{1b}[0m  \u{1b}[38;5;173m{name}\u{1b}[0m  \u{1b}[90m│\u{1b}[0m"
+        );
         if is_err {
             eprintln!("{prefix} \u{1b}[31m{line}\u{1b}[0m");
         } else {
@@ -1138,16 +1150,43 @@ pub fn ecosystem(format: Option<String>, force: bool, global: &Global) -> Result
     Ok(())
 }
 
-pub async fn web(port: Option<u16>, host: Option<String>, token: Option<String>) -> Result<()> {
-    let host = host.unwrap_or_else(|| "127.0.0.1".to_string());
-    let port = port.unwrap_or(9615);
-    let addr: std::net::SocketAddr = format!("{host}:{port}")
-        .parse()
-        .map_err(|_| anyhow!("invalid address `{host}:{port}`"))?;
-    if !addr.ip().is_loopback() && token.is_none() {
-        bail!("--token is required when binding the web API outside 127.0.0.1");
+pub async fn web(global: &Global) -> Result<()> {
+    let paths = Paths::new();
+    let config = GlobalConfig::load(&paths.config_file());
+    if !config.web_enabled() {
+        if !global.silent {
+            println!("Web UI: disabled (set web:enabled true and run `fe update` to enable it)");
+        }
+        return Ok(());
     }
-    ferrite_api::web::serve(addr, token).await
+    paths.ensure()?;
+    let _client = connect(global).await?;
+    let token = ferrite_api::web::read_token(&paths.web_token_file())?.ok_or_else(|| {
+        anyhow!(
+            "the daemon has no web token at {}; restart the daemon",
+            paths.web_token_file().display()
+        )
+    })?;
+    if global.silent {
+        return Ok(());
+    }
+    match std::fs::read_to_string(paths.web_url_file()) {
+        Ok(url) if !url.trim().is_empty() => {
+            println!("Web UI: {}", url.trim());
+            println!("Token:  {token}");
+            println!(
+                "The daemon serves the dashboard automatically; paste the token into its Token panel."
+            );
+        }
+        _ => {
+            println!(
+                "Web UI: not listening (check web:port and {})",
+                paths.daemon_log().display()
+            );
+            println!("Token:  {token}");
+        }
+    }
+    Ok(())
 }
 
 pub async fn serve(
@@ -1351,7 +1390,23 @@ fn copy_dir(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 
-pub async fn uninstall(name: String, global: &Global) -> Result<()> {
+pub async fn uninstall(
+    name: Option<String>,
+    self_uninstall: bool,
+    purge: bool,
+    global: &Global,
+) -> Result<()> {
+    if self_uninstall {
+        if name.is_some() {
+            bail!("--self cannot be combined with a module name");
+        }
+        return crate::self_uninstall::run(purge, global).await;
+    }
+    if purge {
+        bail!("--purge requires --self");
+    }
+    let name = name
+        .ok_or_else(|| anyhow!("usage: fe uninstall <module> | fe uninstall --self [--purge]"))?;
     if name == "ferrite-logrotate" || name == "fe-logrotate" {
         mutate_config(global, |config| {
             for key in [
