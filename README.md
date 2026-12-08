@@ -1,38 +1,68 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="assets/ferrite-logo-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="assets/ferrite-logo-light.svg">
     <img src="assets/ferrite-logo-light.svg" width="320" alt="Ferrite">
   </picture>
 </p>
 
+<p align="center">
+  <strong>Production process management for any language.</strong><br>
+  PM2-compatible · written in Rust · built-in dashboard
+</p>
+
 # Ferrite (`fe`)
 
-A production process manager in Rust, built as a functional replacement for PM2.
 Ferrite keeps long-running processes of any language alive, restarts them on
 failure, captures and rotates logs, collects CPU/memory metrics, survives
 reboots and speaks PM2's ecosystem-file format.
 
-- Binary: `fe` (plus `fe-daemon`, the background supervisor)
-- Container binary: `fe-runtime` (the `pm2-runtime` equivalent)
-- Home directory: `~/.ferrite` (`FERRITE_HOME`, falls back to `PM2_HOME`)
-- No Node.js required — Node is only needed when the managed app is a Node app.
+<p align="center">
+  <a href="#install">Install</a> ·
+  <a href="#quick-start">Quick start</a> ·
+  <a href="#web-ui">Web UI</a> ·
+  <a href="#commands">Commands</a> ·
+  <a href="#documentation">Documentation</a>
+</p>
+
+| Area | Details |
+| --- | --- |
+| **CLI** | `fe`, plus the `fe-daemon` supervisor |
+| **Containers** | `fe-runtime`, the `pm2-runtime` equivalent |
+| **Home** | `~/.ferrite` (`FERRITE_HOME`, falls back to `PM2_HOME`) |
+| **Runtime** | Rust 1.89+; no Node.js required for Ferrite itself |
+| **Platforms** | macOS, Linux and FreeBSD; Windows CLI only |
 
 ## Install
+
+Source builds need Rust 1.89+ and Cargo. The daemon runs on macOS, Linux and
+FreeBSD; Windows supports the CLI only.
+
+### Unix
 
 From source (the web UI bundle is committed, so npm is not required):
 
 ```sh
-./install.sh                         # build release and install to /usr/local
-PREFIX=~/.local ./install.sh         # per-user install
+./install.sh                         # interactive install
+./install.sh --yes --prefix "$HOME/.local" # non-interactive, per-user install
 ./install.sh --from /path/to/bundle/bin
 ./install.sh --uninstall             # delegate to uninstall.sh
 ```
 
-The Unix installer supports macOS, Linux and FreeBSD. It installs `fe`,
-`fe-daemon`, `fe-runtime` and the logo/icon assets under
-`share/ferrite/assets`, then prints the first-run commands. Run
-`./uninstall.sh` to remove the binaries and assets; add `--service` to remove
-the init service and `--purge` to delete `~/.ferrite` as well.
+The Unix installer detects macOS, Linux or FreeBSD and offers an install
+location. If Cargo is missing it offers to install the stable Rust toolchain
+with rustup; `--yes` accepts defaults for unattended installs, and `--no-rust`
+disables that bootstrap. It adds the binary directory to PATH for zsh, bash,
+fish and other POSIX shells by writing a managed block to `~/.zshrc`,
+`~/.bashrc`/`~/.bash_profile`, the fish `config.fish` or `~/.profile`
+(`--no-path` skips this), prints the `source` command that reloads the current
+shell, and installs `fe`, `fe-daemon`, `fe-runtime` and the logo/icon assets
+under `share/ferrite/assets`, then prints the first-run commands. Run `./uninstall.sh` to remove the binaries and assets, which also
+drops that prefix's PATH entry from the shell profiles while leaving entries
+for other prefixes alone; add `--service` to remove the init service and
+`--purge` to delete `~/.ferrite` as well.
+
+### Windows
 
 Windows uses PowerShell for the source install (the daemon still needs Unix
 domain sockets, so only the CLI is usable there). It installs the binaries and
@@ -49,10 +79,12 @@ binaries and app-management entry, so remove Ferrite from **Settings > Apps >
 Installed apps** (or **Control Panel > Programs and Features**). Source
 installs can still use `uninstall.ps1`.
 
+### Prebuilt bundles
+
 Prebuilt bundles and installers are described in
-[packaging/README.md](packaging/README.md): macOS `.pkg`, Windows Inno Setup
-`.exe`, and Unix `.tar.gz` releases. The installed binaries can remove
-themselves with:
+[packaging/README.md](packaging/README.md): cross-platform `.tar.gz` and `.zip`
+bundles, macOS `.pkg`, and Windows Inno Setup `.exe` installers. The installed
+binaries can remove themselves with:
 
 ```sh
 fe uninstall --self
@@ -87,6 +119,8 @@ By default the daemon serves the browser dashboard and JSON API on
 custom ferrite visual system, and is embedded in `fe-daemon` — nothing extra is
 needed at runtime.
 
+### Authentication
+
 Authentication is on by default. On first start the daemon creates a random
 access token in `~/.ferrite/web.token` (mode `0600`) and requires it for `/api`
 and both SSE streams. Static UI files stay public.
@@ -104,12 +138,14 @@ fe set web:enabled true              # re-enable it
 When disabled, the daemon does not bind a TCP listener and `fe web` reports
 that the UI is off. The Unix-socket CLI and managed processes continue normally.
 
+### Process controls
+
 The dashboard lists every process with status, PID, uptime, restarts, CPU and
 memory; it can start, restart, reload, stop, reset restart counters, and delete
 apps, and streams stdout/stderr for the selected app in a dialog. The dialog can
 also send a line to a running app's stdin. Process lifecycle events arrive over
-`/api/events`,
-with a polling fallback, while the selected log stream uses `/api/logs/:id`.
+`/api/events`, with a polling fallback, while the selected log stream uses
+`/api/logs/:id`.
 Restart and reload open a confirmation dialog with a **Reload env keys** switch;
 turn it on to make the action use the daemon's environment. A cluster reload
 with env reload enabled becomes a full restart so every new worker receives it.
@@ -121,6 +157,8 @@ The default listener is loopback-only. If you bind `web:host` beyond loopback,
 the token still protects the API, but HTTP traffic is not encrypted; put the UI
 behind a TLS reverse proxy on untrusted networks.
 
+### HTTP API
+
 | Route | Description |
 | --- | --- |
 | `GET /` | Dashboard (SPA) |
@@ -131,6 +169,8 @@ behind a TLS reverse proxy on untrusted networks.
 | `POST /api/processes/:id/input` | Write one line to stdin (`{"line":"…"}`) |
 | `GET /api/logs/:id?token=…` | Live log stream (SSE) |
 | `GET /api/events?token=…` | Process lifecycle events (SSE) |
+
+### Building the UI
 
 The built UI is kept under `crates/ferrite-assets/web` so `cargo build` needs
 no npm. Rebuild it after changing `web/`:
@@ -326,10 +366,16 @@ cargo test --workspace        # unit + end-to-end acceptance tests
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-Architecture notes live in [docs/architecture.md](docs/architecture.md), the
-Node/daemon message protocol in [docs/ipc.md](docs/ipc.md), the JavaScript and
-Python clients in [docs/clients.md](docs/clients.md) and the deploy workflow in
-[docs/deploy.md](docs/deploy.md).
+## Documentation
+
+- [Command reference](docs/commands.md)
+- [Ecosystem files](docs/ecosystem.md)
+- [Architecture](docs/architecture.md)
+- [IPC protocol](docs/ipc.md)
+- [JavaScript and Python clients](docs/clients.md)
+- [Deploy workflow](docs/deploy.md)
+- [PM2 compatibility](COMPATIBILITY.md)
+- [Packaging and release bundles](packaging/README.md)
 
 ## License
 
