@@ -8,23 +8,43 @@ use ferrite_proto::record::{ProcStatus, ProcessRecord};
 use ratatui::crossterm::event::{self, Event as CtEvent, KeyCode, KeyEventKind};
 use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::{Color, Modifier, Style};
-use ratatui::text::Line;
+use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, Borders, Cell as TCell, Paragraph, Row as TRow, Sparkline, Table as TTable, Wrap,
 };
 use ratatui::Frame;
 
+use crate::render::{format_memory, format_uptime, process_word};
 use crate::Global;
+
+const ACCENT: Color = Color::Rgb(239, 138, 96);
+const MUTED: Color = Color::Rgb(170, 181, 174);
+const LINE: Color = Color::Rgb(69, 84, 76);
+const GREEN: Color = Color::Rgb(123, 198, 160);
+const AMBER: Color = Color::Rgb(216, 173, 112);
+const RED: Color = Color::Rgb(240, 150, 133);
+const BLUE: Color = Color::Rgb(142, 194, 210);
 
 fn status_style(status: ProcStatus) -> Style {
     let color = match status {
-        ProcStatus::Online => Color::Green,
-        ProcStatus::Errored => Color::Red,
-        ProcStatus::Launching | ProcStatus::Stopping => Color::Yellow,
-        ProcStatus::Stopped => Color::DarkGray,
-        ProcStatus::OneLaunchStatus => Color::Cyan,
+        ProcStatus::Online => GREEN,
+        ProcStatus::Errored => RED,
+        ProcStatus::Launching | ProcStatus::Stopping => AMBER,
+        ProcStatus::Stopped => MUTED,
+        ProcStatus::OneLaunchStatus => BLUE,
     };
     Style::default().fg(color)
+}
+
+fn panel(title: impl Into<String>) -> Block<'static> {
+    let title = title.into();
+    Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(LINE))
+        .title(Line::from(Span::styled(
+            format!(" {title} "),
+            Style::default().fg(MUTED),
+        )))
 }
 
 pub async fn run(global: &Global) -> Result<()> {
@@ -118,54 +138,92 @@ fn draw(frame: &mut Frame, records: &[ProcessRecord], selected: usize, logs: &[S
         ])
         .split(frame.area());
 
-    let title = Paragraph::new(Line::from(format!(
-        " Ferrite monit — {} process(es) • daemon {} ",
-        records.len(),
-        "connected"
-    )))
-    .block(Block::default().borders(Borders::ALL));
-    frame.render_widget(title, chunks[0]);
-
-    let header = TRow::new(vec![
-        "id", "name", "pid", "uptime", "↺", "status", "cpu", "mem",
-    ])
-    .style(Style::default().add_modifier(Modifier::BOLD));
-    let rows: Vec<TRow> = records
+    let online = records
         .iter()
-        .enumerate()
-        .map(|(index, record)| {
-            let marker = if index == selected { "▸ " } else { "" };
-            TRow::new(vec![
-                TCell::from(record.id.to_string()),
-                TCell::from(format!("{marker}{}", record.name)),
-                TCell::from(
-                    record
-                        .pid
-                        .map(|p| p.to_string())
-                        .unwrap_or_else(|| "-".into()),
-                ),
-                TCell::from(record.uptime_text()),
-                TCell::from(record.restart_count.to_string()),
-                TCell::from(record.status.as_str()).style(status_style(record.status)),
-                TCell::from(format!("{:.0}%", record.cpu)),
-                TCell::from(record.memory_text()),
-            ])
-        })
-        .collect();
-    let widths = [
-        Constraint::Length(4),
-        Constraint::Min(12),
-        Constraint::Length(8),
-        Constraint::Length(8),
-        Constraint::Length(4),
-        Constraint::Length(12),
-        Constraint::Length(6),
-        Constraint::Length(9),
-    ];
-    let table = TTable::new(rows, widths)
-        .header(header)
-        .block(Block::default().borders(Borders::ALL).title(" processes "));
-    frame.render_widget(table, chunks[1]);
+        .filter(|record| record.status == ProcStatus::Online)
+        .count();
+    let cpu: f64 = records.iter().map(|record| record.cpu).sum();
+    let memory: u64 = records.iter().map(|record| record.memory).sum();
+    let header = Paragraph::new(vec![
+        Line::from(vec![
+            Span::styled(
+                "Ferrite",
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(" / runtime", Style::default().fg(MUTED)),
+        ]),
+        Line::from(vec![
+            Span::raw(format!("{} {}", records.len(), process_word(records.len()))),
+            Span::styled(" · ", Style::default().fg(MUTED)),
+            Span::raw(format!("{online} online")),
+            Span::styled(" · ", Style::default().fg(MUTED)),
+            Span::raw(format!("{cpu:.1}% CPU")),
+            Span::styled(" · ", Style::default().fg(MUTED)),
+            Span::raw(format!("{} memory", format_memory(memory))),
+            Span::styled(" · ", Style::default().fg(MUTED)),
+            Span::styled("live", Style::default().fg(GREEN)),
+        ]),
+    ])
+    .block(
+        Block::default()
+            .borders(Borders::BOTTOM)
+            .border_style(Style::default().fg(LINE)),
+    );
+    frame.render_widget(header, chunks[0]);
+
+    if records.is_empty() {
+        frame.render_widget(
+            Paragraph::new("No processes yet. Start one with `fe start app.js`.")
+                .style(Style::default().fg(MUTED))
+                .block(panel("Processes")),
+            chunks[1],
+        );
+    } else {
+        let header = TRow::new(vec![
+            "Process", "PID", "Uptime", "Restarts", "Status", "CPU", "Memory",
+        ])
+        .style(Style::default().fg(MUTED).add_modifier(Modifier::BOLD));
+        let rows: Vec<TRow> = records
+            .iter()
+            .enumerate()
+            .map(|(index, record)| {
+                let marker = if index == selected { "▸ " } else { "  " };
+                let name_style = if index == selected {
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                };
+                TRow::new(vec![
+                    TCell::from(format!("{marker}{}", record.name)).style(name_style),
+                    TCell::from(
+                        record
+                            .pid
+                            .map(|pid| pid.to_string())
+                            .unwrap_or_else(|| "—".into()),
+                    ),
+                    TCell::from(format_uptime(record.uptime)),
+                    TCell::from(record.restart_count.to_string()),
+                    TCell::from(format!("● {}", record.status.as_str()))
+                        .style(status_style(record.status)),
+                    TCell::from(format!("{:.1}%", record.cpu)),
+                    TCell::from(format_memory(record.memory)),
+                ])
+            })
+            .collect();
+        let widths = [
+            Constraint::Min(18),
+            Constraint::Length(8),
+            Constraint::Length(10),
+            Constraint::Length(9),
+            Constraint::Length(10),
+            Constraint::Length(7),
+            Constraint::Length(10),
+        ];
+        let table = TTable::new(rows, widths)
+            .header(header)
+            .block(panel("Processes"));
+        frame.render_widget(table, chunks[1]);
+    }
 
     if let Some(record) = records.get(selected) {
         let spark_chunks = Layout::default()
@@ -184,29 +242,26 @@ fn draw(frame: &mut Frame, records: &[ProcessRecord], selected: usize, logs: &[S
             .collect();
         frame.render_widget(
             Sparkline::default()
-                .block(Block::default().borders(Borders::ALL).title(format!(
-                    " {} cpu (last {}) ",
-                    record.name,
-                    cpu.len()
-                )))
+                .block(panel(format!("{} · CPU", record.name)))
                 .data(&cpu)
-                .style(Style::default().fg(Color::Cyan)),
+                .style(Style::default().fg(ACCENT)),
             spark_chunks[0],
         );
         frame.render_widget(
             Sparkline::default()
-                .block(Block::default().borders(Borders::ALL).title(format!(
-                    " memory ({} MB live) ",
-                    record.memory / (1024 * 1024)
+                .block(panel(format!(
+                    "Memory · {} live",
+                    format_memory(record.memory)
                 )))
                 .data(&mem)
-                .style(Style::default().fg(Color::Magenta)),
+                .style(Style::default().fg(GREEN)),
             spark_chunks[1],
         );
     } else {
         frame.render_widget(
-            Paragraph::new("no process selected")
-                .block(Block::default().borders(Borders::ALL).title(" metrics ")),
+            Paragraph::new("No process selected")
+                .style(Style::default().fg(MUTED))
+                .block(panel("Metrics")),
             chunks[2],
         );
     }
@@ -220,13 +275,24 @@ fn draw(frame: &mut Frame, records: &[ProcessRecord], selected: usize, logs: &[S
         .collect();
     frame.render_widget(
         Paragraph::new(tail)
-            .block(Block::default().borders(Borders::ALL).title(" logs "))
+            .block(panel("Output"))
             .wrap(Wrap { trim: false }),
         chunks[3],
     );
 
     frame.render_widget(
-        Paragraph::new(" ↑/↓ select   r restart   s stop   d delete   q quit "),
+        Paragraph::new(Line::from(vec![
+            Span::styled("↑/↓", Style::default().fg(MUTED)),
+            Span::raw(" select   "),
+            Span::styled("r", Style::default().fg(MUTED)),
+            Span::raw(" restart   "),
+            Span::styled("s", Style::default().fg(MUTED)),
+            Span::raw(" stop   "),
+            Span::styled("d", Style::default().fg(MUTED)),
+            Span::raw(" delete   "),
+            Span::styled("q", Style::default().fg(MUTED)),
+            Span::raw(" quit"),
+        ])),
         chunks[4],
     );
 }
