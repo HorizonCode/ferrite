@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/ferrite-logo-dark.svg">
+    <img src="assets/ferrite-logo-light.svg" width="320" alt="Ferrite">
+  </picture>
+</p>
+
 # Ferrite (`fe`)
 
 A production process manager in Rust, built as a functional replacement for PM2.
@@ -15,15 +22,41 @@ reboots and speaks PM2's ecosystem-file format.
 From source (the web UI bundle is committed, so npm is not required):
 
 ```sh
-cargo build --release
-sudo install -m 755 target/release/fe target/release/fe-daemon target/release/fe-runtime /usr/local/bin/
+./install.sh                         # build release and install to /usr/local
+PREFIX=~/.local ./install.sh         # per-user install
+./install.sh --from /path/to/bundle/bin
+./install.sh --uninstall             # delegate to uninstall.sh
 ```
 
-or:
+The Unix installer supports macOS, Linux and FreeBSD. It installs `fe`,
+`fe-daemon`, `fe-runtime` and the logo/icon assets under
+`share/ferrite/assets`, then prints the first-run commands. Run
+`./uninstall.sh` to remove the binaries and assets; add `--service` to remove
+the init service and `--purge` to delete `~/.ferrite` as well.
+
+Windows uses PowerShell for the source install (the daemon still needs Unix
+domain sockets, so only the CLI is usable there). It installs the binaries and
+the logo/icon assets under the Ferrite prefix:
+
+```powershell
+.\install.ps1                         # %LOCALAPPDATA%\Ferrite
+.\install.ps1 -System                 # Program Files, requires elevation
+.\uninstall.ps1 -Purge
+```
+
+On Windows, `fe uninstall --self` is a no-op: the `.exe` installer owns the
+binaries and app-management entry, so remove Ferrite from **Settings > Apps >
+Installed apps** (or **Control Panel > Programs and Features**). Source
+installs can still use `uninstall.ps1`.
+
+Prebuilt bundles and installers are described in
+[packaging/README.md](packaging/README.md): macOS `.pkg`, Windows Inno Setup
+`.exe`, and Unix `.tar.gz` releases. The installed binaries can remove
+themselves with:
 
 ```sh
-./install.sh          # builds and installs into /usr/local/bin
-PREFIX=~/.local ./install.sh
+fe uninstall --self
+fe uninstall --self --purge           # also remove ~/.ferrite
 ```
 
 ## Quick start
@@ -36,7 +69,7 @@ fe list                              # status table
 fe logs api                          # stream logs
 fe describe api                      # everything about an app
 fe monit                             # interactive dashboard
-fe web                               # browser dashboard + JSON API
+fe web                               # print the dashboard URL + token
 fe restart api
 fe stop api
 fe delete api
@@ -49,29 +82,55 @@ or an ecosystem file (`fe restart ecosystem.config.json`).
 
 ## Web UI
 
-`fe web` serves a browser dashboard and a JSON API on the same port. The UI is
-built with Svelte 5, Tailwind CSS 4 and shadcn-svelte-style components, and is
-embedded in the `fe` binary — nothing extra is needed at runtime.
+By default the daemon serves the browser dashboard and JSON API on
+`http://127.0.0.1:9615/`. The UI is built with Svelte 5, Tailwind CSS 4 and a
+custom ferrite visual system, and is embedded in `fe-daemon` — nothing extra is
+needed at runtime.
+
+Authentication is on by default. On first start the daemon creates a random
+access token in `~/.ferrite/web.token` (mode `0600`) and requires it for `/api`
+and both SSE streams. Static UI files stay public.
 
 ```sh
-fe web                               # http://127.0.0.1:9615
-fe web 8080 --host 0.0.0.0 --token 'long-secret'
-fe web --token 'long-secret'         # require a token for /api and logs
+fe web                               # print the URL and access token
+fe set web:port 8080                 # change the bind port...
+fe update                            # ...and restart the daemon to apply it
+fe set web:host 0.0.0.0              # optional; binding beyond loopback still requires the token
+fe set web:enabled false             # disable the dashboard and HTTP API...
+fe update                            # ...then restart the daemon
+fe set web:enabled true              # re-enable it
 ```
 
+When disabled, the daemon does not bind a TCP listener and `fe web` reports
+that the UI is off. The Unix-socket CLI and managed processes continue normally.
+
 The dashboard lists every process with status, PID, uptime, restarts, CPU and
-memory; it can restart, reload, stop and delete apps, and streams stdout/stderr
-for the selected app. With `--token`, open **Token** in the header and save the
-value; it is kept in `localStorage` and sent as a Bearer header (and as the
-`token` query parameter for the SSE log stream).
+memory; it can start, restart, reload, stop, reset restart counters, and delete
+apps, and streams stdout/stderr for the selected app in a dialog. The dialog can
+also send a line to a running app's stdin. Process lifecycle events arrive over
+`/api/events`,
+with a polling fallback, while the selected log stream uses `/api/logs/:id`.
+Restart and reload open a confirmation dialog with a **Reload env keys** switch;
+turn it on to make the action use the daemon's environment. A cluster reload
+with env reload enabled becomes a full restart so every new worker receives it.
+Open the URL, choose **Token** in the header, and paste the value printed by
+`fe web`. It is kept in `localStorage` and sent as a Bearer header (and as the
+`token` query parameter for both SSE streams).
+
+The default listener is loopback-only. If you bind `web:host` beyond loopback,
+the token still protects the API, but HTTP traffic is not encrypted; put the UI
+behind a TLS reverse proxy on untrusted networks.
 
 | Route | Description |
 | --- | --- |
 | `GET /` | Dashboard (SPA) |
 | `GET /api/processes` | Process list as JSON |
 | `GET /api/processes/:id` | Describe one process |
-| `POST /api/processes/:id/{restart,reload,stop,delete}` | Lifecycle action |
+| `POST /api/processes/:id/{restart,restart-env,reload,reload-env,stop,reset,delete}` | Lifecycle action |
+| `POST /api/processes/:id/start` | Start a stopped process |
+| `POST /api/processes/:id/input` | Write one line to stdin (`{"line":"…"}`) |
 | `GET /api/logs/:id?token=…` | Live log stream (SSE) |
+| `GET /api/events?token=…` | Process lifecycle events (SSE) |
 
 The built UI is kept under `crates/ferrite-assets/web` so `cargo build` needs
 no npm. Rebuild it after changing `web/`:
@@ -96,7 +155,7 @@ reference. The groups are:
 | Signals & messaging | `sendSignal`, `send`, `attach`, `trigger` |
 | Config | `set`, `get`, `conf`, `unset`, `multiset`, `env` |
 | Ecosystem | `ecosystem` / `init` |
-| Modules | `install`, `uninstall`, `module:generate`, `publish`, `package` |
+| Modules / self | `install`, `uninstall` (module or `--self`), `module:generate`, `publish`, `package` |
 | Extras | `web`, `serve`, `deploy`, `update`, `completion` |
 
 ## Migrating from PM2
@@ -107,7 +166,7 @@ reference. The groups are:
 | `pm2 start ecosystem.config.js --env production` | `fe start ecosystem.config.js --env production` |
 | `pm2 list` / `pm2 ls` | `fe list` / `fe ls` |
 | `pm2 stop api` | `fe stop api` |
-| `pm2 restart api --update-env` | `fe restart api --update-env` |
+| `pm2 restart api --update-env` | `fe restart api --reload-env` |
 | `pm2 reload api` | `fe reload api` |
 | `pm2 delete all` | `fe delete all` |
 | `pm2 scale api +2` | `fe scale api +2` |
@@ -167,6 +226,8 @@ fe start ecosystem.config.js --env production --only api
   dump.ferrite      saved process list (fe save)
   dump.ferrite.bak  previous dump
   config            global settings (fe set)
+  web.token         generated web API access token (0600)
+  web.url           bound web UI address
   lib/node_wrapper.js  embedded Node cluster/IPC wrapper
   logs/             <name>-out.log, <name>-error.log
   pids/             <name>-<id>.pid
@@ -241,6 +302,9 @@ fe set ferrite:sample_interval 500          # metrics sampling, ms
 fe set ferrite-logrotate:max_size 50M
 fe set ferrite-logrotate:retain 14
 fe set ferrite-logrotate:compress true
+fe set web:port 9615                        # daemon web UI/API; restart with `fe update`
+fe set web:host 127.0.0.1                   # keep loopback unless you need remote access
+fe set web:enabled false                    # disable the embedded dashboard/API
 fe conf                                     # dump all settings
 ```
 

@@ -7,37 +7,49 @@
   type Variant = "default" | "secondary" | "outline" | "ghost" | "destructive";
   type Size = "default" | "sm" | "icon";
 
+  type Props = HTMLButtonAttributes & {
+    variant?: Variant;
+    size?: Size;
+    class?: string;
+    children?: Snippet;
+  };
+
   let {
     variant = "default",
     size = "default",
     class: className,
     children,
+    type = "button",
     ...rest
-  }: HTMLButtonAttributes & {
-    variant?: Variant;
-    size?: Size;
-    children?: Snippet;
-  } = $props();
-
-  const base =
-    "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0";
+  }: Props = $props();
 
   const variants: Record<Variant, string> = {
-    default: "bg-primary text-primary-foreground hover:bg-primary/90",
-    secondary: "bg-secondary text-secondary-foreground hover:bg-secondary/80",
+    default:
+      "bg-[var(--accent)] text-[var(--on-accent)] shadow-sm hover:bg-[var(--accent-hover)]",
+    secondary:
+      "bg-[var(--surface-muted)] text-[var(--ink)] hover:bg-[var(--surface-raised)]",
     outline:
-      "border border-input bg-transparent hover:bg-accent hover:text-accent-foreground",
-    ghost: "hover:bg-accent hover:text-accent-foreground",
-    destructive: "bg-destructive text-destructive-foreground hover:bg-destructive/90",
+      "border border-[var(--line-strong)] bg-transparent text-[var(--ink)] hover:bg-[var(--surface-muted)]",
+    ghost: "bg-transparent text-[var(--muted)] hover:bg-[var(--surface-muted)] hover:text-[var(--ink)]",
+    destructive: "bg-[var(--red-soft)] text-[var(--red)] hover:bg-[var(--red)] hover:text-white",
   };
 
   const sizes: Record<Size, string> = {
-    default: "h-9 px-4 py-2",
-    sm: "h-8 rounded-md px-3 text-xs",
-    icon: "size-8",
+    default: "h-9 px-3.5 text-xs",
+    sm: "h-8 px-2.5 text-[11px]",
+    icon: "h-9 w-9 p-0",
   };
 </script>
 
-<button class={cn(base, variants[variant], sizes[size], className)} {...rest}>
+<button
+  {type}
+  class={cn(
+    "inline-flex items-center justify-center gap-2 rounded-md font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg)] disabled:pointer-events-none disabled:opacity-45",
+    variants[variant],
+    sizes[size],
+    className,
+  )}
+  {...rest}
+>
   {@render children?.()}
 </button>

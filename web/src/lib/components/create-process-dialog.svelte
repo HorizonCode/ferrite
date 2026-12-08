@@ -1,0 +1,779 @@
+<script lang="ts">
+  import {
+    ChevronDown,
+    ChevronRight,
+    FileCode2,
+    Folder,
+    FolderOpen,
+    Home,
+    LoaderCircle,
+    Plus,
+    Server,
+    Trash2,
+  } from "@lucide/svelte";
+
+  import { api, type CreateProcessRequest, type FsEntry, type FsListing } from "$lib/api";
+  import Button from "$lib/components/ui/button/button.svelte";
+  import * as Collapsible from "$lib/components/ui/collapsible/index";
+  import * as Dialog from "$lib/components/ui/dialog/index";
+  import Input from "$lib/components/ui/input/input.svelte";
+  import * as Select from "$lib/components/ui/select/index";
+  import * as Tabs from "$lib/components/ui/tabs/index";
+  import Textarea from "$lib/components/ui/textarea/textarea.svelte";
+  import CreateField from "$lib/components/create-field.svelte";
+  import SwitchField from "$lib/components/switch-field.svelte";
+
+  type Props = {
+    open?: boolean;
+    onCreated: () => void;
+    onError: (value: unknown) => string;
+  };
+
+  let { open = $bindable(false), onCreated, onError }: Props = $props();
+
+  type Mode = "custom" | "ecosystem";
+  type BrowseTarget = "script" | "cwd" | "ecosystem";
+  type EnvRow = { key: string; value: string };
+
+  type FormState = {
+    name: string;
+    script: string;
+    args: string;
+    cwd: string;
+    interpreter: string;
+    interpreter_args: string;
+    exec_mode: string;
+    instances: string;
+    namespace: string;
+    shell: boolean;
+    force: boolean;
+    envRows: EnvRow[];
+    autorestart: boolean;
+    max_restarts: string;
+    min_uptime: string;
+    restart_delay: string;
+    exp_backoff_restart_delay: string;
+    stop_exit_codes: string;
+    max_memory_restart: string;
+    cron_restart: string;
+    autostart: boolean;
+    kill_timeout: string;
+    kill_retry_time: string;
+    treekill: boolean;
+    wait_ready: boolean;
+    listen_timeout: string;
+    shutdown_with_message: boolean;
+    watch: boolean;
+    watch_paths: string;
+    ignore_watch: string;
+    watch_delay: string;
+    watch_options: string;
+    out_file: string;
+    error_file: string;
+    log_file: string;
+    pid_file: string;
+    merge_logs: boolean;
+    log_date_format: string;
+    time: boolean;
+    log_type: string;
+    disable_logs: boolean;
+    combine_logs: boolean;
+    uid: string;
+    gid: string;
+    user: string;
+    windows_hide: boolean;
+    automation: boolean;
+    filter_env: string;
+    instance_var: string;
+    increment_var: string;
+    source_map_support: boolean;
+    post_update: string;
+    vizion: boolean;
+    module: boolean;
+  };
+
+  function blankForm(): FormState {
+    return {
+      name: "",
+      script: "",
+      args: "",
+      cwd: "",
+      interpreter: "",
+      interpreter_args: "",
+      exec_mode: "fork",
+      instances: "1",
+      namespace: "default",
+      shell: false,
+      force: false,
+      envRows: [{ key: "", value: "" }],
+      autorestart: true,
+      max_restarts: "16",
+      min_uptime: "1000",
+      restart_delay: "0",
+      exp_backoff_restart_delay: "",
+      stop_exit_codes: "",
+      max_memory_restart: "",
+      cron_restart: "",
+      autostart: true,
+      kill_timeout: "1600",
+      kill_retry_time: "",
+      treekill: true,
+      wait_ready: false,
+      listen_timeout: "3000",
+      shutdown_with_message: false,
+      watch: false,
+      watch_paths: "",
+      ignore_watch: "",
+      watch_delay: "1000",
+      watch_options: "",
+      out_file: "",
+      error_file: "",
+      log_file: "",
+      pid_file: "",
+      merge_logs: false,
+      log_date_format: "",
+      time: false,
+      log_type: "",
+      disable_logs: false,
+      combine_logs: false,
+      uid: "",
+      gid: "",
+      user: "",
+      windows_hide: false,
+      automation: true,
+      filter_env: "",
+      instance_var: "",
+      increment_var: "",
+      source_map_support: false,
+      post_update: "",
+      vizion: true,
+      module: false,
+    };
+  }
+
+  let mode = $state<Mode>("custom");
+  let form = $state<FormState>(blankForm());
+  let ecosystem = $state({ path: "", env: "", only: "", force: false });
+  let advancedOpen = $state(false);
+  let submitting = $state(false);
+  let error = $state("");
+
+  let browseTarget = $state<BrowseTarget | null>(null);
+  let browsePath = $state("");
+  let browseListing = $state<FsListing | null>(null);
+  let browseLoading = $state(false);
+  let browseError = $state("");
+
+  const browseTitle = $derived(
+    browseTarget === "script"
+      ? "Choose a script"
+      : browseTarget === "ecosystem"
+        ? "Choose an ecosystem file"
+        : "Choose a working directory",
+  );
+
+  const browseHint = $derived(
+    browseTarget === "script"
+      ? "Pick the file Ferrite should run."
+      : browseTarget === "ecosystem"
+        ? "Pick a JSON, YAML, TOML, or JavaScript ecosystem file."
+        : "Pick the directory the process should run in.",
+  );
+
+  function splitList(value: string): string[] {
+    return value
+      .split(",")
+      .map((item) => item.trim())
+      .filter(Boolean);
+  }
+
+  function setText(target: Record<string, unknown>, key: string, value: string) {
+    const text = value.trim();
+    if (text) target[key] = text;
+  }
+
+  function setDuration(target: Record<string, unknown>, key: string, value: string) {
+    const text = value.trim();
+    if (text) target[key] = text;
+  }
+
+  function parseEnv(): Record<string, string> {
+    const env: Record<string, string> = {};
+    for (const row of form.envRows) {
+      const key = row.key.trim();
+      if (key) env[key] = row.value;
+    }
+    return env;
+  }
+
+  function buildCustomApp(): Record<string, unknown> | null {
+    const script = form.script.trim();
+    if (!script) {
+      error = "Choose a script for the process.";
+      return null;
+    }
+
+    const app: Record<string, unknown> = {
+      script,
+      exec_mode: form.exec_mode,
+      namespace: form.namespace.trim() || "default",
+      shell: form.shell,
+      autorestart: form.autorestart,
+      autostart: form.autostart,
+      treekill: form.treekill,
+      wait_ready: form.wait_ready,
+      shutdown_with_message: form.shutdown_with_message,
+      merge_logs: form.merge_logs,
+      time: form.time,
+      disable_logs: form.disable_logs,
+      combine_logs: form.combine_logs,
+      source_map_support: form.source_map_support,
+      vizion: form.vizion,
+      module: form.module,
+      automation: form.automation,
+      windows_hide: form.windows_hide,
+    };
+
+    setText(app, "name", form.name);
+    setText(app, "args", form.args);
+    setText(app, "cwd", form.cwd);
+    setText(app, "interpreter", form.interpreter);
+    setText(app, "interpreter_args", form.interpreter_args);
+    setText(app, "instances", form.instances);
+
+    const maxRestarts = form.max_restarts.trim();
+    if (maxRestarts) {
+      const parsed = Number(maxRestarts);
+      if (!Number.isInteger(parsed) || parsed < 0 || parsed > 4_294_967_295) {
+        error = "Max restarts must be a whole number.";
+        return null;
+      }
+      app.max_restarts = parsed;
+    }
+
+    setText(app, "max_memory_restart", form.max_memory_restart);
+    setText(app, "cron_restart", form.cron_restart);
+    setDuration(app, "min_uptime", form.min_uptime);
+    setDuration(app, "restart_delay", form.restart_delay);
+    setDuration(app, "exp_backoff_restart_delay", form.exp_backoff_restart_delay);
+    setText(app, "stop_exit_codes", form.stop_exit_codes);
+    setDuration(app, "kill_timeout", form.kill_timeout);
+    setDuration(app, "kill_retry_time", form.kill_retry_time);
+    setDuration(app, "listen_timeout", form.listen_timeout);
+
+    const watchPaths = splitList(form.watch_paths);
+    app.watch = form.watch ? (watchPaths.length > 0 ? watchPaths : true) : false;
+    setText(app, "ignore_watch", form.ignore_watch);
+    setDuration(app, "watch_delay", form.watch_delay);
+
+    if (form.watch_options.trim()) {
+      try {
+        app.watch_options = JSON.parse(form.watch_options);
+      } catch {
+        error = "Watch options must be valid JSON.";
+        return null;
+      }
+    }
+
+    setText(app, "out_file", form.out_file);
+    setText(app, "error_file", form.error_file);
+    setText(app, "log_file", form.log_file);
+    setText(app, "pid_file", form.pid_file);
+    setText(app, "log_date_format", form.log_date_format);
+    setText(app, "log_type", form.log_type);
+
+    setText(app, "uid", form.uid);
+    setText(app, "gid", form.gid);
+    setText(app, "user", form.user);
+    setText(app, "filter_env", form.filter_env);
+    setText(app, "instance_var", form.instance_var);
+    setText(app, "increment_var", form.increment_var);
+    setText(app, "post_update", form.post_update);
+
+    const env = parseEnv();
+    if (Object.keys(env).length > 0) app.env = env;
+    return app;
+  }
+
+  async function submit(event: SubmitEvent) {
+    event.preventDefault();
+    if (submitting) return;
+    error = "";
+
+    let payload: CreateProcessRequest;
+    if (mode === "ecosystem") {
+      if (!ecosystem.path.trim()) {
+        error = "Choose an ecosystem file.";
+        return;
+      }
+      payload = {
+        mode: "ecosystem",
+        path: ecosystem.path.trim(),
+        env: ecosystem.env.trim() || undefined,
+        only: splitList(ecosystem.only),
+        force: ecosystem.force,
+      };
+    } else {
+      const app = buildCustomApp();
+      if (!app) return;
+      payload = { mode: "custom", app, force: form.force };
+    }
+
+    submitting = true;
+    try {
+      await api.create(payload);
+      open = false;
+      onCreated();
+    } catch (value) {
+      error = onError(value) || "Could not create the process.";
+    } finally {
+      submitting = false;
+    }
+  }
+
+  function directoryOf(path: string): string {
+    const value = path.trim().replace(/\/+$/, "");
+    if (!value) return "";
+    const slash = value.lastIndexOf("/");
+    if (slash < 0) return "";
+    return slash === 0 ? "/" : value.slice(0, slash);
+  }
+
+  function isEcosystemFile(name: string): boolean {
+    return /\.(js|cjs|mjs|json|ya?ml|toml)$/i.test(name);
+  }
+
+  async function loadDirectory(path: string) {
+    browseLoading = true;
+    browseError = "";
+    try {
+      const listing = await api.browse(path || undefined);
+      browseListing = listing;
+      browsePath = listing.path;
+    } catch (value) {
+      browseListing = null;
+      browseError = value instanceof Error ? value.message : String(value);
+    } finally {
+      browseLoading = false;
+    }
+  }
+
+  function openBrowser(target: BrowseTarget) {
+    browseTarget = target;
+    const initial =
+      target === "cwd"
+        ? form.cwd
+        : target === "script"
+          ? directoryOf(form.script)
+          : directoryOf(ecosystem.path);
+    browsePath = initial;
+    browseListing = null;
+    browseError = "";
+    void loadDirectory(initial);
+  }
+
+  function browseGo(event: SubmitEvent) {
+    event.preventDefault();
+    void loadDirectory(browsePath);
+  }
+
+  function chooseEntry(entry: FsEntry) {
+    if (entry.is_dir) {
+      void loadDirectory(entry.path);
+      return;
+    }
+    if (browseTarget === "cwd") {
+      browseError = "Choose a directory, not a file.";
+      return;
+    }
+    if (browseTarget === "ecosystem" && !isEcosystemFile(entry.name)) {
+      browseError = "Choose a .js, .json, .yaml, .yml, or .toml ecosystem file.";
+      return;
+    }
+    if (browseTarget === "script") form.script = entry.path;
+    if (browseTarget === "ecosystem") ecosystem.path = entry.path;
+    browseTarget = null;
+  }
+
+  function useCurrentFolder() {
+    if (browseTarget === "cwd" && browseListing) {
+      form.cwd = browseListing.path;
+      browseTarget = null;
+    }
+  }
+
+  function addEnv() {
+    form.envRows = [...form.envRows, { key: "", value: "" }];
+  }
+
+  function removeEnv(index: number) {
+    form.envRows = form.envRows.filter((_, rowIndex) => rowIndex !== index);
+    if (form.envRows.length === 0) form.envRows = [{ key: "", value: "" }];
+  }
+
+  $effect(() => {
+    if (open) {
+      form = blankForm();
+      ecosystem = { path: "", env: "", only: "", force: false };
+      mode = "custom";
+      advancedOpen = false;
+      error = "";
+    } else {
+      browseTarget = null;
+      error = "";
+    }
+  });
+</script>
+
+<Dialog.Root bind:open>
+  <Dialog.Content class="create-dialog">
+    {#if browseTarget}
+      <div class="create-dialog-head">
+        <Dialog.Header>
+          <Dialog.Title>{browseTitle}</Dialog.Title>
+          <Dialog.Description>{browseHint}</Dialog.Description>
+        </Dialog.Header>
+      </div>
+
+      <div class="create-browser">
+        <form class="create-pathbar" onsubmit={browseGo}>
+          <Button variant="outline" size="icon" aria-label="Home directory" onclick={() => void loadDirectory("")}>
+            <Home />
+          </Button>
+          <Button
+            variant="outline"
+            size="icon"
+            aria-label="Parent directory"
+            disabled={!browseListing?.parent || browseLoading}
+            onclick={() => browseListing?.parent && void loadDirectory(browseListing.parent)}
+          >
+            <ChevronRight class="rotate-180" />
+          </Button>
+          <Input bind:value={browsePath} aria-label="Server path" placeholder="/path/to/project" />
+          <Button type="submit" variant="outline" disabled={browseLoading}>Go</Button>
+        </form>
+
+        <div class="create-browser-meta">
+          <span><Server /> Server filesystem</span>
+          {#if browseListing}
+            <span>{browseListing.entries.length} entries</span>
+          {/if}
+        </div>
+
+        {#if browseError}
+          <p class="create-browser-error" role="alert">{browseError}</p>
+        {/if}
+
+        <div class="create-browser-list" aria-busy={browseLoading}>
+          {#if browseLoading}
+            <div class="create-browser-empty"><LoaderCircle class="spin" /> Reading directory…</div>
+          {:else if browseListing && browseListing.entries.length > 0}
+            {#each browseListing.entries as entry (entry.path)}
+              <Button
+                variant="ghost"
+                class="create-browser-row"
+                onclick={() => chooseEntry(entry)}
+              >
+                <span class="create-browser-icon">
+                  {#if entry.is_dir}<Folder />{:else}<FileCode2 />{/if}
+                </span>
+                <span class="create-browser-name">{entry.name}</span>
+                {#if entry.is_dir}
+                  <ChevronRight class="create-browser-arrow" />
+                {:else if browseTarget === "ecosystem" && !isEcosystemFile(entry.name)}
+                  <span class="create-browser-note">not config</span>
+                {/if}
+              </Button>
+            {/each}
+          {:else if browseListing}
+            <div class="create-browser-empty"><FolderOpen /> This folder is empty.</div>
+          {/if}
+        </div>
+
+        {#if browseListing?.truncated}
+          <p class="create-hint">Showing the first 1,000 entries. Type a path to go deeper.</p>
+        {/if}
+
+        <div class="create-dialog-actions">
+          <Button variant="outline" onclick={() => (browseTarget = null)}>Back</Button>
+          {#if browseTarget === "cwd"}
+            <Button onclick={useCurrentFolder} disabled={!browseListing || browseLoading}>
+              Use this folder
+            </Button>
+          {/if}
+        </div>
+      </div>
+    {:else}
+      <form class="create-form" onsubmit={submit}>
+        <div class="create-dialog-head">
+          <Dialog.Header>
+            <Dialog.Title>New process</Dialog.Title>
+            <Dialog.Description>
+              Start a single custom process or launch the apps in an ecosystem file. The daemon runs
+              the command, so paths refer to the server.
+            </Dialog.Description>
+          </Dialog.Header>
+        </div>
+
+        <div class="create-dialog-body">
+          <Tabs.Root bind:value={mode} class="create-tabs">
+            <Tabs.List class="create-tabs-list">
+              <Tabs.Trigger value="custom">Custom process</Tabs.Trigger>
+              <Tabs.Trigger value="ecosystem">Ecosystem file</Tabs.Trigger>
+            </Tabs.List>
+
+            <Tabs.Content value="custom">
+              <section class="create-section">
+                <div class="create-section-head">
+                  <h3>Basics</h3>
+                  <p>The command and where it runs.</p>
+                </div>
+                <div class="create-grid">
+                  <CreateField label="Name" hint="Optional; derived from the script when empty.">
+                    <Input bind:value={form.name} placeholder="api" />
+                  </CreateField>
+                  <CreateField label="Namespace">
+                    <Input bind:value={form.namespace} placeholder="default" />
+                  </CreateField>
+                  <CreateField label="Script" class="create-span-2">
+                    <div class="create-input-action">
+                      <Input bind:value={form.script} placeholder="/srv/app/server.js" />
+                      <Button variant="outline" size="sm" onclick={() => openBrowser("script")}>
+                        Browse
+                      </Button>
+                    </div>
+                  </CreateField>
+                  <CreateField label="Working directory" class="create-span-2">
+                    <div class="create-input-action">
+                      <Input bind:value={form.cwd} placeholder="/srv/app" />
+                      <Button variant="outline" size="sm" onclick={() => openBrowser("cwd")}>
+                        Browse
+                      </Button>
+                    </div>
+                  </CreateField>
+                  <CreateField label="Arguments" hint="Shell-split; quotes are honoured.">
+                    <Input bind:value={form.args} placeholder="--port 3000" />
+                  </CreateField>
+                  <CreateField label="Interpreter" hint="Optional; defaults to the script type.">
+                    <Input bind:value={form.interpreter} placeholder="node" />
+                  </CreateField>
+                  <CreateField label="Interpreter arguments">
+                    <Input bind:value={form.interpreter_args} placeholder="--max-old-space-size=512" />
+                  </CreateField>
+                  <CreateField label="Instances" hint='A number, or "max" for all CPUs.'>
+                    <Input bind:value={form.instances} placeholder="1" />
+                  </CreateField>
+                  <CreateField label="Execution mode">
+                    <Select.Root bind:value={form.exec_mode}>
+                      <Select.Trigger><Select.Value placeholder="Fork" /></Select.Trigger>
+                      <Select.Content>
+                        <Select.Item value="fork">Fork</Select.Item>
+                        <Select.Item value="cluster">Cluster</Select.Item>
+                      </Select.Content>
+                    </Select.Root>
+                  </CreateField>
+                </div>
+                <SwitchField
+                  label="Run through a shell"
+                  hint="Use a shell to interpret the script and arguments."
+                  bind:checked={form.shell}
+                />
+              </section>
+
+              <section class="create-section">
+                <div class="create-section-head">
+                  <h3>Environment</h3>
+                  <p>Variables passed to the child process.</p>
+                </div>
+                <div class="create-env-list">
+                  {#each form.envRows as row, index}
+                    <div class="create-env-row">
+                      <Input bind:value={row.key} placeholder="KEY" aria-label={`Environment key ${index + 1}`} />
+                      <Input bind:value={row.value} placeholder="value" aria-label={`Environment value ${index + 1}`} />
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Remove environment variable ${index + 1}`}
+                        onclick={() => removeEnv(index)}
+                      >
+                        <Trash2 />
+                      </Button>
+                    </div>
+                  {/each}
+                </div>
+                <Button variant="outline" size="sm" onclick={addEnv}>
+                  <Plus /> Add variable
+                </Button>
+              </section>
+
+              <section class="create-section">
+                <div class="create-section-head">
+                  <h3>Restart and health</h3>
+                  <p>How Ferrite supervises the process after it exits.</p>
+                </div>
+                <div class="create-grid">
+                  <CreateField label="Max restarts">
+                    <Input bind:value={form.max_restarts} inputmode="numeric" />
+                  </CreateField>
+                  <CreateField label="Min uptime" hint="Duration such as 1000, 2s, or 1m.">
+                    <Input bind:value={form.min_uptime} />
+                  </CreateField>
+                  <CreateField label="Restart delay">
+                    <Input bind:value={form.restart_delay} />
+                  </CreateField>
+                  <CreateField label="Exponential backoff">
+                    <Input bind:value={form.exp_backoff_restart_delay} placeholder="optional" />
+                  </CreateField>
+                  <CreateField label="Stop exit codes" hint="Comma-separated, e.g. 0,143.">
+                    <Input bind:value={form.stop_exit_codes} />
+                  </CreateField>
+                  <CreateField label="Max memory restart" hint="e.g. 300M or 1G.">
+                    <Input bind:value={form.max_memory_restart} />
+                  </CreateField>
+                  <CreateField label="Cron restart">
+                    <Input bind:value={form.cron_restart} placeholder="0 3 * * *" />
+                  </CreateField>
+                  <CreateField label="Kill timeout">
+                    <Input bind:value={form.kill_timeout} />
+                  </CreateField>
+                  <CreateField label="Kill retry time">
+                    <Input bind:value={form.kill_retry_time} placeholder="optional" />
+                  </CreateField>
+                  <CreateField label="Listen timeout" hint="Used with wait-ready.">
+                    <Input bind:value={form.listen_timeout} />
+                  </CreateField>
+                </div>
+                <div class="create-switches">
+                  <SwitchField label="Autorestart" hint="Restart when the process exits unexpectedly." bind:checked={form.autorestart} />
+                  <SwitchField label="Autostart" hint="Restore this process on daemon start." bind:checked={form.autostart} />
+                  <SwitchField label="Kill process tree" hint="Stop child processes with the app." bind:checked={form.treekill} />
+                  <SwitchField label="Wait for ready" hint="Wait for the app to report readiness." bind:checked={form.wait_ready} />
+                  <SwitchField label="Shutdown message" hint="Send a shutdown message instead of a signal." bind:checked={form.shutdown_with_message} />
+                </div>
+              </section>
+
+              <section class="create-section">
+                <div class="create-section-head">
+                  <h3>Watch</h3>
+                  <p>Reload the process when files change.</p>
+                </div>
+                <SwitchField label="Watch files" hint="Empty paths watch the working directory." bind:checked={form.watch} />
+                {#if form.watch}
+                  <div class="create-grid">
+                    <CreateField label="Watch paths" hint="Comma-separated paths.">
+                      <Input bind:value={form.watch_paths} placeholder="src, config" />
+                    </CreateField>
+                    <CreateField label="Ignore paths" hint="Space-separated globs.">
+                      <Input bind:value={form.ignore_watch} placeholder="node_modules .git" />
+                    </CreateField>
+                    <CreateField label="Watch delay">
+                      <Input bind:value={form.watch_delay} />
+                    </CreateField>
+                    <CreateField label="Watch options (JSON)">
+                      <Textarea
+                        bind:value={form.watch_options}
+                        placeholder={'{"usePolling": true}'}
+                      />
+                    </CreateField>
+                  </div>
+                {/if}
+              </section>
+
+              <section class="create-section">
+                <div class="create-section-head">
+                  <h3>Logs</h3>
+                  <p>Files and formatting for stdout, stderr, and pid output.</p>
+                </div>
+                <div class="create-grid">
+                  <CreateField label="Stdout file"><Input bind:value={form.out_file} placeholder="default" /></CreateField>
+                  <CreateField label="Stderr file"><Input bind:value={form.error_file} placeholder="default" /></CreateField>
+                  <CreateField label="Combined log file"><Input bind:value={form.log_file} placeholder="optional" /></CreateField>
+                  <CreateField label="PID file"><Input bind:value={form.pid_file} placeholder="default" /></CreateField>
+                  <CreateField label="Log date format"><Input bind:value={form.log_date_format} placeholder="YYYY-MM-DD HH:mm:ss" /></CreateField>
+                  <CreateField label="Log type"><Input bind:value={form.log_type} placeholder="optional" /></CreateField>
+                </div>
+                <div class="create-switches">
+                  <SwitchField label="Merge logs" hint="Combine stdout and stderr." bind:checked={form.merge_logs} />
+                  <SwitchField label="Timestamp log lines" bind:checked={form.time} />
+                  <SwitchField label="Disable logs" bind:checked={form.disable_logs} />
+                  <SwitchField label="Combine logs" bind:checked={form.combine_logs} />
+                </div>
+              </section>
+
+              <Collapsible.Root bind:open={advancedOpen} class="create-advanced">
+                <Collapsible.Trigger>
+                  <span>Advanced settings</span>
+                  <ChevronDown class={advancedOpen ? "rotate-180 transition-transform" : "transition-transform"} />
+                </Collapsible.Trigger>
+                <Collapsible.Content>
+                  <section class="create-section">
+                    <div class="create-grid">
+                      <CreateField label="User"><Input bind:value={form.user} placeholder="optional" /></CreateField>
+                      <CreateField label="UID"><Input bind:value={form.uid} placeholder="optional" /></CreateField>
+                      <CreateField label="GID"><Input bind:value={form.gid} placeholder="optional" /></CreateField>
+                      <CreateField label="Environment filter" hint="Space-separated variable names.">
+                        <Input bind:value={form.filter_env} placeholder="PATH HOME" />
+                      </CreateField>
+                      <CreateField label="Instance variable"><Input bind:value={form.instance_var} placeholder="APP_INSTANCE" /></CreateField>
+                      <CreateField label="Increment variable"><Input bind:value={form.increment_var} placeholder="optional" /></CreateField>
+                      <CreateField label="Post-update command"><Input bind:value={form.post_update} placeholder="optional" /></CreateField>
+                    </div>
+                    <div class="create-switches">
+                      <SwitchField label="Automation" hint="Expose Ferrite's automation API." bind:checked={form.automation} />
+                      <SwitchField label="Windows hide" hint="Hide the console window on Windows." bind:checked={form.windows_hide} />
+                      <SwitchField label="Source-map support" bind:checked={form.source_map_support} />
+                      <SwitchField label="Vizion" hint="Track source-control metadata." bind:checked={form.vizion} />
+                      <SwitchField label="Module" hint="Treat this as a Ferrite module." bind:checked={form.module} />
+                      <SwitchField label="Force start" hint="Replace an existing process with the same name." bind:checked={form.force} />
+                    </div>
+                  </section>
+                </Collapsible.Content>
+              </Collapsible.Root>
+            </Tabs.Content>
+
+            <Tabs.Content value="ecosystem">
+              <section class="create-section">
+                <div class="create-section-head">
+                  <h3>Ecosystem file</h3>
+                  <p>Ferrite reads the file on the server and starts the selected apps.</p>
+                </div>
+                <div class="create-grid">
+                  <CreateField label="File" class="create-span-2">
+                    <div class="create-input-action">
+                      <Input bind:value={ecosystem.path} placeholder="/srv/app/ecosystem.config.js" />
+                      <Button variant="outline" size="sm" onclick={() => openBrowser("ecosystem")}>
+                        Browse
+                      </Button>
+                    </div>
+                  </CreateField>
+                  <CreateField label="Deployment environment" hint="Selects an env_<name> block when present.">
+                    <Input bind:value={ecosystem.env} placeholder="production" />
+                  </CreateField>
+                  <CreateField label="Only apps" hint="Comma-separated names; empty starts all.">
+                    <Input bind:value={ecosystem.only} placeholder="api, worker" />
+                  </CreateField>
+                </div>
+                <SwitchField label="Force start" hint="Replace existing processes with the same names." bind:checked={ecosystem.force} />
+                <p class="create-note">
+                  JavaScript ecosystem files are evaluated with Node.js on the daemon host. JSON,
+                  YAML, and TOML files are read directly.
+                </p>
+              </section>
+            </Tabs.Content>
+          </Tabs.Root>
+          {#if error}
+            <p class="create-error" role="alert">{error}</p>
+          {/if}
+        </div>
+
+        <div class="create-dialog-actions">
+          <Button variant="outline" onclick={() => (open = false)}>Cancel</Button>
+          <Button type="submit" disabled={submitting}>
+            {#if submitting}<LoaderCircle class="spin" />{:else}<Plus />{/if}
+            {mode === "ecosystem" ? "Start ecosystem" : "Create process"}
+          </Button>
+        </div>
+      </form>
+    {/if}
+  </Dialog.Content>
+</Dialog.Root>

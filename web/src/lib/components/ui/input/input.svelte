@@ -3,17 +3,18 @@
 
   import { cn } from "$lib/utils";
 
-  let {
-    class: className,
-    value = $bindable(""),
-    ...rest
-  }: Omit<HTMLInputAttributes, "value"> & { value?: string } = $props();
+  type Props = Omit<HTMLInputAttributes, "class" | "value"> & {
+    class?: string;
+    value?: string;
+  };
+
+  let { class: className, value = $bindable(""), ...rest }: Props = $props();
 </script>
 
 <input
   bind:value
   class={cn(
-    "flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-xs transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50",
+    "h-9 w-full rounded-md border border-[var(--line-strong)] bg-[var(--surface-raised)] px-3 py-1 font-mono text-xs text-[var(--ink)] outline-none transition-[border-color,box-shadow] placeholder:text-[var(--muted)] focus-visible:border-[var(--accent)] focus-visible:ring-2 focus-visible:ring-[var(--accent-soft)] disabled:opacity-50",
     className,
   )}
   {...rest}

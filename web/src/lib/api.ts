@@ -6,6 +6,19 @@ export type ProcStatus =
   | "errored"
   | "one-launch-status";
 
+export interface HistorySample {
+  cpu: number;
+  memory: number;
+}
+
+export interface VcsInfo {
+  branch: string | null;
+  revision: string | null;
+  remote: string | null;
+  dirty: boolean;
+  last_commit: string | null;
+}
+
 export interface ProcessRecord {
   id: number;
   name: string;
@@ -15,15 +28,44 @@ export interface ProcessRecord {
   status: ProcStatus;
   restart_count: number;
   unstable_restarts: number;
+  created_at: number;
   uptime: number;
   cpu: number;
   memory: number;
   exec_mode: "fork" | "cluster";
   script: string;
+  args: string[];
   cwd: string;
+  interpreter: string | null;
+  interpreter_args: string[];
+  env: Record<string, string>;
   instances: number;
   out_log_path: string;
   err_log_path: string;
+  pid_path: string;
+  version: string | null;
+  vcs: VcsInfo | null;
+  watching: boolean;
+  module: boolean;
+  autostart: boolean;
+  autorestart: boolean;
+  max_restarts: number;
+  min_uptime: number;
+  restart_delay: number;
+  exp_backoff_restart_delay: number | null;
+  max_memory_restart: string | null;
+  cron_restart: string | null;
+  kill_timeout: number;
+  treekill: boolean;
+  watch: boolean;
+  ignore_watch: string[];
+  listen_timeout: number;
+  wait_ready: boolean;
+  shutdown_with_message: boolean;
+  user: string | null;
+  exit_code: number | null;
+  exit_signal: string | null;
+  history?: HistorySample[];
 }
 
 export interface LogEvent {
@@ -35,7 +77,44 @@ export interface LogEvent {
   message?: string;
 }
 
-export type Action = "restart" | "stop" | "reload" | "delete";
+export interface FsEntry {
+  name: string;
+  path: string;
+  is_dir: boolean;
+}
+
+export interface FsListing {
+  path: string;
+  parent: string | null;
+  home: string;
+  entries: FsEntry[];
+  truncated: boolean;
+}
+
+export type CreateProcessRequest =
+  | {
+      mode: "custom";
+      app: Record<string, unknown>;
+      env?: string;
+      force?: boolean;
+    }
+  | {
+      mode: "ecosystem";
+      path: string;
+      env?: string;
+      only?: string[];
+      force?: boolean;
+    };
+
+export type Action =
+  | "start"
+  | "restart"
+  | "restart-env"
+  | "stop"
+  | "reload"
+  | "reload-env"
+  | "reset"
+  | "delete";
 
 const TOKEN_KEY = "ferrite.web.token";
 
@@ -71,6 +150,11 @@ function authHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+function withToken(path: string): string {
+  const token = getToken();
+  return token ? `${path}?token=${encodeURIComponent(token)}` : path;
+}
+
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(path, {
     ...init,
@@ -95,11 +179,26 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   list: () => request<ProcessRecord[]>("/api/processes"),
+  create: (payload: CreateProcessRequest) =>
+    request<ProcessRecord[]>("/api/processes", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  browse: (path?: string) => {
+    const query = path ? `?path=${encodeURIComponent(path)}` : "";
+    return request<FsListing>(`/api/fs${query}`);
+  },
   action: (id: number, action: Action) =>
     request<{ ok: boolean }>(`/api/processes/${id}/${action}`, { method: "POST" }),
+  input: (id: number, line: string) =>
+    request<{ ok: boolean }>(`/api/processes/${id}/input`, {
+      method: "POST",
+      body: JSON.stringify({ line }),
+    }),
   logUrl(id: number): string {
-    const token = getToken();
-    const query = token ? `?token=${encodeURIComponent(token)}` : "";
-    return `/api/logs/${id}${query}`;
+    return withToken(`/api/logs/${id}`);
+  },
+  eventsUrl(): string {
+    return withToken("/api/events");
   },
 };

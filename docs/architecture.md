@@ -3,7 +3,8 @@
 ```
 fe (CLI)  ──RPC (rpc.sock)──▶  fe-daemon  ──spawns──▶  app processes
    │                              │
-   └──events (pub.sock)◀──────────┘
+   └──events (pub.sock)◀──────────┤
+                                  └──web UI + JSON API (127.0.0.1:9615)
 ```
 
 ## Crates
@@ -11,8 +12,8 @@ fe (CLI)  ──RPC (rpc.sock)──▶  fe-daemon  ──spawns──▶  app p
 | Crate | Role |
 | --- | --- |
 | `ferrite-proto` | Shared types: start options, process records, RPC command/reply, events, framing, paths, cron, globbing, ecosystem loading, config store. |
-| `ferrite-daemon` | The background supervisor: registry, state machine, spawn/stop, log pumps, metrics sampler, watcher, rotation, dump, socket server. Also builds the `fe-daemon` binary. |
-| `ferrite-api` | Programmatic client: connect/auto-start, typed helpers, event subscription, the HTTP API. |
+| `ferrite-daemon` | The background supervisor: registry, state machine, spawn/stop, log pumps, metrics sampler, watcher, rotation, dump, socket server and the optional web UI/API. Also builds the `fe-daemon` binary. |
+| `ferrite-api` | Programmatic client: connect/auto-start, typed helpers, event subscription, and the HTTP API served by the daemon. |
 | `ferrite-cli` | The `fe` binary: clap definitions, table rendering, monit TUI, static server, module/init/config commands. |
 | `ferrite-runtime` | `fe-runtime`, the foreground container entry point. |
 | `ferrite-deploy` | SSH/git deployment engine. |
@@ -27,9 +28,15 @@ fe (CLI)  ──RPC (rpc.sock)──▶  fe-daemon  ──spawns──▶  app p
    polls the socket until it answers.
 3. The daemon takes an exclusive `flock` on `ferrite.lock` (a second daemon
    exits cleanly), removes stale sockets, writes `ferrite.pid`, binds both
-   sockets and starts the metrics and rotation loops.
-4. On `SIGTERM`/`SIGINT` or a `kill` RPC it stops every app, removes the
-   sockets and the pid file, and exits.
+   sockets, binds the web listener on `127.0.0.1:9615` (or `web:host` /
+   `web:port`) unless `web:enabled=false`, and starts the metrics and rotation
+   loops.
+4. When the web listener is enabled, the daemon creates a private random web
+   token at `web.token` if needed and writes the bound address to `web.url`; the
+   token is required for every API request and SSE connection, while only the
+   static SPA files are public.
+5. On `SIGTERM`/`SIGINT` or a `kill` RPC it stops every app, removes the
+   sockets, `web.url` and the pid file, and exits.
 
 ## Protocol
 

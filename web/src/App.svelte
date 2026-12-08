@@ -1,40 +1,35 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import {
-    Activity,
-    Cpu,
-    KeyRound,
-    MemoryStick,
-    RefreshCw,
-    RotateCcw,
-    Square,
-    Terminal,
-    Trash2,
-    X,
-  } from "@lucide/svelte";
+  import { X } from "@lucide/svelte";
 
+  import * as Tooltip from "$lib/components/ui/tooltip/index";
+  import CreateProcessDialog from "$lib/components/create-process-dialog.svelte";
+  import LoginView from "$lib/components/login-view.svelte";
+  import LogDialog from "$lib/components/log-dialog.svelte";
+  import Masthead from "$lib/components/masthead.svelte";
+  import Overview from "$lib/components/overview.svelte";
+  import ProcessActionDialog from "$lib/components/process-action-dialog.svelte";
+  import ProcessDetail from "$lib/components/process-detail.svelte";
+  import ProcessPanel from "$lib/components/process-panel.svelte";
   import {
     api,
     ApiError,
     getToken,
     saveToken,
     type Action,
-    type LogEvent,
     type ProcessRecord,
   } from "$lib/api";
-  import Badge from "$lib/components/ui/badge/badge.svelte";
-  import Button from "$lib/components/ui/button/button.svelte";
-  import Card from "$lib/components/ui/card/card.svelte";
-  import CardContent from "$lib/components/ui/card/card-content.svelte";
-  import CardDescription from "$lib/components/ui/card/card-description.svelte";
-  import CardHeader from "$lib/components/ui/card/card-header.svelte";
-  import CardTitle from "$lib/components/ui/card/card-title.svelte";
-  import Input from "$lib/components/ui/input/input.svelte";
-  import { cn } from "$lib/utils";
+  import { isRunning } from "$lib/format";
+  import { applyDocumentTheme, initialThemeMode, type ThemeMode } from "$lib/theme";
 
-  interface LogLine {
-    text: string;
-    err: boolean;
+  type AuthState = "checking" | "signed-out" | "signed-in";
+
+  const TOKEN_REJECTED = "Your web token was rejected. Run `fe web` to print the current token.";
+  const TOKEN_REQUIRED = "Enter the token printed by `fe web` to open the console.";
+
+  function processIdFromPath(pathname: string): number | null {
+    const match = pathname.match(/^\/process\/(\d+)\/?$/);
+    return match ? Number(match[1]) : null;
   }
 
   let records = $state<ProcessRecord[]>([]);
@@ -42,41 +37,169 @@
   let loading = $state(true);
   let refreshing = $state(false);
   let connected = $state(false);
+  let streamLive = $state(false);
   let selected = $state<number | null>(null);
-  let logLines = $state<LogLine[]>([]);
+  let detailId = $state<number | null>(
+    typeof window === "undefined" ? null : processIdFromPath(window.location.pathname),
+  );
   let busy = $state<Record<number, string>>({});
+  let namespaceBusy = $state<Record<string, string>>({});
+  let actionTarget = $state<{ id: number; action: "restart" | "reload" } | null>(null);
   let showToken = $state(false);
   let tokenDraft = $state(getToken());
   let tokenVersion = $state(0);
-  let logBox: HTMLDivElement | undefined = $state();
+  let showCreate = $state(false);
+  let themeMode = $state<ThemeMode>(initialThemeMode());
+  let lastSync = $state<Date | null>(null);
+  let authState = $state<AuthState>(getToken() ? "checking" : "signed-out");
+  let authError = $state("");
+  let authBusy = $state(false);
+  let eventSource: EventSource | null = null;
+  let refreshTimer: number | null = null;
+  let pollTimer: number | null = null;
 
-  const selectedRecord = $derived(records.find((r) => r.id === selected) ?? null);
-  const online = $derived(records.filter((r) => r.status === "online").length);
-  const totalCpu = $derived(records.reduce((sum, r) => sum + r.cpu, 0));
-  const totalMemory = $derived(records.reduce((sum, r) => sum + r.memory, 0));
+  const selectedRecord = $derived(records.find((record) => record.id === selected) ?? null);
+  const online = $derived(records.filter((record) => record.status === "online").length);
+  const detailRecord = $derived(
+    detailId === null ? null : (records.find((record) => record.id === detailId) ?? null),
+  );
+  const actionRecord = $derived.by(() => {
+    const target = actionTarget;
+    return target ? (records.find((record) => record.id === target.id) ?? null) : null;
+  });
 
-  function describeError(value: unknown): string {
-    if (value instanceof ApiError && value.status === 401) {
-      showToken = true;
-      return "Authentication required: save the web token, then retry.";
+  function navigateTo(path: string, replace = false) {
+    if (window.location.pathname !== path) {
+      if (replace) window.history.replaceState(null, "", path);
+      else window.history.pushState(null, "", path);
     }
+    detailId = processIdFromPath(path);
+    selected = null;
+    window.scrollTo(0, 0);
+  }
+
+  function handlePopState() {
+    detailId = processIdFromPath(window.location.pathname);
+  }
+
+  function isUnauthorized(value: unknown): boolean {
+    return value instanceof ApiError && value.status === 401;
+  }
+
+  function errorMessage(value: unknown): string {
     return value instanceof Error ? value.message : String(value);
   }
 
+  function clearRuntime() {
+    records = [];
+    selected = null;
+    actionTarget = null;
+    busy = {};
+    namespaceBusy = {};
+    error = "";
+    connected = false;
+    streamLive = false;
+    lastSync = null;
+    loading = false;
+    refreshing = false;
+  }
+
+  function stopPolling() {
+    if (pollTimer !== null) {
+      window.clearInterval(pollTimer);
+      pollTimer = null;
+    }
+    if (refreshTimer !== null) {
+      window.clearTimeout(refreshTimer);
+      refreshTimer = null;
+    }
+  }
+
+  function stopRealtime() {
+    eventSource?.close();
+    eventSource = null;
+    streamLive = false;
+    stopPolling();
+  }
+
+  function startPolling() {
+    if (pollTimer !== null) return;
+    pollTimer = window.setInterval(() => void refresh(), 1200);
+  }
+
+  function startEventStream() {
+    eventSource?.close();
+    streamLive = false;
+    eventSource = new EventSource(api.eventsUrl());
+    eventSource.onopen = () => {
+      streamLive = true;
+    };
+    eventSource.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data) as { channel?: string };
+        if (data.channel === "process" || data.channel === "daemon") scheduleRefresh();
+      } catch {
+        /* ignore malformed event */
+      }
+    };
+    eventSource.onerror = () => {
+      streamLive = false;
+    };
+  }
+
+  function startRealtime() {
+    stopRealtime();
+    startEventStream();
+    startPolling();
+  }
+
+  function showLogin(message: string, clearToken = true) {
+    stopRealtime();
+    if (clearToken) {
+      saveToken("");
+      tokenDraft = "";
+    }
+    clearRuntime();
+    showToken = false;
+    authState = "signed-out";
+    authError = message;
+  }
+
+  function handleError(value: unknown): string {
+    if (isUnauthorized(value)) {
+      showLogin(TOKEN_REJECTED);
+      return "";
+    }
+    return errorMessage(value);
+  }
+
   async function refresh() {
-    if (refreshing) return;
+    if (authState !== "signed-in" || refreshing) return;
     refreshing = true;
     try {
       records = await api.list();
       connected = true;
-      if (error.startsWith("Authentication required")) error = "";
+      lastSync = new Date();
+      authError = "";
     } catch (value) {
+      if (isUnauthorized(value)) {
+        showLogin(TOKEN_REJECTED);
+        return;
+      }
       connected = false;
-      error = describeError(value);
+      error = errorMessage(value);
     } finally {
       refreshing = false;
       loading = false;
     }
+  }
+
+  function scheduleRefresh() {
+    if (authState !== "signed-in" || refreshTimer !== null) return;
+    refreshTimer = window.setTimeout(() => {
+      refreshTimer = null;
+      void refresh();
+    }, 120);
   }
 
   function setBusy(id: number, action: string | null) {
@@ -86,368 +209,307 @@
     busy = next;
   }
 
-  async function act(id: number, action: Action) {
+  async function act(id: number, action: Action, reloadEnv = false) {
+    if (authState !== "signed-in") return;
     if (action === "delete" && !window.confirm("Delete this process?")) return;
+    const requestAction: Action =
+      reloadEnv && action === "restart"
+        ? "restart-env"
+        : reloadEnv && action === "reload"
+          ? "reload-env"
+          : action;
     setBusy(id, action);
     try {
-      await api.action(id, action);
+      await api.action(id, requestAction);
       if (action === "delete" && selected === id) selected = null;
       await refresh();
+      if (action === "delete" && detailId === id) navigateTo("/", true);
     } catch (value) {
-      error = describeError(value);
+      if (isUnauthorized(value)) {
+        showLogin(TOKEN_REJECTED);
+        return;
+      }
+      error = errorMessage(value);
     } finally {
       setBusy(id, null);
     }
   }
 
-  function applyToken() {
-    saveToken(tokenDraft.trim());
-    showToken = false;
-    tokenVersion += 1;
-    void refresh();
+  function requestAction(id: number, action: Action) {
+    if (action === "restart" || action === "reload") {
+      actionTarget = { id, action };
+      return;
+    }
+    void act(id, action);
+  }
+
+  function confirmAction(reloadEnv: boolean) {
+    const target = actionTarget;
+    if (!target) return;
+    actionTarget = null;
+    void act(target.id, target.action, reloadEnv);
+  }
+
+  async function actNamespace(namespace: string, action: "start" | "stop") {
+    if (authState !== "signed-in" || namespaceBusy[namespace] !== undefined) return;
+    const targets = records.filter(
+      (record) =>
+        record.namespace === namespace &&
+        (action === "stop"
+          ? isRunning(record)
+          : !isRunning(record) && record.status !== "stopping"),
+    );
+    if (targets.length === 0) return;
+
+    const processBusy = { ...busy };
+    for (const record of targets) processBusy[record.id] = action;
+    busy = processBusy;
+    namespaceBusy = { ...namespaceBusy, [namespace]: action };
+    try {
+      const results = await Promise.allSettled(
+        targets.map((record) => api.action(record.id, action)),
+      );
+      const failure = results.find((result) => result.status === "rejected");
+      if (failure && failure.status === "rejected") throw failure.reason;
+      await refresh();
+    } catch (value) {
+      if (isUnauthorized(value)) {
+        showLogin(TOKEN_REJECTED);
+        return;
+      }
+      error = errorMessage(value);
+    } finally {
+      const nextBusy = { ...busy };
+      for (const record of targets) delete nextBusy[record.id];
+      busy = nextBusy;
+      const nextNamespaces = { ...namespaceBusy };
+      delete nextNamespaces[namespace];
+      namespaceBusy = nextNamespaces;
+    }
+  }
+
+  async function authenticateStoredToken() {
+    if (!getToken()) {
+      authState = "signed-out";
+      loading = false;
+      return;
+    }
+
+    authState = "checking";
+    authError = "";
+    try {
+      records = await api.list();
+      connected = true;
+      lastSync = new Date();
+      loading = false;
+      authState = "signed-in";
+      startRealtime();
+    } catch (value) {
+      loading = false;
+      if (isUnauthorized(value)) {
+        showLogin(TOKEN_REJECTED);
+      } else {
+        showLogin(`Could not reach the Ferrite daemon: ${errorMessage(value)}`, false);
+      }
+    }
+  }
+
+  async function applyToken() {
+    if (authBusy) return;
+    const candidate = tokenDraft.trim();
+    if (!candidate) {
+      if (authState === "signed-in") showLogin(TOKEN_REQUIRED);
+      else authError = TOKEN_REQUIRED;
+      return;
+    }
+
+    authBusy = true;
+    authError = "";
+    saveToken(candidate);
+    try {
+      records = await api.list();
+      connected = true;
+      lastSync = new Date();
+      loading = false;
+      authState = "signed-in";
+      showToken = false;
+      tokenVersion += 1;
+      startRealtime();
+    } catch (value) {
+      loading = false;
+      stopRealtime();
+      clearRuntime();
+      authState = "signed-out";
+      if (isUnauthorized(value)) {
+        saveToken("");
+        tokenDraft = "";
+        authError = "That token was not accepted. Check the value printed by `fe web` and try again.";
+      } else {
+        authError = `Could not verify the token: ${errorMessage(value)}`;
+      }
+    } finally {
+      authBusy = false;
+    }
+  }
+
+  function applyThemeMode(next: ThemeMode, persist = true) {
+    themeMode = next;
+    applyDocumentTheme(next, persist);
+  }
+
+  function syncSystemTheme() {
+    if (themeMode === "system") applyDocumentTheme("system", false);
   }
 
   onMount(() => {
-    void refresh();
-    const timer = setInterval(refresh, 2000);
-    return () => clearInterval(timer);
-  });
+    applyThemeMode(initialThemeMode(), false);
+    const systemTheme = window.matchMedia("(prefers-color-scheme: dark)");
+    systemTheme.addEventListener("change", syncSystemTheme);
+    window.addEventListener("popstate", handlePopState);
+    if (getToken()) void authenticateStoredToken();
+    else loading = false;
 
-  $effect(() => {
-    const id = selected;
-    void tokenVersion;
-    logLines = [];
-    if (id === null) return;
-
-    const source = new EventSource(api.logUrl(id));
-    source.onmessage = (event) => {
-      let data: LogEvent;
-      try {
-        data = JSON.parse(event.data) as LogEvent;
-      } catch {
-        return;
-      }
-      if (data.channel !== "log_out" && data.channel !== "log_err") return;
-      const line = { text: data.line ?? "", err: data.channel === "log_err" };
-      logLines = [...logLines.slice(-499), line];
+    return () => {
+      systemTheme.removeEventListener("change", syncSystemTheme);
+      window.removeEventListener("popstate", handlePopState);
+      stopRealtime();
     };
-    return () => source.close();
   });
 
   $effect(() => {
-    if (logBox && logLines.length > 0) {
-      logBox.scrollTop = logBox.scrollHeight;
+    if (selected !== null && records.length > 0 && !records.some((record) => record.id === selected)) {
+      selected = null;
     }
   });
 
-  function formatUptime(ms: number): string {
-    if (!ms) return "—";
-    const seconds = Math.floor(ms / 1000);
-    if (seconds < 60) return `${seconds}s`;
-    const minutes = Math.floor(seconds / 60);
-    if (minutes < 60) return `${minutes}m ${seconds % 60}s`;
-    const hours = Math.floor(minutes / 60);
-    if (hours < 24) return `${hours}h ${minutes % 60}m`;
-    return `${Math.floor(hours / 24)}d ${hours % 24}h`;
-  }
-
-  function formatMemory(bytes: number): string {
-    if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
-    return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
-  }
-
-  function formatCpu(value: number): string {
-    return value < 10 ? `${value.toFixed(1)}%` : `${value.toFixed(0)}%`;
-  }
-
-  const statusStyles: Record<string, string> = {
-    online: "border-emerald-500/30 bg-emerald-500/10 text-emerald-400",
-    launching: "border-amber-500/30 bg-amber-500/10 text-amber-400",
-    stopping: "border-amber-500/30 bg-amber-500/10 text-amber-400",
-    stopped: "border-border bg-muted text-muted-foreground",
-    errored: "border-red-500/30 bg-red-500/10 text-red-400",
-    "one-launch-status": "border-sky-500/30 bg-sky-500/10 text-sky-400",
-  };
-
-  const statusDots: Record<string, string> = {
-    online: "bg-emerald-400",
-    launching: "bg-amber-400",
-    stopping: "bg-amber-400",
-    stopped: "bg-zinc-500",
-    errored: "bg-red-400",
-    "one-launch-status": "bg-sky-400",
-  };
+  $effect(() => {
+    const target = actionTarget;
+    if (target && !records.some((record) => record.id === target.id)) {
+      actionTarget = null;
+    }
+  });
 </script>
 
-<div class="min-h-screen">
-  <header class="sticky top-0 z-10 border-b border-border/70 bg-background/80 backdrop-blur">
-    <div class="mx-auto flex max-w-7xl flex-wrap items-center gap-3 px-6 py-3">
-      <div class="flex size-9 items-center justify-center rounded-lg bg-emerald-500/15 text-base font-bold text-emerald-400 ring-1 ring-emerald-500/30">
-        F
-      </div>
-      <div class="mr-2">
-        <h1 class="text-sm font-semibold leading-tight">Ferrite</h1>
-        <p class="text-xs text-muted-foreground">process manager</p>
-      </div>
+{#if authState === "signed-in"}
+  <Tooltip.Provider>
+    <div class="app-shell">
+      <Masthead
+        {themeMode}
+        {streamLive}
+        {connected}
+        {lastSync}
+        bind:showToken
+        bind:tokenDraft
+        {refreshing}
+        onThemeChange={applyThemeMode}
+        onRefresh={refresh}
+        onApplyToken={applyToken}
+      />
 
-      <span class="flex items-center gap-1.5 rounded-full border border-border/70 px-2.5 py-1 text-xs text-muted-foreground">
-        <span class={cn("size-1.5 rounded-full", connected ? "bg-emerald-400" : "bg-red-400")}></span>
-        {connected ? "daemon connected" : "daemon offline"}
-      </span>
+      <main class="app-main">
+        {#if error}
+          <div class="error-banner" role="alert">
+            <span>{error}</span>
+            <button
+              class="icon-button error-close"
+              type="button"
+              onclick={() => (error = "")}
+              aria-label="Dismiss error"
+            >
+              <X />
+            </button>
+          </div>
+        {/if}
 
-      <div class="ml-auto flex items-center gap-2">
-        <Button variant="ghost" size="sm" onclick={() => (showToken = !showToken)}>
-          <KeyRound />
-          Token
-        </Button>
-        <Button variant="outline" size="sm" onclick={refresh} disabled={refreshing}>
-          <RefreshCw class={refreshing ? "animate-spin" : ""} />
-          Refresh
-        </Button>
-      </div>
-    </div>
-
-    {#if showToken}
-      <form
-        class="border-t border-border/70 bg-muted/20"
-        onsubmit={(event) => {
-          event.preventDefault();
-          applyToken();
-        }}
-      >
-        <div class="mx-auto flex max-w-7xl flex-wrap items-center gap-2 px-6 py-2.5">
-          <Input
-            bind:value={tokenDraft}
-            type="password"
-            placeholder="Bearer token (leave empty to clear)"
-            class="max-w-xs"
-            aria-label="Web API token"
+        {#if detailId !== null}
+          <ProcessDetail
+            record={detailRecord}
+            processId={detailId}
+            {loading}
+            busy={busy[detailId]}
+            onBack={() => navigateTo("/")}
+            onOpenLog={() => {
+              if (detailRecord) selected = detailRecord.id;
+            }}
+            onAction={(action) => {
+              if (detailId !== null) requestAction(detailId, action);
+            }}
           />
-          <Button type="submit" size="sm">Save token</Button>
-          <Button type="button" variant="ghost" size="sm" onclick={() => (showToken = false)}>
-            Cancel
-          </Button>
-          <span class="text-xs text-muted-foreground">
-            Required only when <code class="font-mono">fe web --token</code> is used.
-          </span>
-        </div>
-      </form>
-    {/if}
-  </header>
-
-  <main class="mx-auto max-w-7xl space-y-6 px-6 py-6">
-    {#if error}
-      <div class="flex items-start justify-between gap-4 rounded-lg border border-red-500/30 bg-red-500/10 px-4 py-3 text-sm text-red-300">
-        <span>{error}</span>
-        <button class="text-red-300/70 hover:text-red-200" onclick={() => (error = "")} aria-label="Dismiss">
-          <X class="size-4" />
-        </button>
-      </div>
-    {/if}
-
-    <section class="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-      <Card>
-        <CardContent class="flex items-center gap-3 p-5">
-          <span class="flex size-9 items-center justify-center rounded-lg bg-muted text-muted-foreground">
-            <Activity class="size-4" />
-          </span>
-          <div>
-            <p class="text-xs text-muted-foreground">Processes</p>
-            <p class="text-2xl font-semibold leading-tight">{records.length}</p>
-          </div>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardContent class="flex items-center gap-3 p-5">
-          <span class="flex size-9 items-center justify-center rounded-lg bg-emerald-500/10 text-emerald-400">
-            <Activity class="size-4" />
-          </span>
-          <div>
-            <p class="text-xs text-muted-foreground">Online</p>
-            <p class="text-2xl font-semibold leading-tight">
-              {online}<span class="text-sm font-normal text-muted-foreground">/{records.length}</span>
-            </p>
-          </div>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardContent class="flex items-center gap-3 p-5">
-          <span class="flex size-9 items-center justify-center rounded-lg bg-sky-500/10 text-sky-400">
-            <Cpu class="size-4" />
-          </span>
-          <div>
-            <p class="text-xs text-muted-foreground">CPU</p>
-            <p class="text-2xl font-semibold leading-tight">{formatCpu(totalCpu)}</p>
-          </div>
-        </CardContent>
-      </Card>
-      <Card>
-        <CardContent class="flex items-center gap-3 p-5">
-          <span class="flex size-9 items-center justify-center rounded-lg bg-violet-500/10 text-violet-400">
-            <MemoryStick class="size-4" />
-          </span>
-          <div>
-            <p class="text-xs text-muted-foreground">Memory</p>
-            <p class="text-2xl font-semibold leading-tight">{formatMemory(totalMemory)}</p>
-          </div>
-        </CardContent>
-      </Card>
-    </section>
-
-    <Card>
-      <CardHeader class="flex-row items-center justify-between space-y-0 pb-5">
-        <div>
-          <CardTitle>Processes</CardTitle>
-          <CardDescription>Live state, refreshed every two seconds.</CardDescription>
-        </div>
-        <span class="text-xs text-muted-foreground">{records.length} managed</span>
-      </CardHeader>
-      <CardContent class="p-0">
-        <div class="overflow-x-auto">
-          <table class="w-full min-w-[860px] text-left text-sm">
-            <thead class="border-y border-border/60 bg-muted/30 text-xs uppercase tracking-wide text-muted-foreground">
-              <tr>
-                <th class="px-6 py-2.5 font-medium">Process</th>
-                <th class="px-3 py-2.5 font-medium">Status</th>
-                <th class="px-3 py-2.5 font-medium">PID</th>
-                <th class="px-3 py-2.5 font-medium">Uptime</th>
-                <th class="px-3 py-2.5 font-medium">Restarts</th>
-                <th class="px-3 py-2.5 font-medium">CPU</th>
-                <th class="px-3 py-2.5 font-medium">Memory</th>
-                <th class="px-6 py-2.5 text-right font-medium">Actions</th>
-              </tr>
-            </thead>
-            <tbody>
-              {#if records.length === 0}
-                <tr>
-                  <td colspan="8" class="px-6 py-12 text-center text-sm text-muted-foreground">
-                    {#if loading}
-                      Loading processes…
-                    {:else}
-                      No processes are managed yet. Start one with <code class="font-mono text-foreground">fe start app.js</code>.
-                    {/if}
-                  </td>
-                </tr>
-              {/if}
-              {#each records as record (record.id)}
-                <tr class="border-b border-border/50 transition-colors last:border-0 hover:bg-muted/30">
-                  <td class="px-6 py-3">
-                    <div class="flex flex-col">
-                      <span class="font-medium">{record.name}</span>
-                      <span class="text-xs text-muted-foreground">
-                        {record.namespace}
-                        {record.exec_mode === "cluster" ? ` · ${record.instances}×` : ""}
-                        {` · id ${record.id}`}
-                      </span>
-                    </div>
-                  </td>
-                  <td class="px-3 py-3">
-                    <Badge class={statusStyles[record.status] ?? ""}>
-                      <span class={cn("size-1.5 rounded-full", statusDots[record.status] ?? "bg-zinc-500")}></span>
-                      {record.status}
-                    </Badge>
-                  </td>
-                  <td class="px-3 py-3 font-mono text-xs text-muted-foreground">{record.pid ?? "—"}</td>
-                  <td class="px-3 py-3 text-muted-foreground">{formatUptime(record.uptime)}</td>
-                  <td class="px-3 py-3 text-muted-foreground">{record.restart_count}</td>
-                  <td class="px-3 py-3 text-muted-foreground">{formatCpu(record.cpu)}</td>
-                  <td class="px-3 py-3 text-muted-foreground">{formatMemory(record.memory)}</td>
-                  <td class="px-6 py-3">
-                    <div class="flex items-center justify-end gap-1">
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        title="Logs"
-                        aria-label={`Logs for ${record.name}`}
-                        onclick={() => (selected = selected === record.id ? null : record.id)}
-                      >
-                        <Terminal />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        title="Restart"
-                        aria-label={`Restart ${record.name}`}
-                        disabled={busy[record.id] !== undefined}
-                        onclick={() => act(record.id, "restart")}
-                      >
-                        <RotateCcw />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        title="Reload"
-                        aria-label={`Reload ${record.name}`}
-                        disabled={busy[record.id] !== undefined}
-                        onclick={() => act(record.id, "reload")}
-                      >
-                        <RefreshCw />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        title="Stop"
-                        aria-label={`Stop ${record.name}`}
-                        disabled={busy[record.id] !== undefined}
-                        onclick={() => act(record.id, "stop")}
-                      >
-                        <Square />
-                      </Button>
-                      <Button
-                        variant="ghost"
-                        size="icon"
-                        title="Delete"
-                        aria-label={`Delete ${record.name}`}
-                        class="text-muted-foreground hover:text-red-400"
-                        disabled={busy[record.id] !== undefined}
-                        onclick={() => act(record.id, "delete")}
-                      >
-                        <Trash2 />
-                      </Button>
-                    </div>
-                  </td>
-                </tr>
-              {/each}
-            </tbody>
-          </table>
-        </div>
-      </CardContent>
-    </Card>
-
-    {#if selectedRecord}
-      <Card>
-        <CardHeader class="flex-row items-center justify-between space-y-0 pb-4">
-          <div class="flex flex-col gap-1">
-            <CardTitle class="flex items-center gap-2">
-              <Terminal class="size-4 text-muted-foreground" />
-              {selectedRecord.name}
-            </CardTitle>
-            <CardDescription class="font-mono">{selectedRecord.script}</CardDescription>
-          </div>
-          <Button variant="ghost" size="icon" onclick={() => (selected = null)} aria-label="Close logs">
-            <X />
-          </Button>
-        </CardHeader>
-        <CardContent class="p-0">
-          <div
-            bind:this={logBox}
-            class="h-72 overflow-auto rounded-b-xl border-t border-border/60 bg-black/50 p-4 font-mono text-xs leading-relaxed"
-          >
-            {#if logLines.length === 0}
-              <p class="text-muted-foreground">Waiting for output…</p>
-            {/if}
-            {#each logLines as line}
-              <div class={cn("whitespace-pre-wrap break-words", line.err ? "text-red-400" : "text-zinc-300")}>
-                {line.text}
+        {:else}
+          <header class="page-head">
+            <div class="page-heading">
+              <span class="page-mark" aria-hidden="true">fe</span>
+              <div>
+                <p class="page-kicker">runtime ledger</p>
+                <h1>Under supervision</h1>
               </div>
-            {/each}
-          </div>
-        </CardContent>
-      </Card>
-    {/if}
+            </div>
+            <p class="page-copy">
+              A live ledger of every process the local daemon is supervising.
+            </p>
+          </header>
 
-    <footer class="pb-4 text-center text-xs text-muted-foreground">
-      Ferrite · UI embedded in the binary · API at <code class="font-mono">/api</code>
-    </footer>
-  </main>
-</div>
+          <Overview {records} />
+
+          <div class="workspace">
+            <ProcessPanel
+              {records}
+              {loading}
+              {selected}
+              {busy}
+              {namespaceBusy}
+              onSelect={(id) => (selected = id)}
+              onOpenProcess={(id) => navigateTo(`/process/${id}`)}
+              onAction={requestAction}
+              onNamespaceAction={actNamespace}
+              onCreate={() => (showCreate = true)}
+            />
+          </div>
+        {/if}
+
+        <CreateProcessDialog
+          bind:open={showCreate}
+          onCreated={() => {
+            showCreate = false;
+            void refresh();
+          }}
+          onError={handleError}
+        />
+
+        <ProcessActionDialog
+          open={actionTarget !== null}
+          record={actionRecord}
+          action={actionTarget?.action ?? "restart"}
+          onOpenChange={(open) => {
+            if (!open) actionTarget = null;
+          }}
+          onConfirm={confirmAction}
+        />
+
+        {#if selectedRecord}
+          <LogDialog
+            record={selectedRecord}
+            {tokenVersion}
+            onClose={() => (selected = null)}
+            onError={handleError}
+          />
+        {/if}
+
+        <footer class="site-foot">
+          <span>ferrite runtime ledger, {records.length} processes, {online} online</span>
+          <span>Daemon API at <code>/api</code></span>
+        </footer>
+      </main>
+    </div>
+  </Tooltip.Provider>
+{:else}
+  <LoginView
+    {themeMode}
+    bind:tokenDraft
+    busy={authBusy}
+    checking={authState === "checking"}
+    error={authError}
+    onThemeChange={applyThemeMode}
+    onSubmit={applyToken}
+  />
+{/if}

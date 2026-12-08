@@ -1,17 +1,18 @@
 # Ferrite web UI
 
-Svelte 5 + Tailwind CSS 4 dashboard with shadcn-svelte-style components
-(`src/lib/components/ui`). It is compiled into static files and embedded in the
-`fe` binary; no Node.js is needed at runtime.
+Svelte 5 + Tailwind CSS 4 dashboard with a custom ferrite visual system.
+The UI streams process events from `/api/events` and selected logs from
+`/api/logs/:id`; it is compiled into static files and embedded in the
+`fe-daemon` binary, so no Node.js is needed at runtime.
 
 ## Develop
 
-The UI talks to `fe web` through the `/api` proxy configured in
-`vite.config.ts`:
+The daemon always serves the embedded UI and JSON API. The Vite dev server
+talks to it through the `/api` proxy configured in `vite.config.ts`:
 
 ```sh
-# terminal 1
-fe web 9615
+# terminal 1: starts the daemon if needed and prints the URL + token
+fe web
 
 # terminal 2
 cd web
@@ -34,9 +35,14 @@ cargo build        # embeds the built files
 - The production build is kept under `crates/ferrite-assets/web` so a plain
   `cargo build` works without npm. Re-run the two commands above after
   changing the UI.
-- When `fe web --token <token>` is used, the dashboard asks for the token and
-  stores it in `localStorage`; it is sent as a Bearer header and as the `token`
-  query parameter for the SSE log stream.
+- The daemon creates `~/.ferrite/web.token` on first start and always requires
+  it for `/api` and both SSE streams. `fe web` prints the current token; the
+  dashboard asks for it and stores it in `localStorage`, then sends it as a
+  Bearer header (and as the `token` query parameter for SSE).
 - Routes: the dashboard is at `/`, JSON under `/api/processes`, actions under
-  `/api/processes/:id/{restart,reload,stop,delete}`, and logs at
-  `/api/logs/:id` (SSE).
+  `/api/processes/:id/{start,restart,reload,stop,reset,delete}`, stdin at
+  `/api/processes/:id/input` (JSON `{"line": "…"}`), and logs at
+  `/api/logs/:id` (SSE). Process lifecycle events stream from `/api/events`
+  (SSE); polling remains the fallback.
+- The log stream opens in a dialog; the command field sends one line to the
+  running app's stdin and shows the daemon's error if stdin is unavailable.
