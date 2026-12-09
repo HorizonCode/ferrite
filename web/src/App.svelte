@@ -11,6 +11,7 @@
   import ProcessActionDialog from "$lib/components/process-action-dialog.svelte";
   import ProcessDetail from "$lib/components/process-detail.svelte";
   import ProcessPanel from "$lib/components/process-panel.svelte";
+  import SetupDialog from "$lib/components/setup-dialog.svelte";
   import {
     api,
     ApiError,
@@ -18,6 +19,7 @@
     saveToken,
     type Action,
     type ProcessRecord,
+    type SetupStatus,
   } from "$lib/api";
   import { isRunning } from "$lib/format";
   import { applyDocumentTheme, initialThemeMode, type ThemeMode } from "$lib/theme";
@@ -49,6 +51,8 @@
   let tokenDraft = $state(getToken());
   let tokenVersion = $state(0);
   let showCreate = $state(false);
+  let setupStatus = $state<SetupStatus | null>(null);
+  let showSetup = $state(false);
   let themeMode = $state<ThemeMode>(initialThemeMode());
   let lastSync = $state<Date | null>(null);
   let authState = $state<AuthState>(getToken() ? "checking" : "signed-out");
@@ -194,6 +198,19 @@
     }
   }
 
+  async function loadSetup() {
+    try {
+      const status = await api.setup();
+      const job = await api.setupProgress();
+      if (status.first_run || job) {
+        setupStatus = status;
+        showSetup = status.first_run;
+      }
+    } catch {
+      /* older daemon without the setup endpoint */
+    }
+  }
+
   function scheduleRefresh() {
     if (authState !== "signed-in" || refreshTimer !== null) return;
     refreshTimer = window.setTimeout(() => {
@@ -304,6 +321,7 @@
       loading = false;
       authState = "signed-in";
       startRealtime();
+      void loadSetup();
     } catch (value) {
       loading = false;
       if (isUnauthorized(value)) {
@@ -335,6 +353,7 @@
       showToken = false;
       tokenVersion += 1;
       startRealtime();
+      void loadSetup();
     } catch (value) {
       loading = false;
       stopRealtime();
@@ -476,6 +495,25 @@
           onError={handleError}
         />
 
+        {#if setupStatus}
+          <SetupDialog
+            bind:open={showSetup}
+            status={setupStatus}
+            onDone={() => {
+              showSetup = false;
+              // Keep the last log after a migration; a skip clears it.
+              void api
+                .setupProgress()
+                .then((job) => {
+                  if (!job) setupStatus = null;
+                })
+                .catch(() => (setupStatus = null));
+              void refresh();
+            }}
+            onError={handleError}
+          />
+        {/if}
+
         <ProcessActionDialog
           open={actionTarget !== null}
           record={actionRecord}
@@ -497,7 +535,18 @@
 
         <footer class="site-foot">
           <span>ferrite runtime ledger, {records.length} processes, {online} online</span>
-          <span>Daemon API at <code>/api</code></span>
+          <span>
+            {#if setupStatus && !showSetup}
+              <button
+                type="button"
+                class="mr-3 underline hover:text-[var(--ink)]"
+                onclick={() => (showSetup = true)}
+              >
+                Setup log
+              </button>
+            {/if}
+            Daemon API at <code>/api</code>
+          </span>
         </footer>
       </main>
     </div>

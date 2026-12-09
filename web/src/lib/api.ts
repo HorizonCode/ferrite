@@ -93,6 +93,44 @@ export interface FsListing {
   truncated: boolean;
 }
 
+export interface SetupStatus {
+  first_run: boolean;
+  pm2: boolean;
+  pm2_home: string | null;
+  containers: boolean;
+  engine: string | null;
+  engine_path: string | null;
+  engine_running: boolean;
+  warnings: string[];
+}
+
+export interface SetupStart {
+  started: boolean;
+  done?: boolean;
+}
+
+export interface SetupProgress {
+  action: string;
+  running: boolean;
+  done: boolean;
+  ok: boolean;
+  error: string | null;
+  started_at: number;
+  last_line_at: number;
+  lines: string[];
+  warnings: string[];
+  apps_started: number;
+  preview: boolean;
+}
+
+export type SetupAction =
+  | "pm2"
+  | "containers"
+  | "pm2-preview"
+  | "containers-preview"
+  | "boot"
+  | "skip";
+
 export type CreateProcessRequest =
   | {
       mode: "custom";
@@ -181,6 +219,15 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 export const api = {
   list: () => request<ProcessRecord[]>("/api/processes"),
+  setup: () => request<SetupStatus>("/api/setup"),
+  setupAction: (action: SetupAction, only: string[] = []) =>
+    request<SetupStart>("/api/setup", {
+      method: "POST",
+      body: JSON.stringify({ action, only }),
+    }),
+  cancelSetup: () =>
+    request<{ cancelling: boolean }>("/api/setup/cancel", { method: "POST" }),
+  setupProgress: () => request<SetupProgress | null>("/api/setup/progress"),
   create: (payload: CreateProcessRequest) =>
     request<ProcessRecord[]>("/api/processes", {
       method: "POST",
