@@ -112,6 +112,58 @@ Managed apps receive the daemon's environment plus, in this order:
 5. `increment_var`: the variable's numeric base plus the instance index,
 6. `filter_env` removals (`SECRET_*` strips matching prefixes).
 
+## Container apps
+
+An entry with a `containers` array runs containers instead of a script. The
+`script` key is not needed. One element is a container app; several elements
+form a group that starts, stops, restarts and reports as one app:
+
+```json
+{
+  "apps": [{
+    "name": "immich",
+    "containers": [
+      { "name": "server", "image": "ghcr.io/immich-app/immich-server:v1.119.0",
+        "depends_on": ["valkey"], "ports": ["2283:2283"] },
+      { "name": "machine-learning",
+        "image": "ghcr.io/immich-app/immich-machine-learning:v1.119.0" },
+      { "name": "valkey", "image": "docker.io/valkey/valkey:9" }
+    ],
+    "env": { "TZ": "UTC" },
+    "max_memory_restart": "2G"
+  }]
+}
+```
+
+`containers[].engine` selects `docker`, `podman` or `nerdctl`; otherwise Ferrite
+uses the first one on `PATH`. `command` replaces the image CMD, `extra_args`
+passes raw `run` flags, and `depends_on` sets the start order. A single
+`container` object is still accepted for one container.
+
+## Compose files
+
+An entry with a `compose` object runs a Compose project. The file is passed to
+the engine unchanged:
+
+```json
+{
+  "apps": [{
+    "name": "immich",
+    "compose": {
+      "file": "./docker-compose.yml",
+      "project": "immich",
+      "profiles": ["gpu"],
+      "down_args": ["--volumes"]
+    }
+  }]
+}
+```
+
+Passing a Compose file to `fe start` works without an ecosystem entry:
+`fe start docker-compose.yml`. Container and Compose apps run one instance and
+do not support `watch`; both are reported as warnings and ignored. See
+[containers.md](containers.md).
+
 ## Validation
 
 `fe start` validates the file before starting anything and reports the file and

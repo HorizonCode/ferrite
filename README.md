@@ -28,7 +28,7 @@ reboots and speaks PM2's ecosystem-file format.
 | Area | Details |
 | --- | --- |
 | **CLI** | `fe`, plus the `fe-daemon` supervisor |
-| **Containers** | `fe-runtime`, the `pm2-runtime` equivalent |
+| **Containers** | `fe-runtime`; manage Docker/Podman containers, groups and Compose files as apps |
 | **Home** | `~/.ferrite` (`FERRITE_HOME`, falls back to `PM2_HOME`) |
 | **Runtime** | Rust 1.89+; no Node.js required for Ferrite itself |
 | **Platforms** | macOS, Linux and FreeBSD; Windows CLI only |
@@ -325,6 +325,72 @@ cover the full command set plus event streams. See [docs/clients.md](docs/client
 
 ## Containers
 
+### Container apps
+
+`fe` can supervise containers itself. Give it an image instead of a script, and
+Ferrite starts the container through `docker`, `podman` or `nerdctl`, streams
+its logs, applies the usual restart policy, samples CPU and memory, and removes
+the container on stop:
+
+```sh
+fe start --image redis:7-alpine --name cache --port 6379:6379
+fe start --image ghcr.io/acme/api:1.4 -n api \
+  --port 3000:3000 --volume api-data:/data --pull always
+fe list
+fe logs api
+fe stop api
+```
+
+Or in an ecosystem file:
+
+```json
+{
+  "apps": [{
+    "name": "cache",
+    "container": {
+      "image": "redis:7-alpine",
+      "ports": ["6379:6379"],
+      "volumes": ["redis-data:/data"],
+      "pull": "missing"
+    }
+  }]
+}
+```
+
+Container apps accept `env`, `max_memory_restart` and the other restart and log
+keys.
+
+One app can also own a group of containers, started in dependency order and
+stopped in reverse:
+
+```json
+{
+  "apps": [{
+    "name": "immich",
+    "containers": [
+      { "name": "server", "image": "ghcr.io/immich-app/immich-server:v1.119.0",
+        "depends_on": ["valkey"], "ports": ["2283:2283"] },
+      { "name": "machine-learning",
+        "image": "ghcr.io/immich-app/immich-machine-learning:v1.119.0" },
+      { "name": "valkey", "image": "docker.io/valkey/valkey:9" }
+    ]
+  }]
+}
+```
+
+Compose files run as they are, without conversion:
+
+```sh
+fe start docker-compose.yml                 # name from the project or directory
+fe start ./immich/compose.yaml
+fe start                                    # in a directory with a compose file
+```
+
+See [docs/containers.md](docs/containers.md) for groups, Compose keys, engine
+detection and the limits.
+
+### Running Ferrite in a container
+
 `fe-runtime` runs in the foreground, streams logs to stdout/stderr, forwards
 `SIGTERM`/`SIGINT` to the apps, reaps orphans when it is PID 1 and exits `0`
 once the apps are stopped:
@@ -374,6 +440,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 - [IPC protocol](docs/ipc.md)
 - [JavaScript and Python clients](docs/clients.md)
 - [Deploy workflow](docs/deploy.md)
+- [Containers](docs/containers.md)
 - [PM2 compatibility](COMPATIBILITY.md)
 - [Packaging and release bundles](packaging/README.md)
 

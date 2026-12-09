@@ -28,6 +28,8 @@ rejected with an error.
 | `send` (write to stdin) | supported | Writes a line to the app's stdin pipe. Node cluster apps reject it explicitly because their workers share one stdin pipe; use `trigger` for actions or `attach` for broadcast input. |
 | `attach` | partial | Streams the app's logs and forwards typed lines. Fork apps get stdin; Node cluster apps broadcast each line to every worker over IPC; other cluster apps write to every instance's stdin. Delivery failures are printed, never dropped. It is not a PTY. |
 | `sendSignal` | supported | Arbitrary signals, sent to the process group. |
+| Container apps (`containers: [...]`) | supported (extension) | Not part of PM2. Runs images through `docker`, `podman` or `nerdctl`, streams logs, applies the restart policy and removes the containers on stop. Several entries form a group with `depends_on` start order, one status, summed metrics and reverse-order stop. One instance per app; `watch` is not supported. |
+| Compose apps (`compose: { file }`) | supported (extension) | Not part of PM2. Runs a Compose file through `<engine> compose up`, so depends_on, healthchecks, networks and volumes stay Compose's job. `fe stop` runs `compose down`. |
 | `env` / `env_<name>` / `--env` | supported | `env_<name>` blocks live in the ecosystem entry and survive `save`/`resurrect`. |
 | `increment_var`, `instance_var`, `filter_env` | supported | `NODE_APP_INSTANCE` and `FERRITE_INSTANCE_ID` are both injected. |
 | Unknown start options | supported | Reported as warnings, never silently dropped. |

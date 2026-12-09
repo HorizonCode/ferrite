@@ -1,0 +1,192 @@
+# Containers
+
+`fe` can manage containers as apps, and it can run a Compose file directly. In
+both cases Ferrite starts the engine in the foreground, so logs, exit codes,
+restart policy, metrics and stop ordering behave like any other app.
+
+## Container apps
+
+```sh
+fe start --image redis:7-alpine --name cache --port 6379:6379
+fe start --image ghcr.io/acme/api:1.4 -n api \
+  --port 3000:3000 --volume api-data:/data --pull always
+fe list
+fe logs api
+fe stop api
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--image IMAGE` | Image to run. Required. |
+| `--engine NAME` | `docker`, `podman` or `nerdctl`. Detected when omitted. |
+| `--port HOST:CONTAINER` | Publish a port. Repeatable. |
+| `--volume SRC:DST` | Mount a volume or bind path. Repeatable. |
+| `--network NAME` | Container network. |
+| `--pull POLICY` | `always`, `missing` or `never`. |
+| `--container-name NAME` | Container name. Defaults to `fe-<id>-<app>`. |
+| `--container-workdir DIR` | Working directory inside the container. |
+
+Arguments after `--` become the container command:
+
+```sh
+fe start --image alpine:3.20 --name tick -- sh -c 'while :; do date; sleep 5; done'
+```
+
+## Groups
+
+One app can own several containers. Use an ecosystem file with a `containers`
+array. `depends_on` sets the start order; Ferrite starts dependencies first and
+stops dependents first.
+
+```json
+{
+  "apps": [
+    {
+      "name": "immich",
+      "containers": [
+        {
+          "name": "server",
+          "image": "ghcr.io/immich-app/immich-server:v1.119.0",
+          "depends_on": ["valkey"],
+          "ports": ["2283:2283"],
+          "volumes": ["immich-uploads:/usr/src/app/upload"],
+          "env": { "DB_HOSTNAME": "database" }
+        },
+        {
+          "name": "machine-learning",
+          "image": "ghcr.io/immich-app/immich-machine-learning:v1.119.0",
+          "volumes": ["immich-model-cache:/cache"]
+        },
+        {
+          "name": "valkey",
+          "image": "docker.io/valkey/valkey:9"
+        }
+      ],
+      "env": { "TZ": "UTC" }
+    }
+  ]
+}
+```
+
+```sh
+fe start ecosystem.config.json   # one app named immich
+fe list                          # one row, "group of 3"
+fe describe immich               # lists every member
+fe logs immich                   # lines are prefixed with the member name
+fe stop immich                   # reverse order, then every container is removed
+```
+
+Behaviour:
+
+- **One id, one status.** The group appears once in `fe list` and in the
+  dashboard. Its status is online while all members run.
+- **Start order.** Members start after the members named in `depends_on`.
+  Unknown names and cycles fail `fe start`.
+- **Stop order.** Members stop one at a time, in reverse start order. Each gets
+  `SIGINT`, then `SIGKILL` after `kill_timeout`, then the container is removed.
+- **Failure.** If one member exits on its own, the whole group is stopped and
+  restarted, so the containers stay in step. The group counts as one restart.
+- **Metrics and memory.** CPU and memory are summed over the members, and
+  `max_memory_restart` compares the total.
+- **Logs.** Each line gets the member name (`server | ...`) in the log files and
+  in `fe logs`.
+- **Input.** `fe send` writes to the first member. `fe sendSignal` signals all
+  members.
+- **Names.** A member with `name` uses that name for its container. Without a
+  name, the container is `fe-<id>-<image name>`. Set `name` when two members use
+  the same image.
+
+## Compose files
+
+Ferrite runs a Compose file as it is. There is nothing to convert:
+
+```sh
+fe start docker-compose.yml          # name comes from the project or directory
+fe start ./immich/compose.yaml
+fe start                             # in a directory that holds a compose file
+fe list
+fe stop immich
+```
+
+Ecosystem entry, when you want Ferrite's restart keys or a fixed name:
+
+```json
+{
+  "apps": [
+    {
+      "name": "immich",
+      "compose": {
+        "file": "./docker-compose.yml",
+        "project": "immich",
+        "profiles": ["gpu"],
+        "services": [],
+        "down_args": ["--volumes"]
+      },
+      "autorestart": true,
+      "restart_delay": 2000
+    }
+  ]
+}
+```
+
+| Key | Meaning |
+| --- | --- |
+| `file` | Compose file. When empty, a known file name is searched in `cwd`. |
+| `project` | `--project-name`. Compose picks the name when omitted. |
+| `engine` | Engine binary. Auto-detected when omitted. |
+| `profiles` | `--profile` values to enable. |
+| `services` | Start only these services. Empty means all. |
+| `down_args` | Extra `compose down` flags; `--volumes` also removes named volumes. |
+
+Behaviour:
+
+- Ferrite runs `<engine> compose -f <file> up --remove-orphans` in the
+  foreground. Compose handles depends_on, healthchecks, networks and volumes.
+- `fe stop` sends `SIGINT` to Compose, then runs `compose down --remove-orphans`.
+  Named volumes are kept unless `down_args` has `--volumes`.
+- Logs come from Compose, prefixed with service names, and go to the app log,
+  `fe logs` and the dashboard.
+- CPU and memory are summed over the project's containers via `compose ps -q`
+  and `stats`.
+- `fe restart` stops the project and starts it again.
+- The Compose file is used from its own directory, so `env_file`, bind mounts
+  and build contexts keep working.
+- `fe save` stores the Compose spec, and `fe resurrect` starts the project
+  again after a daemon restart.
+
+## Engine and requirements
+
+- `containers[].engine` or `compose.engine` wins. Otherwise Ferrite uses the
+  first of `docker`, `podman`, `nerdctl` found on `PATH`. A missing engine fails
+  `fe start`.
+- Containers carry the labels `ferrite.managed=true`, `ferrite.id`,
+  `ferrite.name` and `ferrite.member`. Compose containers carry Compose's own
+  project labels.
+- The daemon user must reach the engine socket: the `docker` group for Docker,
+  or a rootless Podman socket for the same user.
+- On SELinux hosts, add `:z` or `:Z` to bind mounts in `volumes`.
+
+## Limits
+
+- One container per app unless you use `containers` or `compose`.
+- Container and Compose apps run **one instance**. `instances` and `exec_mode`
+  are ignored, with a warning.
+- `watch` is not supported and is turned off with a warning.
+- Ferrite does not build images. Compose `build:` sections run through
+  `docker compose up`, which builds them with Compose's own rules.
+- Container data must live in a named volume or a bind mount. Ferrite removes
+  the container on stop, so files written elsewhere are lost.
+- `fe send` does not reach Compose services, because Compose does not forward
+  stdin to them.
+
+## Running Ferrite in a container
+
+`fe-runtime` is the foreground entry point for running Ferrite inside a
+container. It streams all app logs to stdout/stderr, forwards `SIGTERM` and
+`SIGINT`, reaps orphans when it is PID 1 and exits `0` once the apps stop:
+
+```sh
+fe-runtime ecosystem.config.json --auto-exit
+```
+
+A `Dockerfile` example is in the repository root.
