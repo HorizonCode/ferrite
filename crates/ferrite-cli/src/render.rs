@@ -365,11 +365,7 @@ fn compact_list_row(record: &ProcessRecord, color: bool, width: usize) -> [Strin
         format_uptime(record.uptime),
         record.restart_count
     );
-    let load = format!(
-        "CPU {:.1}% · {}",
-        record.cpu,
-        format_memory(record.memory)
-    );
+    let load = format!("CPU {:.1}% · {}", record.cpu, format_memory(record.memory));
     [
         format!("{name}  {status}"),
         paint(fit(&runtime, width), MUTED, color),
@@ -404,15 +400,7 @@ fn summary(records: &[ProcessRecord], color: bool, width: usize) {
     println!();
 }
 
-pub fn list(records: &[ProcessRecord], color: bool) {
-    let width = terminal_width();
-    summary(records, color, width);
-    if records.is_empty() {
-        println!("No processes yet");
-        println!("Start one with `fe start app.js` — it will appear here.");
-        return;
-    }
-
+fn rows(records: &[ProcessRecord], color: bool, width: usize) {
     let layout = ListLayout::new(width, records);
     if layout.compact {
         for record in records {
@@ -440,7 +428,62 @@ pub fn list(records: &[ProcessRecord], color: bool) {
     }
 }
 
+pub fn list(records: &[ProcessRecord], color: bool) {
+    let width = terminal_width();
+    summary(records, color, width);
+    if records.is_empty() {
+        println!("No processes yet");
+        println!("Start one with `fe start app.js` — it will appear here.");
+        return;
+    }
+    rows(records, color, width);
+}
+
+/// Print only the process table, without the runtime summary.
+pub fn print_table(records: &[ProcessRecord], color: bool) {
+    if records.is_empty() {
+        return;
+    }
+    rows(records, color, terminal_width());
+}
+
+pub fn hint(text: &str, color: bool) {
+    println!("{}", paint(text, MUTED, color));
+}
+
+/// Report the apps a command changed, in the same table as `fe list`.
+pub fn changed(verb: &str, records: &[ProcessRecord], color: bool) {
+    if records.is_empty() {
+        println!("{verb} no processes");
+        return;
+    }
+    println!(
+        "{}",
+        paint(
+            format!("{verb} {} {}", records.len(), process_word(records.len())),
+            &format!("1;{ACCENT}"),
+            color
+        )
+    );
+    println!();
+    print_table(records, color);
+    println!();
+    hint("Use `fe describe <name>` for details.", color);
+}
+
 pub fn started(records: &[ProcessRecord], color: bool) {
+    if records.is_empty() {
+        return;
+    }
+    println!(
+        "{}",
+        paint(
+            format!("Started {} {}", records.len(), process_word(records.len())),
+            &format!("1;{ACCENT}"),
+            color
+        )
+    );
+    println!();
     for record in records {
         let dot = paint("●", status_code(record.status), color);
         let name = paint(&record.name, "1", color);
@@ -489,6 +532,11 @@ pub fn started(records: &[ProcessRecord], color: bool) {
             println!("  {}", paint(&record.script, MUTED, color));
         }
     }
+    println!();
+    hint(
+        "Use `fe logs <name>` to follow output, `fe describe <name>` for details.",
+        color,
+    );
 }
 
 pub fn describe(records: &[ProcessRecord], color: bool) {

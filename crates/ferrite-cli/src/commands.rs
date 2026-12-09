@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 use ferrite_api::Client;
@@ -14,7 +14,7 @@ use ferrite_proto::events::{Event, Subscription};
 use ferrite_proto::lock::FileLock;
 use ferrite_proto::paths::Paths;
 use ferrite_proto::pm2;
-use ferrite_proto::record::ProcessRecord;
+use ferrite_proto::record::{ProcStatus, ProcessRecord};
 use ferrite_proto::rpc::{Command, Reply};
 use ferrite_proto::util::{self, shell_split};
 use ferrite_proto::{ExecMode, VERSION};
@@ -281,6 +281,62 @@ fn expand_targets(targets: &[String]) -> Result<(Vec<String>, Vec<StartOptions>)
     Ok((tokens, apps))
 }
 
+/// Wait briefly for a freshly started app to leave its startup status, so the
+/// start output shows the real status and pid. Container apps are returned at
+/// once: a build or pull can take minutes.
+async fn settle_start(client: &mut Client, records: Vec<ProcessRecord>) -> Vec<ProcessRecord> {
+    if records
+        .iter()
+        .any(|record| !record.containers.is_empty() || record.compose.is_some())
+    {
+        return records;
+    }
+    let ids: Vec<i64> = records.iter().map(|record| record.id).collect();
+    let deadline = Instant::now() + Duration::from_millis(2000);
+    let mut latest = records;
+    loop {
+        let current = match client.list_with_modules(true).await {
+            Ok(current) => current,
+            Err(_) => return latest,
+        };
+        let selected: Vec<ProcessRecord> = current
+            .into_iter()
+            .filter(|record| ids.contains(&record.id))
+            .collect();
+        if selected.len() == ids.len() {
+            latest = selected;
+            let settled = latest.iter().all(|record| {
+                !matches!(
+                    record.status,
+                    ProcStatus::Launching | ProcStatus::Building | ProcStatus::Pulling
+                )
+            });
+            if settled {
+                return latest;
+            }
+        }
+        if Instant::now() >= deadline {
+            return latest;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+fn select_records(records: &[ProcessRecord], tokens: &[String]) -> Vec<ProcessRecord> {
+    records
+        .iter()
+        .filter(|record| {
+            tokens.iter().any(|token| {
+                token.eq_ignore_ascii_case("all")
+                    || token == &record.name
+                    || token == &record.namespace
+                    || token.parse::<i64>().ok() == Some(record.id)
+            })
+        })
+        .cloned()
+        .collect()
+}
+
 fn filter_existing(tokens: &[String], existing: &[ProcessRecord], global: &Global) -> Vec<String> {
     let mut keep = Vec::new();
     for token in tokens {
@@ -388,6 +444,7 @@ pub async fn start(args: StartArgs, global: &Global) -> Result<()> {
     if args.json {
         println!("{}", serde_json::to_string_pretty(&records)?);
     } else if !global.silent {
+        let records = settle_start(&mut client, records).await;
         render::started(&records, global.color());
     }
     Ok(())
@@ -399,11 +456,12 @@ pub async fn stop(targets: Vec<String>, global: &Global) -> Result<()> {
     let existing = client.list_with_modules(true).await?;
     let keep = filter_existing(&tokens, &existing, global);
     if keep.is_empty() {
-        bail!("no matching process to stop");
+        bail!("no matching process to stop (run `fe list` to see managed processes)");
     }
-    client.stop(keep).await?;
+    client.stop(keep.clone()).await?;
     if !global.silent {
-        println!("stopped");
+        let records = client.list_with_modules(true).await?;
+        render::changed("Stopped", &select_records(&records, &keep), global.color());
     }
     Ok(())
 }
@@ -440,7 +498,12 @@ pub async fn restart(targets: Vec<String>, update_env: bool, global: &Global) ->
         client.start(to_start, None, Vec::new(), false).await?;
     }
     if !global.silent {
-        println!("restarted");
+        let records = client.list_with_modules(true).await?;
+        render::changed(
+            "Restarted",
+            &select_records(&records, &tokens),
+            global.color(),
+        );
     }
     Ok(())
 }
@@ -456,7 +519,7 @@ pub async fn reload(
     let existing = client.list_with_modules(true).await?;
     let keep = filter_existing(&tokens, &existing, global);
     if keep.is_empty() {
-        bail!("no matching process to reload");
+        bail!("no matching process to reload (run `fe list` to see managed processes)");
     }
     let env = if update_env {
         Some(std::env::vars().collect::<BTreeMap<_, _>>())
@@ -465,13 +528,14 @@ pub async fn reload(
     };
     client
         .request(Command::Reload {
-            targets: keep,
+            targets: keep.clone(),
             graceful,
             env,
         })
         .await?;
     if !global.silent {
-        println!("reloaded");
+        let records = client.list_with_modules(true).await?;
+        render::changed("Reloaded", &select_records(&records, &keep), global.color());
     }
     Ok(())
 }
@@ -482,21 +546,30 @@ pub async fn delete(targets: Vec<String>, global: &Global) -> Result<()> {
     let existing = client.list_with_modules(true).await?;
     let keep = filter_existing(&tokens, &existing, global);
     if keep.is_empty() {
-        bail!("no matching process to delete");
+        bail!("no matching process to delete (run `fe list` to see managed processes)");
     }
+    // Keep the records: after the delete they are gone from the daemon.
+    let deleted = select_records(&existing, &keep);
     client.delete(keep).await?;
     if !global.silent {
-        println!("deleted");
+        render::changed("Deleted", &deleted, global.color());
     }
     Ok(())
 }
 
 pub async fn scale(name: String, spec: String, global: &Global) -> Result<()> {
     let mut client = connect(global).await?;
+    let target = name.clone();
     match client.request(Command::Scale { name, spec }).await? {
         (Reply::Text { text }, warnings) => {
             if !global.silent {
                 println!("{text}");
+                let records = client.list_with_modules(true).await?;
+                let selected = select_records(&records, &[target]);
+                if !selected.is_empty() {
+                    println!();
+                    render::print_table(&selected, global.color());
+                }
             }
             for warning in warnings {
                 eprintln!("fe: {warning}");
@@ -509,9 +582,15 @@ pub async fn scale(name: String, spec: String, global: &Global) -> Result<()> {
 
 pub async fn reset(targets: Vec<String>, global: &Global) -> Result<()> {
     let mut client = connect(global).await?;
+    let tokens = targets.clone();
     client.request(Command::Reset { targets }).await?;
     if !global.silent {
-        println!("reset");
+        let records = client.list_with_modules(true).await?;
+        render::changed(
+            "Reset restart counters for",
+            &select_records(&records, &tokens),
+            global.color(),
+        );
     }
     Ok(())
 }
@@ -520,7 +599,7 @@ pub async fn kill(global: &Global) -> Result<()> {
     let mut client = connect(global).await?;
     client.kill_daemon().await?;
     if !global.silent {
-        println!("stopped all processes and the daemon");
+        println!("Stopped all processes and shut down the daemon.");
     }
     Ok(())
 }
@@ -701,9 +780,14 @@ fn print_log(color: bool, id: i64, name: &str, line: &str, is_err: bool) {
 
 pub async fn flush(targets: Vec<String>, global: &Global) -> Result<()> {
     let mut client = connect(global).await?;
+    let names = if targets.is_empty() {
+        "all processes".to_string()
+    } else {
+        targets.join(", ")
+    };
     client.request(Command::Flush { targets }).await?;
     if !global.silent {
-        println!("logs flushed");
+        println!("Flushed logs for {names}.");
     }
     Ok(())
 }
@@ -722,6 +806,10 @@ pub async fn save(global: &Global) -> Result<()> {
     if let (Reply::Text { text }, _) = client.request(Command::Save).await? {
         if !global.silent {
             println!("{text}");
+            render::hint(
+                "Run `fe resurrect` after a daemon restart to start these apps again.",
+                global.color(),
+            );
         }
     }
     Ok(())
@@ -732,6 +820,14 @@ pub async fn resurrect(force: bool, global: &Global) -> Result<()> {
     if let (Reply::Text { text }, warnings) = client.request(Command::Resurrect { force }).await? {
         if !global.silent {
             println!("{text}");
+            let records = client.list_with_modules(true).await?;
+            let records = settle_start(&mut client, records).await;
+            if !records.is_empty() {
+                println!();
+                render::print_table(&records, global.color());
+                println!();
+                render::hint("Use `fe describe <name>` for details.", global.color());
+            }
         }
         for warning in warnings {
             eprintln!("fe: {warning}");
@@ -980,21 +1076,26 @@ pub async fn import_pm2(
 
 pub async fn send_signal(signal: String, targets: Vec<String>, global: &Global) -> Result<()> {
     let mut client = connect(global).await?;
+    let names = targets.join(", ");
     client.send_signal(&signal, targets).await?;
     if !global.silent {
-        println!("signal sent");
+        println!("Sent {signal} to {names}.");
     }
     Ok(())
 }
 
 pub async fn send(target: String, message: String, global: &Global) -> Result<()> {
     let mut client = connect(global).await?;
+    let name = target.clone();
     client
         .request(Command::Send {
             targets: vec![target],
             message,
         })
         .await?;
+    if !global.silent {
+        println!("Message sent to {name}.");
+    }
     Ok(())
 }
 

@@ -626,7 +626,8 @@ impl Daemon {
                 Ok((
                     Reply::Text {
                         text: format!(
-                            "saved {count} process(es) to {}",
+                            "Saved {count} process{} to {}",
+                            if count == 1 { "" } else { "es" },
                             self.paths.dump_file().display()
                         ),
                     },
@@ -637,7 +638,11 @@ impl Daemon {
                 let (records, warnings) = self.resurrect(force).await?;
                 Ok((
                     Reply::Text {
-                        text: format!("resurrected {} process(es)", records.len()),
+                        text: format!(
+                            "Resurrected {} process{}",
+                            records.len(),
+                            if records.len() == 1 { "" } else { "es" }
+                        ),
                     },
                     warnings,
                 ))
