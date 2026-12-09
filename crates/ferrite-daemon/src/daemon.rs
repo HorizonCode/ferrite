@@ -565,13 +565,22 @@ impl Daemon {
                 }
                 Ok((Reply::Ok, Vec::new()))
             }
-            Command::Delete { targets } => {
+            Command::Delete {
+                targets,
+                containers,
+            } => {
                 let apps = self.resolve(&targets).await?;
                 let mut warnings = Vec::new();
                 for app in apps {
                     let (tx, rx) = oneshot::channel();
                     if app.ctl.send(Ctl::Delete { reply: tx }).await.is_ok() {
                         let _ = tokio::time::timeout(Duration::from_secs(60), rx).await;
+                    }
+                    // A stopped app has no tracked containers, so remove any
+                    // that the engine still holds by name.
+                    if containers {
+                        let cwd = crate::proc::resolve_cwd(&app.opts);
+                        crate::container::remove_all(&app.opts, app.id, &cwd).await;
                     }
                     self.remove(app.id).await;
                     let _ = tokio::fs::remove_file(&app.out_log).await;

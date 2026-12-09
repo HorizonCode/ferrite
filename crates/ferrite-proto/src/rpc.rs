@@ -53,6 +53,9 @@ pub enum Command {
     },
     Delete {
         targets: Vec<String>,
+        /// Also remove the app's containers from the engine.
+        #[serde(default)]
+        containers: bool,
     },
     Scale {
         name: String,

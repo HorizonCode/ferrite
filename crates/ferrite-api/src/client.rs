@@ -144,8 +144,13 @@ impl Client {
         .map(|_| ())
     }
 
-    pub async fn delete(&mut self, targets: Vec<String>) -> Result<()> {
-        self.request(Command::Delete { targets }).await.map(|_| ())
+    pub async fn delete(&mut self, targets: Vec<String>, containers: bool) -> Result<()> {
+        self.request(Command::Delete {
+            targets,
+            containers,
+        })
+        .await
+        .map(|_| ())
     }
 
     pub async fn send_signal(&mut self, signal: &str, targets: Vec<String>) -> Result<()> {

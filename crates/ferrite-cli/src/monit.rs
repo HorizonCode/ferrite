@@ -113,7 +113,7 @@ pub async fn run(global: &Global) -> Result<()> {
                             }
                             KeyCode::Char('d') => {
                                 if let Some(record) = records.get(selected) {
-                                    let _ = client.delete(vec![record.id.to_string()]).await;
+                                    let _ = client.delete(vec![record.id.to_string()], false).await;
                                 }
                             }
                             _ => {}

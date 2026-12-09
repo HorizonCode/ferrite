@@ -188,6 +188,9 @@ pub enum Cmd {
     Delete {
         #[arg(value_name = "TARGET", required = true)]
         targets: Vec<String>,
+        /// Also remove the app's containers from the engine
+        #[arg(long)]
+        containers: bool,
     },
     /// Scale a cluster-mode app
     Scale { name: String, n: String },
@@ -447,7 +450,10 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
             targets,
             reload_env,
         } => c::reload(targets, true, reload_env, global).await,
-        Cmd::Delete { targets } => c::delete(targets, global).await,
+        Cmd::Delete {
+            targets,
+            containers,
+        } => c::delete(targets, containers, global).await,
         Cmd::Scale { name, n } => c::scale(name, n, global).await,
         Cmd::Reset { targets } => c::reset(targets, global).await,
         Cmd::Kill => c::kill(global).await,

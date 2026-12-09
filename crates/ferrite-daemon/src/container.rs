@@ -300,6 +300,23 @@ pub async fn remove(engine: &str, name: &str) {
         .await;
 }
 
+/// Remove every container of the app from the engine, including containers
+/// left behind by an earlier stop or a killed daemon.
+pub async fn remove_all(opts: &StartOptions, id: i64, cwd: &Path) {
+    if opts.is_container() {
+        for index in 0..opts.containers.len() {
+            if let Ok(engine) = engine(&opts.containers[index]) {
+                let name = container_name(opts, id, index);
+                remove(&engine, &name).await;
+            }
+        }
+    } else if opts.is_compose() {
+        if let Ok((_, _, runtime)) = compose_up_args(opts, cwd) {
+            compose_down(&runtime).await;
+        }
+    }
+}
+
 /// True when the engine reports the container as running.
 pub async fn running(engine: &str, name: &str) -> bool {
     let output = tokio::process::Command::new(engine)

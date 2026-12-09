@@ -540,7 +540,7 @@ pub async fn reload(
     Ok(())
 }
 
-pub async fn delete(targets: Vec<String>, global: &Global) -> Result<()> {
+pub async fn delete(targets: Vec<String>, containers: bool, global: &Global) -> Result<()> {
     let mut client = connect(global).await?;
     let (tokens, _apps) = expand_targets(&targets)?;
     let existing = client.list_with_modules(true).await?;
@@ -550,7 +550,7 @@ pub async fn delete(targets: Vec<String>, global: &Global) -> Result<()> {
     }
     // Keep the records: after the delete they are gone from the daemon.
     let deleted = select_records(&existing, &keep);
-    client.delete(keep).await?;
+    client.delete(keep, containers).await?;
     if !global.silent {
         render::changed("Deleted", &deleted, global.color());
     }
@@ -1014,7 +1014,7 @@ pub async fn import_pm2(
                 continue;
             }
             if let Some(client) = client.as_mut() {
-                client.delete(vec![name.clone()]).await?;
+                client.delete(vec![name.clone()], false).await?;
             }
         }
 
@@ -1622,7 +1622,7 @@ pub async fn uninstall(
         return Ok(());
     }
     let mut client = connect(global).await?;
-    client.delete(vec![name.clone()]).await?;
+    client.delete(vec![name.clone()], false).await?;
     let paths = Paths::new();
     let dir = paths.modules_dir().join(util::sanitize_name(&name));
     if dir.exists() {

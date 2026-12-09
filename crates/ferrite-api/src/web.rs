@@ -688,6 +688,7 @@ async fn handle(mut stream: TcpStream, token: Option<String>) -> Result<()> {
                     },
                     "delete" => Command::Delete {
                         targets: vec![target],
+                        containers: false,
                     },
                     other => {
                         return respond(

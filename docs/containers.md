@@ -172,6 +172,19 @@ with `<engine> inspect` (or `compose ps -q`) until they run. The app becomes
 `online` only when all its containers run, so a Compose build no longer looks
 like a running app.
 
+## Cleanup
+
+`fe stop` removes the app's containers. If a container survives a crash or a
+killed daemon, remove it from the engine with:
+
+```sh
+fe delete immich --containers
+```
+
+For a container app or group this removes every member container by name. For a
+Compose app it runs `compose down --remove-orphans`. Named volumes are kept
+unless `compose.down_args` has `--volumes`.
+
 ## Engine and requirements
 
 - `containers[].engine` or `compose.engine` wins. Otherwise Ferrite uses the
