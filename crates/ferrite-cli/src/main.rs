@@ -227,6 +227,7 @@ pub enum Cmd {
     /// Print a diagnostic bundle
     Report,
     /// Stream logs
+    #[command(visible_alias = "log")]
     Logs {
         #[arg(value_name = "TARGET")]
         targets: Vec<String>,
