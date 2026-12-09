@@ -568,6 +568,7 @@ impl Daemon {
             Command::Delete {
                 targets,
                 containers,
+                volumes,
             } => {
                 let apps = self.resolve(&targets).await?;
                 let mut warnings = Vec::new();
@@ -578,9 +579,9 @@ impl Daemon {
                     }
                     // A stopped app has no tracked containers, so remove any
                     // that the engine still holds by name.
-                    if containers {
+                    if containers || volumes {
                         let cwd = crate::proc::resolve_cwd(&app.opts);
-                        crate::container::remove_all(&app.opts, app.id, &cwd).await;
+                        crate::container::remove_all(&app.opts, app.id, &cwd, volumes).await;
                     }
                     self.remove(app.id).await;
                     let _ = tokio::fs::remove_file(&app.out_log).await;

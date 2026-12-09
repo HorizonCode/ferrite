@@ -179,11 +179,13 @@ killed daemon, remove it from the engine with:
 
 ```sh
 fe delete immich --containers
+fe delete immich -v          # also remove the app's volumes
 ```
 
 For a container app or group this removes every member container by name. For a
-Compose app it runs `compose down --remove-orphans`. Named volumes are kept
-unless `compose.down_args` has `--volumes`.
+Compose app it runs `compose down --remove-orphans`. `-v` also removes the named
+volumes of the app and runs `compose down --volumes`. Bind mounts are never
+removed.
 
 ## Engine and requirements
 

@@ -191,6 +191,9 @@ pub enum Cmd {
         /// Also remove the app's containers from the engine
         #[arg(long)]
         containers: bool,
+        /// Also remove the app's volumes (implies --containers)
+        #[arg(short = 'v', long)]
+        volumes: bool,
     },
     /// Scale a cluster-mode app
     Scale { name: String, n: String },
@@ -453,7 +456,8 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
         Cmd::Delete {
             targets,
             containers,
-        } => c::delete(targets, containers, global).await,
+            volumes,
+        } => c::delete(targets, containers, volumes, global).await,
         Cmd::Scale { name, n } => c::scale(name, n, global).await,
         Cmd::Reset { targets } => c::reset(targets, global).await,
         Cmd::Kill => c::kill(global).await,

@@ -56,6 +56,9 @@ pub enum Command {
         /// Also remove the app's containers from the engine.
         #[serde(default)]
         containers: bool,
+        /// Also remove the app's volumes (implies `containers`).
+        #[serde(default)]
+        volumes: bool,
     },
     Scale {
         name: String,

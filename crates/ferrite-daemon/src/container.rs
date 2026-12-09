@@ -300,21 +300,69 @@ pub async fn remove(engine: &str, name: &str) {
         .await;
 }
 
+/// Force-remove a container and its anonymous volumes.
+async fn remove_with_volumes(engine: &str, name: &str) {
+    let _ = tokio::process::Command::new(engine)
+        .args(["rm", "-f", "-v", name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+}
+
+/// Remove a named volume, ignoring a missing volume and engine errors.
+async fn remove_volume(engine: &str, volume: &str) {
+    let _ = tokio::process::Command::new(engine)
+        .args(["volume", "rm", "-f", volume])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .await;
+}
+
 /// Remove every container of the app from the engine, including containers
-/// left behind by an earlier stop or a killed daemon.
-pub async fn remove_all(opts: &StartOptions, id: i64, cwd: &Path) {
+/// left behind by an earlier stop or a killed daemon. With `volumes`, named
+/// volumes of the app are removed too.
+pub async fn remove_all(opts: &StartOptions, id: i64, cwd: &Path, volumes: bool) {
     if opts.is_container() {
         for index in 0..opts.containers.len() {
             if let Ok(engine) = engine(&opts.containers[index]) {
                 let name = container_name(opts, id, index);
-                remove(&engine, &name).await;
+                if volumes {
+                    remove_with_volumes(&engine, &name).await;
+                    for volume in &opts.containers[index].volumes {
+                        if let Some(volume) = named_volume(volume) {
+                            remove_volume(&engine, volume).await;
+                        }
+                    }
+                } else {
+                    remove(&engine, &name).await;
+                }
             }
         }
     } else if opts.is_compose() {
         if let Ok((_, _, runtime)) = compose_up_args(opts, cwd) {
-            compose_down(&runtime).await;
+            compose_down_with(&runtime, volumes).await;
         }
     }
+}
+
+/// The source of `src:dst` when it names a Docker volume rather than a path.
+fn named_volume(spec: &str) -> Option<&str> {
+    let source = spec.split(':').next()?.trim();
+    if source.is_empty()
+        || source.starts_with('/')
+        || source.starts_with('.')
+        || source.starts_with('~')
+        || source.contains('/')
+        || source.contains('\\')
+        || (source.len() == 1 && source.chars().all(|c| c.is_ascii_alphabetic()))
+    {
+        return None;
+    }
+    Some(source)
 }
 
 /// True when the engine reports the container as running.
@@ -489,9 +537,17 @@ fn compose_base_args(runtime: &ComposeRuntime) -> Vec<String> {
 
 /// Stop the project and remove its containers (`compose down`).
 pub async fn compose_down(runtime: &ComposeRuntime) {
+    compose_down_with(runtime, false).await;
+}
+
+/// `compose down`, with `--volumes` when the caller wants the data removed.
+pub async fn compose_down_with(runtime: &ComposeRuntime, volumes: bool) {
     let mut args = compose_base_args(runtime);
     args.push("down".to_string());
     args.push("--remove-orphans".to_string());
+    if volumes {
+        args.push("--volumes".to_string());
+    }
     args.extend(runtime.down_args.iter().cloned());
     let _ = tokio::process::Command::new(&runtime.engine)
         .args(&args)
@@ -709,6 +765,16 @@ mod tests {
         assert!(args.contains(&"ferrite.member=valkey".to_string()));
         assert!(args.contains(&"ferrite.name=immich".to_string()));
         assert_eq!(args.last().unwrap(), "docker.io/valkey/valkey:9");
+    }
+
+    #[test]
+    fn only_named_volumes_are_removed() {
+        assert_eq!(named_volume("immich-data:/data"), Some("immich-data"));
+        assert_eq!(named_volume("./data:/data"), None);
+        assert_eq!(named_volume("/tmp/data:/data"), None);
+        assert_eq!(named_volume("~/data:/data"), None);
+        assert_eq!(named_volume("C:\\data:/data"), None);
+        assert_eq!(named_volume("sub/dir:/data"), None);
     }
 
     #[test]
