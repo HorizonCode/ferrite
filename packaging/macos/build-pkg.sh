@@ -7,6 +7,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 VERSION=${VERSION:-$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/Cargo.toml" | head -n 1)}
 PREFIX=${PREFIX:-/usr/local}
 FROM_DIR=${FROM_DIR:-"$ROOT/target/release"}
+DIST_DIR=${DIST_DIR:-"$ROOT/dist"}
 BUILD=1
 SIGN_ID=${SIGN_ID:-}
 
@@ -21,6 +22,7 @@ Options:
   --prefix DIR        install prefix (default: /usr/local)
   --from DIR          use prebuilt binaries from DIR (implies --no-build)
   --no-build          do not run cargo build --release
+  --dist DIR          output directory (default: dist/)
   --sign IDENTITY     codesign the package with this identity
   -h, --help          show this help
 
@@ -34,6 +36,7 @@ while [ $# -gt 0 ]; do
         --prefix) PREFIX=${2:?--prefix requires a directory}; shift 2 ;;
         --from) FROM_DIR=${2:?--from requires a directory}; BUILD=0; shift 2 ;;
         --no-build) BUILD=0; shift ;;
+        --dist) DIST_DIR=${2:?--dist requires a directory}; shift 2 ;;
         --sign) SIGN_ID=${2:?--sign requires an identity}; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "build-pkg: unknown option $1" >&2; usage >&2; exit 2 ;;
@@ -58,7 +61,8 @@ case "$PREFIX" in
     *) echo "build-pkg: --prefix must be absolute" >&2; exit 1 ;;
 esac
 
-STAGE="$ROOT/dist/pkgroot"
+mkdir -p "$DIST_DIR"
+STAGE="$DIST_DIR/pkgroot"
 rm -rf "$STAGE"
 BIN_DIR="$STAGE$PREFIX/bin"
 SHARE_DIR="$STAGE$PREFIX/share/ferrite"
@@ -78,7 +82,7 @@ if command -v xattr >/dev/null 2>&1; then
     xattr -cr "$STAGE"
 fi
 
-OUT="$ROOT/dist/Ferrite-$VERSION.pkg"
+OUT="$DIST_DIR/Ferrite-$VERSION.pkg"
 rm -f "$OUT"
 if [ -n "$SIGN_ID" ]; then
     pkgbuild --root "$STAGE" --identifier dev.ferrite.cli --version "$VERSION" \

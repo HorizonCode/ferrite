@@ -50,5 +50,6 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.pkg
             dist/*.sha256
           if-no-files-found: error

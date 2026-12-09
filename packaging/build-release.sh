@@ -13,6 +13,8 @@ DIST_DIR=${DIST_DIR:-"$ROOT/dist"}
 FORMAT=${FORMAT:-}
 CARGO=${CARGO:-cargo}
 BUILD=1
+WEB=1
+PKG=1
 CHECKSUM=1
 
 usage() {
@@ -29,6 +31,8 @@ Options:
   --arch ARCH         override the archive architecture label
   --from DIR          use prebuilt binaries from DIR (implies --no-build)
   --no-build          do not run cargo build --release
+  --no-web            do not rebuild the web UI before compiling
+  --no-pkg            do not build a macOS .pkg on macOS
   --dist DIR          output directory (default: dist/)
   --format FORMAT     archive format: tar.gz or zip (default: zip for Windows,
                       tar.gz otherwise)
@@ -50,6 +54,8 @@ while [ $# -gt 0 ]; do
         --arch) ARCH=${2:?--arch requires a value}; shift 2 ;;
         --from) FROM_DIR=${2:?--from requires a directory}; BUILD=0; shift 2 ;;
         --no-build) BUILD=0; shift ;;
+        --no-web) WEB=0; shift ;;
+        --no-pkg) PKG=0; shift ;;
         --dist) DIST_DIR=${2:?--dist requires a directory}; shift 2 ;;
         --format) FORMAT=${2:?--format requires a value}; shift 2 ;;
         --no-checksum) CHECKSUM=0; shift ;;
@@ -63,7 +69,31 @@ if [ -z "$VERSION" ]; then
     exit 1
 fi
 
+# The dashboard is embedded in fe-daemon at compile time, so build it before
+# cargo reads crates/ferrite-assets/web. This keeps the bundle from shipping a
+# stale UI.
+build_web() {
+    if ! command -v npm >/dev/null 2>&1; then
+        echo "build-release: npm is required to rebuild the web UI; install Node.js or pass --no-web" >&2
+        exit 1
+    fi
+    echo "rebuilding the web UI..."
+    if [ -f "$ROOT/web/package-lock.json" ]; then
+        (cd "$ROOT/web" && npm ci --no-audit --no-fund)
+    else
+        (cd "$ROOT/web" && npm install --no-audit --no-fund)
+    fi
+    (cd "$ROOT/web" && npm run build)
+    if [ ! -f "$ROOT/crates/ferrite-assets/web/index.html" ]; then
+        echo "build-release: the web build did not write crates/ferrite-assets/web/index.html" >&2
+        exit 1
+    fi
+}
+
 if [ "$BUILD" -eq 1 ]; then
+    if [ "$WEB" -eq 1 ]; then
+        build_web
+    fi
     if [ -n "$TARGET" ]; then
         (cd "$ROOT" && "$CARGO" build --release --workspace --target "$TARGET")
         FROM_DIR="$ROOT/target/$TARGET/release"
@@ -84,6 +114,10 @@ if [ ! -d "$FROM_DIR" ]; then
     echo "build-release: release directory not found: $FROM_DIR" >&2
     exit 1
 fi
+case "$FROM_DIR" in
+    /*) ;;
+    *) FROM_DIR=$(CDPATH= cd -- "$FROM_DIR" && pwd) ;;
+esac
 
 if [ -n "$TARGET" ]; then
     case "$TARGET" in
@@ -220,8 +254,27 @@ if [ "$CHECKSUM" -eq 1 ]; then
     fi
 fi
 
+# A macOS bundle also gets a .pkg, built from the same binaries.
+if [ "$PKG" -eq 1 ] && [ "$OS" = macos ]; then
+    if [ "$(uname -s)" != "Darwin" ]; then
+        echo "build-release: skipping the .pkg; it can only be built on macOS" >&2
+    elif ! command -v pkgbuild >/dev/null 2>&1; then
+        echo "build-release: skipping the .pkg; pkgbuild not found (install Xcode command line tools)" >&2
+    else
+        echo "building the macOS package..."
+        "$ROOT/packaging/macos/build-pkg.sh" \
+            --version "$VERSION" \
+            --from "$FROM_DIR" \
+            --no-build \
+            --dist "$DIST_DIR"
+    fi
+fi
+
 echo "created $ARCHIVE"
 if [ "$CHECKSUM" -eq 1 ] && [ -f "$ARCHIVE.sha256" ]; then
     echo "sha256:  $ARCHIVE.sha256"
 fi
 echo "stage:   $STAGE"
+if [ -f "$DIST_DIR/Ferrite-$VERSION.pkg" ]; then
+    echo "pkg:     $DIST_DIR/Ferrite-$VERSION.pkg"
+fi

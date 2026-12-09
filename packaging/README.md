@@ -46,7 +46,11 @@ packaging/macos/build-pkg.sh --prefix /opt/ferrite --sign "Developer ID Installe
 The result is `dist/Ferrite-<version>.pkg`, installing the three binaries and
 the wordmark/icon assets under the selected prefix (default `/usr/local`). It
 is unsigned unless `--sign` is supplied; notarization is a separate release
-step.
+step. Use `--dist DIR` to write the package somewhere else.
+
+`packaging/build-release.sh` builds this package automatically when the bundle
+OS is macOS and the host is macOS with `pkgbuild` available. Pass `--no-pkg` to
+skip it.
 
 ## Windows .exe installer
 
@@ -83,8 +87,11 @@ background process manager.
 
 ## Cross-platform release bundles
 
-`packaging/build-release.sh` stages one release and writes it to `dist/`. It
-uses the host OS/architecture by default, or a Rust target triple:
+`packaging/build-release.sh` stages one release and writes it to `dist/`. When
+it compiles, it first rebuilds the dashboard with `npm ci` and `npm run build`
+so the embedded web UI is current; pass `--no-web` to use the existing
+`crates/ferrite-assets/web` files. It uses the host OS/architecture by default,
+or a Rust target triple:
 
 ```sh
 packaging/build-release.sh
@@ -95,7 +102,9 @@ packaging/build-release.sh --target x86_64-pc-windows-msvc
 
 The archive is named `ferrite-<version>-<os>-<arch>.tar.gz` on macOS, Linux and
 FreeBSD, and `ferrite-<version>-windows-<arch>.zip` on Windows. A `.sha256`
-file is written next to it when `sha256sum` or `shasum` is available.
+file is written next to it when `sha256sum` or `shasum` is available. On macOS
+with `pkgbuild`, the same run also writes `Ferrite-<version>.pkg`; `--no-pkg`
+skips it.
 
 When `--target` is set without `--from`, the script runs
 `cargo build --release --workspace --target <triple>` and reads binaries from
