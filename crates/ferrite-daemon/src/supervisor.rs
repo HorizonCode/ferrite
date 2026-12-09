@@ -77,6 +77,16 @@ pub enum Internal {
     MemoryLimit,
     CronRestart,
     Wrapper(Value),
+    /// A container engine reported a startup phase.
+    Phase(Phase),
+}
+
+/// Startup phases reported by a container engine.
+#[derive(Clone, Copy, Debug)]
+pub enum Phase {
+    Building,
+    Pulling,
+    Starting,
 }
 
 #[derive(Clone, Debug)]
@@ -211,7 +221,11 @@ impl Supervisor {
                     snap.cpu = 0.0;
                     snap.memory = 0;
                 }
-                ProcStatus::Online | ProcStatus::Launching | ProcStatus::OneLaunchStatus => {
+                ProcStatus::Online
+                | ProcStatus::Launching
+                | ProcStatus::Building
+                | ProcStatus::Pulling
+                | ProcStatus::OneLaunchStatus => {
                     if let Some(pid) = pid {
                         snap.pid = Some(pid);
                     }
@@ -225,6 +239,8 @@ impl Supervisor {
             ProcStatus::Errored => "error",
             ProcStatus::Stopping => "stopping",
             ProcStatus::Launching => "launching",
+            ProcStatus::Building => "building",
+            ProcStatus::Pulling => "pulling",
             ProcStatus::OneLaunchStatus => "one-launch-status",
         };
         self.event(event, pid, None, None, None);
@@ -431,6 +447,25 @@ impl Supervisor {
                                 }
                             }
                             _ => {}
+                        }
+                    }
+                    Internal::Phase(phase) => {
+                        let status = match phase {
+                            Phase::Building => ProcStatus::Building,
+                            Phase::Pulling => ProcStatus::Pulling,
+                            Phase::Starting => ProcStatus::Launching,
+                        };
+                        // Only refine a startup status; once the app is online
+                        // or stopping, engine chatter must not change it.
+                        let startup = {
+                            let snap = self.snap.read().await;
+                            matches!(
+                                snap.status,
+                                ProcStatus::Launching | ProcStatus::Building | ProcStatus::Pulling
+                            )
+                        };
+                        if startup {
+                            self.set_status(status, None).await;
                         }
                     }
                 },
@@ -992,16 +1027,40 @@ impl Supervisor {
         }
 
         let first_pid = spawned.first().map(|r| r.pid);
+        // A container engine may still pull or build after it starts, so the
+        // app is not online yet. Keep a startup status until the engine reports
+        // a running container.
+        let container_app = self.opts.is_container() || self.opts.is_compose();
         {
             let mut snap = self.snap.write().await;
             snap.pids = spawned.iter().map(|r| r.pid).collect();
             snap.pid = first_pid;
             snap.started_at = Some(Instant::now());
             snap.last_start = Some(Instant::now());
-            snap.status = ProcStatus::Online;
+            snap.status = if container_app {
+                ProcStatus::Launching
+            } else {
+                ProcStatus::Online
+            };
         }
         *running = spawned;
-        self.event("online", first_pid, None, None, None);
+        if container_app {
+            self.event("launching", first_pid, None, None, None);
+            let (containers, compose) = {
+                let snap = self.snap.read().await;
+                (snap.containers.clone(), snap.compose.clone())
+            };
+            tokio::spawn(watch_start(
+                self.snap.clone(),
+                self.events.clone(),
+                self.id,
+                self.name(),
+                containers,
+                compose,
+            ));
+        } else {
+            self.event("online", first_pid, None, None, None);
+        }
 
         if self.opts.wait_ready {
             let deadline = Instant::now() + Duration::from_millis(self.opts.listen_timeout.max(50));
@@ -1157,6 +1216,7 @@ impl Supervisor {
             .map(|runtime| runtime.member.clone());
         // Wrapper control lines arrive on stdout and must reach the supervisor.
         let control = self.int_tx.clone();
+        let phases = self.opts.is_container() || self.opts.is_compose();
         if let Some(out) = stdout {
             spawn_log_pump(
                 out,
@@ -1169,6 +1229,7 @@ impl Supervisor {
                 log_format.clone(),
                 control.clone(),
                 label.clone(),
+                phases,
             );
         }
         if let Some(err) = stderr {
@@ -1183,6 +1244,7 @@ impl Supervisor {
                 log_format,
                 control,
                 label,
+                phases,
             );
         }
 
@@ -1231,8 +1293,8 @@ impl Supervisor {
             if !proc::signal_group(pid as i32, libc::SIGINT) {
                 proc::signal_pid(pid as i32, libc::SIGINT);
             }
-            let deadline = tokio::time::Instant::now()
-                + Duration::from_millis(self.opts.kill_timeout.max(1));
+            let deadline =
+                tokio::time::Instant::now() + Duration::from_millis(self.opts.kill_timeout.max(1));
             let mut exited = false;
             while !exited {
                 match tokio::time::timeout_at(deadline, exit_rx.recv()).await {
@@ -1384,6 +1446,82 @@ struct LogFormat {
     disable: bool,
 }
 
+/// Map an engine output line to a startup phase.
+fn phase_of(line: &str) -> Option<Phase> {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("building") {
+        Some(Phase::Building)
+    } else if lower.contains("pulling") {
+        Some(Phase::Pulling)
+    } else if lower.contains("creating")
+        || lower.contains("starting")
+        || lower.contains("started")
+        || lower.contains("attaching to")
+    {
+        Some(Phase::Starting)
+    } else {
+        None
+    }
+}
+
+/// Wait until the engine reports every container as running, then mark the app
+/// online. Returns early when the app leaves a startup status.
+async fn watch_start(
+    snap: Arc<RwLock<Snapshot>>,
+    events: broadcast::Sender<Event>,
+    id: i64,
+    name: String,
+    containers: Vec<container::Runtime>,
+    compose: Option<container::ComposeRuntime>,
+) {
+    let deadline = Instant::now() + Duration::from_secs(900);
+    loop {
+        let status = snap.read().await.status;
+        if !matches!(
+            status,
+            ProcStatus::Launching | ProcStatus::Building | ProcStatus::Pulling
+        ) {
+            return;
+        }
+        let ready = if let Some(runtime) = &compose {
+            container::compose_running(runtime).await
+        } else {
+            let mut ready = !containers.is_empty();
+            for runtime in &containers {
+                if !container::running(&runtime.engine, &runtime.name).await {
+                    ready = false;
+                    break;
+                }
+            }
+            ready
+        };
+        if ready {
+            let mut snap = snap.write().await;
+            if matches!(
+                snap.status,
+                ProcStatus::Launching | ProcStatus::Building | ProcStatus::Pulling
+            ) {
+                snap.status = ProcStatus::Online;
+                drop(snap);
+                let _ = events.send(Event::Process {
+                    id,
+                    name,
+                    event: "online".to_string(),
+                    pid: None,
+                    code: None,
+                    signal: None,
+                    message: None,
+                });
+            }
+            return;
+        }
+        if Instant::now() >= deadline {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(400)).await;
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn spawn_log_pump<R>(
     reader: R,
@@ -1396,6 +1534,7 @@ fn spawn_log_pump<R>(
     format: LogFormat,
     control: Option<mpsc::Sender<Internal>>,
     label: Option<String>,
+    phases: bool,
 ) where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
@@ -1421,6 +1560,13 @@ fn spawn_log_pump<R>(
             let text = String::from_utf8_lossy(&buf)
                 .trim_end_matches(['\n', '\r'])
                 .to_string();
+            if phases {
+                if let Some(phase) = phase_of(&text) {
+                    if let Some(tx) = &control {
+                        let _ = tx.send(Internal::Phase(phase)).await;
+                    }
+                }
+            }
             let line = if format.json {
                 format!(
                     "{}\n",
@@ -1496,6 +1642,23 @@ async fn cron_loop(expr: String, tx: mpsc::Sender<Internal>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn engine_lines_map_to_startup_phases() {
+        assert!(matches!(
+            phase_of(" Container immich-server  Building"),
+            Some(Phase::Building)
+        ));
+        assert!(matches!(
+            phase_of(" Image redis:7 Pulling"),
+            Some(Phase::Pulling)
+        ));
+        assert!(matches!(
+            phase_of(" Container immich-server  Started"),
+            Some(Phase::Starting)
+        ));
+        assert!(phase_of("listening on 3000").is_none());
+    }
 
     #[test]
     fn snapshot_defaults_are_stopped() {

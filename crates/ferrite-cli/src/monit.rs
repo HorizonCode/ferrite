@@ -29,7 +29,10 @@ fn status_style(status: ProcStatus) -> Style {
     let color = match status {
         ProcStatus::Online => GREEN,
         ProcStatus::Errored => RED,
-        ProcStatus::Launching | ProcStatus::Stopping => AMBER,
+        ProcStatus::Launching
+        | ProcStatus::Building
+        | ProcStatus::Pulling
+        | ProcStatus::Stopping => AMBER,
         ProcStatus::Stopped => MUTED,
         ProcStatus::OneLaunchStatus => BLUE,
     };

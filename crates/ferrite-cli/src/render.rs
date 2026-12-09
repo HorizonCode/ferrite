@@ -27,7 +27,10 @@ fn status_code(status: ProcStatus) -> &'static str {
     match status {
         ProcStatus::Online => "32",
         ProcStatus::Errored => "31",
-        ProcStatus::Launching | ProcStatus::Stopping => "33",
+        ProcStatus::Launching
+        | ProcStatus::Building
+        | ProcStatus::Pulling
+        | ProcStatus::Stopping => "33",
         ProcStatus::Stopped => "90",
         ProcStatus::OneLaunchStatus => "36",
     }
@@ -37,7 +40,10 @@ fn status_color(status: ProcStatus) -> Color {
     match status {
         ProcStatus::Online => Color::Green,
         ProcStatus::Errored => Color::Red,
-        ProcStatus::Launching | ProcStatus::Stopping => Color::Yellow,
+        ProcStatus::Launching
+        | ProcStatus::Building
+        | ProcStatus::Pulling
+        | ProcStatus::Stopping => Color::Yellow,
         ProcStatus::Stopped => Color::DarkGrey,
         ProcStatus::OneLaunchStatus => Color::Cyan,
     }

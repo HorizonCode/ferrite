@@ -1,5 +1,7 @@
 export type ProcStatus =
   | "launching"
+  | "building"
+  | "pulling"
   | "online"
   | "stopping"
   | "stopped"

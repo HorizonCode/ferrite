@@ -382,11 +382,7 @@ pub struct StartOptions {
 
     /// Run containers instead of a local script. One entry is a container
     /// app; several entries form a group started and stopped together.
-    #[serde(
-        default,
-        alias = "container",
-        deserialize_with = "de_containers"
-    )]
+    #[serde(default, alias = "container", deserialize_with = "de_containers")]
     pub containers: Vec<ContainerSpec>,
 
     /// Run a Compose project instead of a local script.

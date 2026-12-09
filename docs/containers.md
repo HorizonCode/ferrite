@@ -79,7 +79,8 @@ fe stop immich                   # reverse order, then every container is remove
 Behaviour:
 
 - **One id, one status.** The group appears once in `fe list` and in the
-  dashboard. Its status is online while all members run.
+  dashboard. Its status is online when all members run, and shows `pulling`,
+  `building` or `launching` while the engine prepares them.
 - **Start order.** Members start after the members named in `depends_on`.
   Unknown names and cycles fail `fe start`.
 - **Stop order.** Members stop one at a time, in reverse start order. Each gets
@@ -153,6 +154,23 @@ Behaviour:
   and build contexts keep working.
 - `fe save` stores the Compose spec, and `fe resurrect` starts the project
   again after a daemon restart.
+
+## Status
+
+Container and Compose apps show the engine's startup work in `fe list`,
+`fe monit` and the dashboard:
+
+| Status | Meaning |
+| --- | --- |
+| `pulling` | The engine downloads an image. |
+| `building` | Compose builds an image for a service. |
+| `launching` | The engine creates or starts the containers. |
+| `online` | Every container of the app is running. |
+
+Ferrite reads the engine output for these phases, and checks the containers
+with `<engine> inspect` (or `compose ps -q`) until they run. The app becomes
+`online` only when all its containers run, so a Compose build no longer looks
+like a running app.
 
 ## Engine and requirements
 

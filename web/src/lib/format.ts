@@ -40,7 +40,12 @@ export function statusLabel(status: string): string {
 }
 
 export function isRunning(record: ProcessRecord): boolean {
-  return record.status === "online" || record.status === "launching";
+  return (
+    record.status === "online" ||
+    record.status === "launching" ||
+    record.status === "building" ||
+    record.status === "pulling"
+  );
 }
 
 export function sparkHeights(record: ProcessRecord): number[] {

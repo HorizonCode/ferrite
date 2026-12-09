@@ -309,11 +309,7 @@ pub fn build_command(
 
 /// Build a container engine command (`docker run ...`) with the same stdio
 /// and session setup as a local app.
-pub fn build_engine_command(
-    program: &str,
-    args: &[String],
-    cwd: &Path,
-) -> io::Result<Command> {
+pub fn build_engine_command(program: &str, args: &[String], cwd: &Path) -> io::Result<Command> {
     let mut cmd = Command::new(program);
     cmd.args(args);
     cmd.current_dir(cwd);

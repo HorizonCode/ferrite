@@ -4,8 +4,8 @@
 //! Ferrite runs the engine in the foreground, so the existing supervisor owns
 //! logs, restart policy, exit codes and stop ordering.
 
-use std::collections::{HashMap, HashSet};
 use std::collections::BTreeMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
@@ -41,7 +41,9 @@ pub struct ComposeRuntime {
 fn resolve_engine(explicit: Option<&str>) -> Result<String, String> {
     if let Some(explicit) = explicit.map(str::trim).filter(|value| !value.is_empty()) {
         if proc::which(explicit).is_none() {
-            return Err(format!("container engine `{explicit}` was not found on PATH"));
+            return Err(format!(
+                "container engine `{explicit}` was not found on PATH"
+            ));
         }
         return Ok(explicit.to_string());
     }
@@ -50,8 +52,10 @@ fn resolve_engine(explicit: Option<&str>) -> Result<String, String> {
             return Ok(candidate.to_string());
         }
     }
-    Err("no container engine found: install docker, podman or nerdctl, or set `container.engine`"
-        .to_string())
+    Err(
+        "no container engine found: install docker, podman or nerdctl, or set `container.engine`"
+            .to_string(),
+    )
 }
 
 pub fn engine(spec: &ContainerSpec) -> Result<String, String> {
@@ -294,6 +298,59 @@ pub async fn remove(engine: &str, name: &str) {
         .stderr(Stdio::null())
         .status()
         .await;
+}
+
+/// True when the engine reports the container as running.
+pub async fn running(engine: &str, name: &str) -> bool {
+    let output = tokio::process::Command::new(engine)
+        .args(["inspect", "--format", "{{.State.Running}}", name])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await;
+    match output {
+        Ok(output) if output.status.success() => {
+            String::from_utf8_lossy(&output.stdout).trim() == "true"
+        }
+        _ => false,
+    }
+}
+
+/// True when every container of the project is running.
+pub async fn compose_running(runtime: &ComposeRuntime) -> bool {
+    let mut args = compose_base_args(runtime);
+    args.push("ps".to_string());
+    args.push("-q".to_string());
+    let output = tokio::process::Command::new(&runtime.engine)
+        .args(&args)
+        .current_dir(&runtime.cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .await;
+    let Ok(output) = output else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    let ids: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect();
+    if ids.is_empty() {
+        return false;
+    }
+    for id in ids {
+        if !running(&runtime.engine, &id).await {
+            return false;
+        }
+    }
+    true
 }
 
 /// One CPU/memory sample for a running container.
@@ -563,7 +620,11 @@ mod tests {
         let mut opts = StartOptions::new("");
         opts.name = Some("immich".into());
         opts.containers = vec![
-            spec("ghcr.io/immich-app/immich-server:v1.119.0", Some("server"), &["valkey"]),
+            spec(
+                "ghcr.io/immich-app/immich-server:v1.119.0",
+                Some("server"),
+                &["valkey"],
+            ),
             spec("docker.io/valkey/valkey:9", Some("valkey"), &[]),
             spec(
                 "ghcr.io/immich-app/immich-machine-learning:v1.119.0",
@@ -612,10 +673,7 @@ mod tests {
         assert_eq!(container_name(&opts, 4, 1), "valkey");
         // A member without a name falls back to the app name and member name.
         opts.containers[2].name = None;
-        assert_eq!(
-            container_name(&opts, 4, 2),
-            "fe-4-immich-machine-learning"
-        );
+        assert_eq!(container_name(&opts, 4, 2), "fe-4-immich-machine-learning");
     }
 
     #[test]
@@ -695,7 +753,8 @@ mod tests {
 
     #[test]
     fn compose_without_a_file_is_rejected() {
-        let dir = std::env::temp_dir().join(format!("ferrite-compose-missing-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("ferrite-compose-missing-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let mut opts = StartOptions::new("");
         opts.compose = Some(ComposeSpec {

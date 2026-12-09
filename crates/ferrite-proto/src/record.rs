@@ -10,6 +10,12 @@ use crate::config::{ComposeSpec, ContainerSpec, ExecMode};
 pub enum ProcStatus {
     #[serde(rename = "launching")]
     Launching,
+    /// The container engine is building an image.
+    #[serde(rename = "building")]
+    Building,
+    /// The container engine is pulling an image.
+    #[serde(rename = "pulling")]
+    Pulling,
     #[serde(rename = "online")]
     Online,
     #[serde(rename = "stopping")]
@@ -27,6 +33,8 @@ impl ProcStatus {
     pub fn as_str(&self) -> &'static str {
         match self {
             ProcStatus::Launching => "launching",
+            ProcStatus::Building => "building",
+            ProcStatus::Pulling => "pulling",
             ProcStatus::Online => "online",
             ProcStatus::Stopping => "stopping",
             ProcStatus::Stopped => "stopped",
@@ -36,7 +44,10 @@ impl ProcStatus {
     }
 
     pub fn is_running(&self) -> bool {
-        matches!(self, ProcStatus::Online | ProcStatus::Launching)
+        matches!(
+            self,
+            ProcStatus::Online | ProcStatus::Launching | ProcStatus::Building | ProcStatus::Pulling
+        )
     }
 }
 
@@ -147,7 +158,11 @@ mod tests {
         let json = serde_json::to_string(&ProcStatus::OneLaunchStatus).unwrap();
         assert_eq!(json, "\"one-launch-status\"");
         assert_eq!(ProcStatus::Online.as_str(), "online");
+        assert_eq!(ProcStatus::Building.as_str(), "building");
+        assert_eq!(ProcStatus::Pulling.as_str(), "pulling");
         assert!(ProcStatus::Online.is_running());
+        assert!(ProcStatus::Building.is_running());
+        assert!(ProcStatus::Pulling.is_running());
         assert!(!ProcStatus::Stopped.is_running());
     }
 

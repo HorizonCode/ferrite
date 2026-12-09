@@ -577,7 +577,9 @@ html.dark .logo-dark {
 }
 
 .fleet-segment.status-online,
-.fleet-segment.status-launching {
+.fleet-segment.status-launching,
+.fleet-segment.status-building,
+.fleet-segment.status-pulling {
   background: var(--green);
 }
 
@@ -924,7 +926,9 @@ html.dark .logo-dark {
 }
 
 .status-dot.status-online,
-.status-dot.status-launching {
+.status-dot.status-launching,
+.status-dot.status-building,
+.status-dot.status-pulling {
   background: var(--green);
   box-shadow: 0 0 0 3px var(--green-soft);
 }
@@ -952,7 +956,9 @@ html.dark .logo-dark {
 }
 
 .status-text-online,
-.status-text-launching {
+.status-text-launching,
+.status-text-building,
+.status-text-pulling {
   color: var(--green);
 }
 
@@ -1657,6 +1663,8 @@ html.dark .logo-dark {
 }
 
 .status-pill.status-launching,
+.status-pill.status-building,
+.status-pill.status-pulling,
 .status-pill.status-stopping {
   border-color: color-mix(in srgb, var(--amber) 35%, transparent);
   background: var(--amber-soft);
