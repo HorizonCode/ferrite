@@ -94,6 +94,7 @@ fe uninstall --self --purge           # also remove ~/.ferrite
 ## Quick start
 
 ```sh
+fe setup                             # one-time: migrate PM2 or containers
 fe start ./server.js                 # start and supervise
 fe start ./app.py --max-memory-restart 300M
 fe start ./worker.sh -i 4 --exec-mode cluster
@@ -107,6 +108,13 @@ fe stop api
 fe delete api
 fe kill                              # stop everything and exit the daemon
 ```
+
+On a new install, the first interactive command runs `fe setup`. It asks
+whether to continue in the CLI or in the web UI, then offers to migrate PM2
+apps and Docker or Podman containers. The web wizard previews the plan, shows
+live progress and a console log, and can cancel. `fe setup --status` prints
+what was found, `--dry-run` prints the commands, `--only` selects apps, and
+`--reset` asks again.
 
 Any target that PM2 accepts works here: an id (`fe restart 3`), a name
 (`fe restart api`), several at once (`fe restart 0 1 api`), a namespace, `all`,
@@ -191,7 +199,7 @@ reference. The groups are:
 | Lifecycle | `start`, `stop`, `restart`, `reload`, `gracefulReload`, `delete`, `scale`, `reset`, `kill` |
 | Inspection | `list`, `jlist`, `prettylist`, `describe`, `monit` / `imonit`, `pid`, `id`, `ping`, `report` |
 | Logs | `logs`, `flush`, `reloadLogs` |
-| Persistence / boot | `save`, `resurrect`, `import`, `startup`, `unstartup` |
+| Persistence / boot | `save`, `resurrect`, `import`, `takeover`, `import-containers`, `startup`, `unstartup` |
 | Signals & messaging | `sendSignal`, `send`, `attach`, `trigger` |
 | Config | `set`, `get`, `conf`, `unset`, `multiset`, `env` |
 | Ecosystem | `ecosystem` / `init` |
@@ -228,6 +236,9 @@ reference. The groups are:
 | `pm2 serve ./dist 8080 --spa` | `fe serve ./dist 8080 --spa` |
 | `pm2-runtime start ecosystem.config.js` | `fe-runtime ecosystem.config.js` |
 | `PM2_HOME` | `FERRITE_HOME` (`PM2_HOME` is still honoured) |
+
+For a full walkthrough, including Docker and Podman containers, see
+[docs/migration.md](docs/migration.md).
 
 Existing `ecosystem.config.js` files work unchanged; `pm2.config.*` and
 `ferrite.config.*` are also found. Note that a `.js` ecosystem file needs
@@ -387,6 +398,13 @@ fe start ./immich/compose.yaml
 fe start                                    # in a directory with a compose file
 ```
 
+Existing containers and Compose projects can move under Ferrite:
+
+```sh
+fe import-containers --dry-run        # show what would be imported
+fe import-containers                  # import from docker, podman or nerdctl
+```
+
 See [docs/containers.md](docs/containers.md) for groups, Compose keys, engine
 detection and the limits.
 
@@ -442,6 +460,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 - [JavaScript and Python clients](docs/clients.md)
 - [Deploy workflow](docs/deploy.md)
 - [Containers](docs/containers.md)
+- [Migrating from PM2 and Docker](docs/migration.md)
 - [PM2 compatibility](COMPATIBILITY.md)
 - [Packaging and release bundles](packaging/README.md)
 

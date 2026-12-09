@@ -3,7 +3,7 @@
 Generated from `fe --help` and each subcommand help. Re-generate with:
 
 ```sh
-for c in start stop restart reload gracefulReload delete scale reset kill list jlist prettylist describe monit pid id ping report logs flush reloadLogs install uninstall "module:generate" publish package save resurrect import takeover startup unstartup sendSignal send trigger attach set get conf unset multiset env update ecosystem web serve deploy completion; do
+for c in start stop restart reload gracefulReload delete scale reset kill list jlist prettylist describe monit pid id ping report logs flush reloadLogs install uninstall "module:generate" publish package save resurrect import takeover setup import-containers startup unstartup sendSignal send trigger attach set get conf unset multiset env update ecosystem web serve deploy completion; do
   fe "$c" --help
   echo
 done
@@ -19,53 +19,58 @@ a PM2-compatible process manager
 Usage: fe [OPTIONS] <COMMAND>
 
 Commands:
-  start            Start an app, ecosystem file or shell command
-  stop             Stop a process (keeps it in the list)
-  restart          Restart a process
-  reload           Zero-downtime reload (cluster apps), restart otherwise
-  gracefulReload   Reload using the app's shutdown message protocol [alias: graceful-reload]
-  delete           Stop a process and remove it from the list [alias: del]
-  scale            Scale a cluster-mode app
-  reset            Reset restart counters
-  kill             Stop everything and shut the daemon down
-  list             List managed processes [aliases: ls, l, status]
-  jlist            Raw JSON process list
-  prettylist       Pretty JSON process list
-  describe         Show every detail of a process [alias: show]
-  monit            Interactive dashboard (CPU/memory sparklines + logs) [alias: imonit]
-  pid              Print pids
-  id               Print ids for a name
-  ping             Check whether the daemon is alive
-  report           Print a diagnostic bundle
-  logs             Stream logs
-  flush            Truncate log files [alias: flushLogs]
-  reloadLogs       Reopen log files (for external logrotate) [alias: reload-logs]
-  install          Install a module or a built-in module
-  uninstall        Uninstall a module or the Ferrite binaries
-  module:generate  Scaffold a new module [alias: module-generate]
-  publish          Publish a module with npm
-  package          Package a module with npm pack
-  save             Persist the current process list
-  resurrect        Restore processes from the dump file
-  startup          Generate and install an init service
-  unstartup        Remove the generated init service
-  sendSignal       Send a signal to a process [alias: send-signal]
-  send             Write a line to the app's stdin
-  trigger          Invoke a custom action exposed by a Node app
-  attach           Attach this terminal to a process (Ctrl-C detaches)
-  set              Set a global config key
-  get              Read a global config key
-  conf             Print the whole config
-  unset            Remove a global config key
-  multiset         Set several keys at once (`k1 v1 k2 v2` or `k1=v1`)
-  env              Print a process environment
-  update           Restart the daemon preserving the process list
-  ecosystem        Generate a sample ecosystem file [alias: init]
-  web              Show the web UI URL and access token
-  serve            Serve a directory as a managed process
-  deploy           Deploy with SSH + git
-  completion       Print shell completions
-  help             Print this message or the help of the given subcommand(s)
+  start              Start an app, ecosystem file or shell command
+  stop               Stop a process (keeps it in the list)
+  restart            Restart a process
+  reload             Zero-downtime reload (cluster apps), restart otherwise
+  gracefulReload     Reload using the app's shutdown message protocol [alias: graceful-reload]
+  delete             Stop a process and remove it from the list [alias: del]
+  scale              Scale a cluster-mode app
+  reset              Reset restart counters
+  kill               Stop everything and shut the daemon down
+  list               List managed processes [aliases: ls, l, status]
+  jlist              Raw JSON process list
+  prettylist         Pretty JSON process list
+  describe           Show every detail of a process [alias: show]
+  monit              Interactive dashboard (CPU/memory sparklines + logs) [alias: imonit]
+  pid                Print pids
+  id                 Print ids for a name
+  ping               Check whether the daemon is alive
+  report             Print a diagnostic bundle
+  logs               Stream logs [alias: log]
+  flush              Truncate log files [alias: flushLogs]
+  reloadLogs         Reopen log files (for external logrotate) [alias: reload-logs]
+  install            Install a module or a built-in module
+  uninstall          Uninstall a module, or the Ferrite binaries with --self
+  module:generate    Scaffold a new module [alias: module-generate]
+  publish            Publish a module with npm
+  package            Package a module with npm pack
+  save               Persist the current process list
+  resurrect          Restore processes from the dump file
+  import             Import every process saved by `pm2 save` [alias: import-pm2]
+  takeover           Take over a running PM2: import its apps, remove its autostart, start them here
+  setup              Set up Ferrite and offer to migrate existing apps
+  import-containers  Import existing Docker/Podman containers and Compose projects [aliases:
+                     import-docker, import-podman]
+  startup            Generate and install an init service
+  unstartup          Remove the generated init service
+  sendSignal         Send a signal to a process [alias: send-signal]
+  send               Write a line to the app's stdin
+  trigger            Invoke a custom action exposed by a Node app
+  attach             Attach this terminal to a process (Ctrl-C detaches)
+  set                Set a global config key; with no arguments, list the keys
+  get                Read a global config key
+  conf               Print the whole config
+  unset              Remove a global config key
+  multiset           Set several keys at once (`k1 v1 k2 v2` or `k1=v1`)
+  env                Print a process environment
+  update             Restart the daemon preserving the process list
+  ecosystem          Generate a sample ecosystem file [alias: init]
+  web                Show the daemon's web UI address and access token
+  serve              Serve a directory as a managed process
+  deploy             Deploy with SSH + git
+  completion         Print shell completions
+  help               Print this message or the help of the given subcommand(s)
 
 Options:
       --no-color               Disable colored output
@@ -667,6 +672,7 @@ Options:
       --dry-run                Parse the dump and report what would happen without starting anything
       --no-daemon              Run the daemon in the foreground for debugging
       --namespace <NAMESPACE>  Namespace used when starting apps
+      --only <NAME>            Only import these app names (repeatable or comma-separated)
   -h, --help                   Print help
 ```
 
@@ -685,7 +691,8 @@ log pair, matching the wrapper's shared stdout.
 
 `--dry-run` prints the apps that would be imported, existing-name conflicts,
 module warnings and log destinations. It checks conflicts only when a daemon
-is already running, and never copies logs or starts processes.
+is already running, and never copies logs or starts processes. `--only` keeps
+only the named apps; repeat it or use a comma-separated list.
 
 ## fe takeover
 
@@ -696,6 +703,7 @@ Usage: fe takeover [OPTIONS]
 
 Options:
       --no-color               Disable colored output
+      --only <NAME>            Only take over these app names (repeatable or comma-separated)
   -s, --silent                 Suppress informational output
       --no-daemon              Run the daemon in the foreground for debugging
       --namespace <NAMESPACE>  Namespace used when starting apps
@@ -711,7 +719,8 @@ is removed only after that import and a successful Ferrite autostart install.
 
 If PM2 is not running, the command stops and points at `fe import`. Names that
 Ferrite already manages are skipped: use `fe import --force` to replace them
-later. A failure to remove the PM2 boot entry is reported as a warning, but the
+later. `--only` takes over only the named apps. Takeover still stops all PM2
+apps, so the others stay stopped in the saved dump until you import them. A failure to remove the PM2 boot entry is reported as a warning, but the
 import still runs; remove it by hand with `pm2 unstartup`.
 
 When PM2 had a boot entry, takeover keeps that behaviour: after the import it
@@ -723,6 +732,96 @@ leaves the apps running and keeps the PM2 entry, so the machine still has a
 boot entry; run `fe startup --install` later. If PM2 was not in autostart, no
 Ferrite boot entry is added and `pm2 unstartup` is not run, so a custom PM2
 entry that detection missed is never removed.
+
+## fe setup
+
+```
+Set up Ferrite and offer to migrate existing apps
+
+Usage: fe setup [OPTIONS]
+
+Options:
+      --force                  Ask again even if setup was already done
+      --no-color               Disable colored output
+      --no-input               Print the migration commands instead of asking questions
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --status                 Print the setup marker and what was detected
+      --namespace <NAMESPACE>  Namespace used when starting apps
+      --reset                  Remove the setup marker so the next command asks again
+      --dry-run                Print the migration commands without running them
+      --pm2                    Migrate PM2 only, without questions
+      --containers             Import containers only, without questions
+      --only <NAME>            Only migrate these app names (repeatable or comma-separated)
+      --undo                   Remove the marker and print rollback information
+  -h, --help                   Print help
+```
+
+The first interactive command on a new install runs `fe setup`. It looks for a
+PM2 dump or live PM2 install and for running Docker, Podman or nerdctl
+containers. If the web UI is enabled, it first asks whether to continue in the
+CLI or in the web UI. The web UI shows the same choices; choosing it prints the
+dashboard URL and token and leaves setup open, so the browser takes over.
+
+In the CLI, setup asks before each migration and reuses the normal commands:
+`fe takeover` for a live PM2, `fe import` for a saved dump, and
+`fe import-containers` for containers. It asks about the web UI at the end.
+Errors are warnings: one failed migration does not stop the others.
+
+Setup runs once. Finishing or skipping writes `$FERRITE_HOME/setup.done`;
+`--force` asks again. `--no-input` never asks: it prints the commands and marks
+setup done, for scripts and provisioning. `fe set setup:prompt false` turns the
+first-run question off without writing the marker.
+
+`--status` prints the marker, the PM2 home, the engine path and whether the
+engine is running. `--reset` removes the marker. `--dry-run` prints the
+commands that would run and changes nothing. `--pm2` and `--containers` run one
+migration without questions, for scripts. `--only` limits either migration to
+the named apps. `--undo` removes the marker and prints the PM2 dump, the newest
+container backup and the commands to roll back; it does not delete apps.
+
+After a successful migration, setup offers to install the boot entry. The web
+wizard has the same option. The command may need root; if it fails, setup
+reports it and the apps stay running.
+
+## fe import-containers
+
+```
+Import existing Docker/Podman containers and Compose projects
+
+Usage: fe import-containers [OPTIONS]
+
+Options:
+      --engine <ENGINE>        Container engine binary; detected when omitted
+      --no-color               Disable colored output
+      --all                    Also import containers that are not running
+  -s, --silent                 Suppress informational output
+      --force                  Replace apps that Ferrite already manages
+      --no-daemon              Run the daemon in the foreground for debugging
+      --dry-run                Show what would be imported without removing or starting anything
+      --namespace <NAMESPACE>  Namespace used when starting apps
+      --only <NAME>            Only import these app names (repeatable or comma-separated)
+  -h, --help                   Print help
+```
+
+`fe import-containers` reads the running containers of an engine with `ps` and
+`inspect`; `--all` adds the stopped ones. A Compose project (from its labels)
+becomes one Compose app when its config file is readable, so `compose up`
+adopts the running containers. Other containers become container apps, and a
+Compose project without a readable file becomes a container group.
+
+The new apps keep the image, command, published ports, mounts, network,
+working directory, user and environment of the source. Source containers are
+removed just before Ferrite starts its copies, so names and ports stay the
+same. Their definitions are saved first in
+`$FERRITE_HOME/import-containers-<timestamp>.json`, which is a normal
+ecosystem file.
+
+`--dry-run` lists the apps and existing-name conflicts without removing or
+starting anything. A name that Ferrite already manages is skipped; `--force`
+deletes the old app and its containers before the import. Ferrite-labelled
+containers and Compose one-off containers are ignored. `--only` keeps only the
+named apps; repeat it or use a comma-separated list.
 
 ## fe startup
 

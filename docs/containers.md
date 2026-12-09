@@ -187,6 +187,41 @@ Compose app it runs `compose down --remove-orphans`. `-v` also removes the named
 volumes of the app and runs `compose down --volumes`. Bind mounts are never
 removed.
 
+## Import existing containers
+
+`fe import-containers` reads the running containers of one engine and registers
+them as apps. `--all` also reads containers that are stopped. It uses the
+engine's own metadata, so a single container needs no Compose file.
+
+```sh
+fe import-containers --dry-run          # show the plan
+fe import-containers                    # docker, podman or nerdctl
+fe import-containers --engine podman    # pick one engine
+fe import-containers --all              # include stopped containers
+```
+
+- A Compose project becomes a Compose app when its config file can be read
+  from the project labels. Then `<engine> compose up` adopts the running
+  containers, with no stop in between.
+- A project without a readable file becomes a container group. Other
+  containers become container apps.
+- Image, command, published ports, mounts, network, working directory, user
+  and environment are copied. The source container is stopped and removed just
+  before Ferrite starts its copy, so the name stays the same.
+- Before it removes a container, Ferrite writes the new app definitions to
+  `$FERRITE_HOME/import-containers-<timestamp>.json`. If a start fails, load
+  that file with `fe start`.
+- Containers labelled `ferrite.*` and Compose one-off containers are skipped.
+  A name that Ferrite already manages is skipped unless `--force`, which
+  deletes the old app and its containers first.
+- Duplicate names get a suffix (`web`, `web-2`).
+
+The first interactive command on a new install also offers this import in
+`fe setup`, in the CLI or in the web UI.
+
+See [migration.md](migration.md) for a full PM2 and container migration
+checklist.
+
 ## Engine and requirements
 
 - `containers[].engine` or `compose.engine` wins. Otherwise Ferrite uses the
