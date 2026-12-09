@@ -259,7 +259,7 @@ impl Supervisor {
         drop(snap);
         let line = format!(
             "{} ferrite: {message}\n",
-            format_date("%Y-%m-%dT%H:%M:%S", &chrono::Local::now())
+            format_date("%Y-%m-%dT%H:%M:%S", &jiff::ZonedDateTime::now())
         );
         self.logs.write(&path, line.as_bytes()).await;
     }
@@ -1571,7 +1571,7 @@ fn spawn_log_pump<R>(
                 format!(
                     "{}\n",
                     serde_json::json!({
-                        "timestamp": format_date("YYYY-MM-DD HH:mm:ss.SSS", &chrono::Local::now()),
+                        "timestamp": format_date("YYYY-MM-DD HH:mm:ss.SSS", &jiff::ZonedDateTime::now()),
                         "type": if is_err { "err" } else { "out" },
                         "process_id": id,
                         "app_name": name,
@@ -1582,13 +1582,17 @@ fn spawn_log_pump<R>(
                 match &format.prefix {
                     Some(fmt) => format!(
                         "{}: {label} | {text}\n",
-                        format_date(fmt, &chrono::Local::now())
+                        format_date(fmt, &jiff::ZonedDateTime::now())
                     ),
                     None => format!("{label} | {text}\n"),
                 }
             } else {
                 match &format.prefix {
-                    Some(fmt) => format!("{}: {}\n", format_date(fmt, &chrono::Local::now()), text),
+                    Some(fmt) => format!(
+                        "{}: {}\n",
+                        format_date(fmt, &jiff::ZonedDateTime::now()),
+                        text
+                    ),
                     None => format!("{text}\n"),
                 }
             };
@@ -1620,18 +1624,13 @@ async fn cron_loop(expr: String, tx: mpsc::Sender<Internal>) {
         Err(_) => return,
     };
     loop {
-        let now = chrono::Local::now().naive_local();
-        let Some(next) = parsed.next_after(now) else {
-            return;
-        };
-        let Some(next_local) =
-            chrono::TimeZone::from_local_datetime(&chrono::Local, &next).single()
-        else {
+        let now = jiff::ZonedDateTime::now();
+        let Some(next) = parsed.next_in(&now, &jiff::tz::TimeZone::system()) else {
             tokio::time::sleep(Duration::from_secs(30)).await;
             continue;
         };
-        let wait_ms =
-            (next_local.timestamp_millis() - chrono::Local::now().timestamp_millis()).max(0) as u64;
+        let wait_ms = (next.timestamp().as_millisecond() - jiff::Timestamp::now().as_millisecond())
+            .max(0) as u64;
         tokio::time::sleep(Duration::from_millis(wait_ms)).await;
         if tx.send(Internal::CronRestart).await.is_err() {
             return;

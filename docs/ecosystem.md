@@ -82,6 +82,10 @@ Every key is also accepted as a CLI flag (`--max-memory-restart 300M`,
 `--exec-mode cluster`, `--watch`, ...). Unknown keys are preserved in the dump
 and reported as warnings instead of being ignored silently.
 
+`log_date_format` accepts the PM2 tokens (`YYYY`, `YY`, `MM`, `DD`, `HH`,
+`mm`, `ss`, `SSS`, `Z`, `ZZ`) and `strftime` directives such as `%Y-%m-%d`.
+The PM2 tokens are translated, so existing ecosystem files keep working.
+
 ## Selecting apps and environments
 
 ```sh

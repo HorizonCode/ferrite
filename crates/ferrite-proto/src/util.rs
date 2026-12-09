@@ -308,44 +308,55 @@ pub fn package_version(script: &Path, cwd: &Path) -> Option<String> {
 }
 
 /// Format a date using PM2's `log_date_format` tokens.
-pub fn format_date(fmt: &str, dt: &chrono::DateTime<chrono::Local>) -> String {
-    let mut out = String::new();
+///
+/// The PM2 tokens are translated to `strftime` directives, so a format that
+/// already uses `%` directives also works.
+pub fn format_date(fmt: &str, dt: &jiff::ZonedDateTime) -> String {
+    dt.strftime(&to_strftime(fmt)).to_string()
+}
+
+/// Translate PM2/chrono date tokens to `strftime` directives.
+fn to_strftime(fmt: &str) -> String {
+    const TOKENS: [(&str, &str); 10] = [
+        ("YYYY", "%Y"),
+        ("YY", "%y"),
+        ("SSS", "%3f"),
+        ("MM", "%m"),
+        ("DD", "%d"),
+        ("HH", "%H"),
+        ("mm", "%M"),
+        ("ss", "%S"),
+        ("ZZ", "%Z"),
+        ("Z", "%z"),
+    ];
+    let mut out = String::with_capacity(fmt.len() + 8);
     let mut rest = fmt;
-    while !rest.is_empty() {
-        if rest.starts_with("YYYY") {
-            out.push_str(&dt.format("%Y").to_string());
-            rest = &rest[4..];
-        } else if rest.starts_with("YY") {
-            out.push_str(&dt.format("%y").to_string());
-            rest = &rest[2..];
-        } else if rest.starts_with("SSS") {
-            out.push_str(&dt.format("%3f").to_string());
-            rest = &rest[3..];
-        } else if rest.starts_with("MM") {
-            out.push_str(&dt.format("%m").to_string());
-            rest = &rest[2..];
-        } else if rest.starts_with("DD") {
-            out.push_str(&dt.format("%d").to_string());
-            rest = &rest[2..];
-        } else if rest.starts_with("HH") {
-            out.push_str(&dt.format("%H").to_string());
-            rest = &rest[2..];
-        } else if rest.starts_with("mm") {
-            out.push_str(&dt.format("%M").to_string());
-            rest = &rest[2..];
-        } else if rest.starts_with("ss") {
-            out.push_str(&dt.format("%S").to_string());
-            rest = &rest[2..];
-        } else if rest.starts_with("ZZ") {
-            out.push_str(&dt.format("%Z").to_string());
-            rest = &rest[2..];
-        } else if rest.starts_with('Z') {
-            out.push_str(&dt.format("%z").to_string());
-            rest = &rest[1..];
-        } else {
-            let c = rest.chars().next().unwrap();
-            out.push(c);
-            rest = &rest[c.len_utf8()..];
+    while let Some(ch) = rest.chars().next() {
+        if ch == '%' {
+            // Keep an existing strftime directive as it is.
+            let mut chars = rest.chars();
+            chars.next();
+            out.push('%');
+            if let Some(next) = chars.next() {
+                out.push(next);
+                rest = &rest[1 + next.len_utf8()..];
+            } else {
+                rest = "";
+            }
+            continue;
+        }
+        let mut matched = false;
+        for (token, directive) in TOKENS {
+            if rest.starts_with(token) {
+                out.push_str(directive);
+                rest = &rest[token.len()..];
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            out.push(ch);
+            rest = &rest[ch.len_utf8()..];
         }
     }
     out
@@ -353,8 +364,9 @@ pub fn format_date(fmt: &str, dt: &chrono::DateTime<chrono::Local>) -> String {
 
 /// Timestamp used for the default `time` log prefix.
 pub fn log_timestamp() -> String {
-    let now = chrono::Local::now();
-    now.format("%Y-%m-%dT%H:%M:%S%.3f").to_string()
+    jiff::ZonedDateTime::now()
+        .strftime("%Y-%m-%dT%H:%M:%S%.3f")
+        .to_string()
 }
 
 #[cfg(test)]
@@ -413,12 +425,15 @@ mod tests {
 
     #[test]
     fn date_format_tokens() {
-        use chrono::TimeZone;
-        let dt = chrono::Local.with_ymd_and_hms(2024, 3, 9, 7, 5, 4).unwrap();
+        let dt = jiff::tz::TimeZone::UTC
+            .to_zoned_datetime(jiff::civil::date(2024, 3, 9).at(7, 5, 4, 0))
+            .unwrap();
         assert_eq!(
             format_date("YYYY-MM-DD HH:mm:ss", &dt),
             "2024-03-09 07:05:04"
         );
         assert_eq!(format_date("DD/MM", &dt), "09/03");
+        assert_eq!(format_date("%Y-%m-%d", &dt), "2024-03-09");
+        assert_eq!(format_date("HH:mm:ss.SSS", &dt), "07:05:04.000");
     }
 }

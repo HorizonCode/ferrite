@@ -1,6 +1,7 @@
 //! Minimal five-field cron parser used by `cron_restart` and log rotation.
 
-use chrono::{Datelike, Duration, NaiveDateTime, Timelike};
+use jiff::civil::{DateTime, Weekday};
+use jiff::Span;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CronExpr {
@@ -47,15 +48,15 @@ impl CronExpr {
         })
     }
 
-    pub fn matches(&self, dt: &NaiveDateTime) -> bool {
-        if !self.minute.contains(&dt.minute())
-            || !self.hour.contains(&dt.hour())
-            || !self.month.contains(&dt.month())
+    pub fn matches(&self, dt: &DateTime) -> bool {
+        if !self.minute.contains(&(dt.minute() as u32))
+            || !self.hour.contains(&(dt.hour() as u32))
+            || !self.month.contains(&(dt.month() as u32))
         {
             return false;
         }
-        let dom_ok = self.dom.contains(&dt.day());
-        let dow_ok = self.dow.contains(&dt.weekday().num_days_from_sunday());
+        let dom_ok = self.dom.contains(&(dt.day() as u32));
+        let dow_ok = self.dow.contains(&weekday_number(dt.weekday()));
         if self.dom_restricted && self.dow_restricted {
             dom_ok || dow_ok
         } else {
@@ -64,21 +65,45 @@ impl CronExpr {
     }
 
     /// First matching minute strictly after `from`.
-    pub fn next_after(&self, from: NaiveDateTime) -> Option<NaiveDateTime> {
-        let base = NaiveDateTime::new(from.date(), from.time().with_second(0)?.with_nanosecond(0)?);
-        let mut cur = base + Duration::minutes(1);
+    pub fn next_after(&self, from: DateTime) -> Option<DateTime> {
+        let base = from.with().second(0).subsec_nanosecond(0).build().ok()?;
+        let minute = Span::new().minutes(1);
+        let mut cur = base.checked_add(minute).ok()?;
         // Four years of minutes covers every valid cron expression.
         for _ in 0..(4 * 366 * 24 * 60) {
             if self.matches(&cur) {
                 return Some(cur);
             }
-            cur += Duration::minutes(1);
+            cur = cur.checked_add(minute).ok()?;
         }
         None
     }
 
-    pub fn next_from_now(&self) -> Option<NaiveDateTime> {
-        self.next_after(chrono::Local::now().naive_local())
+    pub fn next_from_now(&self) -> Option<DateTime> {
+        self.next_after(jiff::ZonedDateTime::now().datetime())
+    }
+
+    /// Next fire time in `tz`. A local time that DST skips is moved forward to
+    /// the first valid time, the same way a clock does.
+    pub fn next_in(
+        &self,
+        now: &jiff::ZonedDateTime,
+        tz: &jiff::tz::TimeZone,
+    ) -> Option<jiff::ZonedDateTime> {
+        let next = self.next_after(now.datetime())?;
+        tz.to_zoned_datetime(next).ok()
+    }
+}
+
+fn weekday_number(day: Weekday) -> u32 {
+    match day {
+        Weekday::Sunday => 0,
+        Weekday::Monday => 1,
+        Weekday::Tuesday => 2,
+        Weekday::Wednesday => 3,
+        Weekday::Thursday => 4,
+        Weekday::Friday => 5,
+        Weekday::Saturday => 6,
     }
 }
 
@@ -140,44 +165,39 @@ fn parse_field(field: &str, min: u32, max: u32) -> Result<Vec<u32>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::NaiveDate;
 
-    fn dt(s: &str) -> NaiveDateTime {
-        NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S").unwrap()
+    fn dt(s: &str) -> DateTime {
+        s.parse().unwrap()
     }
 
     #[test]
     fn parses_and_matches_daily_midnight() {
         let c = CronExpr::parse("0 0 * * *").unwrap();
-        assert!(c.matches(&dt("2024-05-06 00:00:00")));
-        assert!(!c.matches(&dt("2024-05-06 00:01:00")));
+        assert!(c.matches(&dt("2024-05-06T00:00:00")));
+        assert!(!c.matches(&dt("2024-05-06T00:01:00")));
         assert_eq!(
-            c.next_after(dt("2024-05-06 00:00:00")).unwrap(),
-            dt("2024-05-07 00:00:00")
+            c.next_after(dt("2024-05-06T00:00:00")).unwrap(),
+            dt("2024-05-07T00:00:00")
         );
     }
 
     #[test]
     fn steps_and_ranges() {
         let c = CronExpr::parse("*/15 * * * *").unwrap();
-        assert!(c.matches(&dt("2024-01-01 10:45:00")));
-        assert!(!c.matches(&dt("2024-01-01 10:46:00")));
+        assert!(c.matches(&dt("2024-01-01T10:45:00")));
+        assert!(!c.matches(&dt("2024-01-01T10:46:00")));
 
         let weekdays = CronExpr::parse("0 9-17 * * 1-5").unwrap();
         // 2024-05-06 is a Monday.
-        assert!(weekdays.matches(&dt("2024-05-06 09:00:00")));
-        assert!(weekdays.matches(&dt("2024-05-10 17:00:00")));
-        assert!(!weekdays.matches(&dt("2024-05-11 09:00:00")));
+        assert!(weekdays.matches(&dt("2024-05-06T09:00:00")));
+        assert!(weekdays.matches(&dt("2024-05-10T17:00:00")));
+        assert!(!weekdays.matches(&dt("2024-05-11T09:00:00")));
     }
 
     #[test]
     fn dow_seven_means_sunday() {
         let c = CronExpr::parse("0 0 * * 7").unwrap();
-        let sunday = NaiveDate::from_ymd_opt(2024, 5, 12).unwrap();
-        assert!(c.matches(&NaiveDateTime::new(
-            sunday,
-            chrono::NaiveTime::from_hms_opt(0, 0, 0).unwrap()
-        )));
+        assert!(c.matches(&dt("2024-05-12T00:00:00")));
     }
 
     #[test]
@@ -191,8 +211,29 @@ mod tests {
     fn next_run_crosses_days() {
         let c = CronExpr::parse("30 2 * * *").unwrap();
         assert_eq!(
-            c.next_after(dt("2024-01-31 23:00:00")).unwrap(),
-            dt("2024-02-01 02:30:00")
+            c.next_after(dt("2024-01-31T23:00:00")).unwrap(),
+            dt("2024-02-01T02:30:00")
         );
+    }
+
+    #[test]
+    fn spring_forward_moves_a_skipped_time_forward() {
+        // New York skips 02:00-03:00 on 2026-03-08.
+        let tz = jiff::tz::TimeZone::get("America/New_York").unwrap();
+        let now = tz.to_zoned_datetime(dt("2026-03-08T01:00:00")).unwrap();
+        let c = CronExpr::parse("30 2 * * *").unwrap();
+
+        // Cron works on civil time, so the next match is still 02:30.
+        assert_eq!(
+            c.next_after(now.datetime()).unwrap(),
+            dt("2026-03-08T02:30:00")
+        );
+
+        // 02:30 does not exist that day, so it runs at 03:30 EDT.
+        let next = c.next_in(&now, &tz).unwrap();
+        assert_eq!(next.date(), jiff::civil::date(2026, 3, 8));
+        assert_eq!(next.hour(), 3);
+        assert_eq!(next.minute(), 30);
+        assert_eq!(next.offset().seconds(), -4 * 3600);
     }
 }

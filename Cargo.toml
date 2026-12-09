@@ -26,7 +26,7 @@ tokio = { version = "1.54.1", features = ["full"] }
 libc = "0.2.191"
 anyhow = "1.0.105"
 thiserror = "2.0.21"
-chrono = { version = "0.4.45", default-features = false, features = ["std", "clock"] }
+jiff = "1"
 clap = { version = "4.6.10", features = ["derive", "env", "wrap_help"] }
 clap_complete = "4.6.12"
 comfy-table = { version = "8.0.1", features = ["custom_styling"] }

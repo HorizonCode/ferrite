@@ -110,8 +110,10 @@ impl LogSink {
 
     async fn rotate(&self, rot: &RotationSettings) {
         let stamp = match &rot.date_format {
-            Some(fmt) => format_date(fmt, &chrono::Local::now()),
-            None => chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string(),
+            Some(fmt) => format_date(fmt, &jiff::ZonedDateTime::now()),
+            None => jiff::ZonedDateTime::now()
+                .strftime("%Y-%m-%d_%H-%M-%S")
+                .to_string(),
         };
         let file_name = self
             .path
