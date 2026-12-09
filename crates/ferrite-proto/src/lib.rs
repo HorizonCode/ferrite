@@ -14,7 +14,8 @@ pub mod rpc;
 pub mod util;
 
 pub use config::{
-    ExecMode, GlobalConfig, RotationSettings, StartOptions, Watch, DEFAULT_NAMESPACE,
+    ExecMode, GlobalConfig, RotationSettings, Setting, StartOptions, Watch, DEFAULT_NAMESPACE,
+    SETTINGS,
 };
 pub use error::{Error, Result};
 pub use events::{Event, Subscription};

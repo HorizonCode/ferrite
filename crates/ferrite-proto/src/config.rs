@@ -705,6 +705,72 @@ impl StartOptions {
     }
 }
 
+/// A global key that `fe set` accepts, with its default and one-line meaning.
+pub struct Setting {
+    pub key: &'static str,
+    pub default: &'static str,
+    pub description: &'static str,
+}
+
+/// The settings users can change with `fe set <key> <value>`.
+pub const SETTINGS: &[Setting] = &[
+    Setting {
+        key: "ferrite:sample_interval",
+        default: "1000",
+        description: "metrics sample interval, ms",
+    },
+    Setting {
+        key: "ferrite-logrotate:enabled",
+        default: "true",
+        description: "rotate app logs",
+    },
+    Setting {
+        key: "ferrite-logrotate:max_size",
+        default: "10M",
+        description: "rotate above this size",
+    },
+    Setting {
+        key: "ferrite-logrotate:retain",
+        default: "30",
+        description: "old files to keep",
+    },
+    Setting {
+        key: "ferrite-logrotate:compress",
+        default: "false",
+        description: "gzip rotated files",
+    },
+    Setting {
+        key: "ferrite-logrotate:dateFormat",
+        default: "off",
+        description: "date suffix format",
+    },
+    Setting {
+        key: "ferrite-logrotate:rotateInterval",
+        default: "off",
+        description: "scheduled rotate cron",
+    },
+    Setting {
+        key: "ferrite-logrotate:workerInterval",
+        default: "30",
+        description: "rotation check, seconds",
+    },
+    Setting {
+        key: "web:host",
+        default: "127.0.0.1",
+        description: "dashboard bind address",
+    },
+    Setting {
+        key: "web:port",
+        default: "9615",
+        description: "dashboard port",
+    },
+    Setting {
+        key: "web:enabled",
+        default: "true",
+        description: "dashboard and HTTP API",
+    },
+];
+
 /// Global settings stored in `~/.ferrite/config`.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct GlobalConfig {

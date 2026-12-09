@@ -8,7 +8,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use ferrite_api::Client;
 use ferrite_assets::{ECOSYSTEM_JS, ECOSYSTEM_JSON, MODULE_INDEX_JS, MODULE_PACKAGE_JSON};
 use ferrite_proto::compose::{is_compose_file, COMPOSE_FILES};
-use ferrite_proto::config::{ComposeSpec, GlobalConfig, StartOptions, Watch};
+use ferrite_proto::config::{ComposeSpec, GlobalConfig, StartOptions, Watch, SETTINGS};
 use ferrite_proto::ecosystem::Ecosystem;
 use ferrite_proto::events::{Event, Subscription};
 use ferrite_proto::lock::FileLock;
@@ -1251,12 +1251,39 @@ async fn mutate_config(global: &Global, mutate: impl FnOnce(&mut GlobalConfig)) 
     Ok(())
 }
 
-pub async fn set(key: String, value: String, global: &Global) -> Result<()> {
+pub async fn set(key: Option<String>, value: Option<String>, global: &Global) -> Result<()> {
+    let Some(key) = key else {
+        show_settings(global.color());
+        return Ok(());
+    };
+    let Some(value) = value else {
+        bail!("`{key}` needs a value (run `fe set` to see the keys)");
+    };
     mutate_config(global, |config| config.set(&key, parse_value(&value))).await?;
     if !global.silent {
-        println!("{key} = {value}");
+        render::done(format!("{key} = {value}"), global.color());
     }
     Ok(())
+}
+
+/// List the settings `fe set` accepts, with the value in effect now.
+fn show_settings(color: bool) {
+    let paths = Paths::new();
+    let config = GlobalConfig::load(&paths.config_file());
+    let rows: Vec<(&str, String, bool, &str)> = SETTINGS
+        .iter()
+        .map(|setting| {
+            let value = config.lookup(setting.key);
+            let is_set = value.is_some();
+            (
+                setting.key,
+                value.unwrap_or_else(|| setting.default.to_string()),
+                is_set,
+                setting.description,
+            )
+        })
+        .collect();
+    render::settings(&rows, color);
 }
 
 pub fn get(key: String) -> Result<()> {

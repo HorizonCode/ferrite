@@ -338,8 +338,11 @@ pub enum Cmd {
     },
     /// Attach this terminal to a process (Ctrl-C detaches)
     Attach { target: String },
-    /// Set a global config key
-    Set { key: String, value: String },
+    /// Set a global config key; with no arguments, list the keys
+    Set {
+        key: Option<String>,
+        value: Option<String>,
+    },
     /// Read a global config key
     Get { key: String },
     /// Print the whole config

@@ -599,27 +599,98 @@ pub fn print_table(records: &[ProcessRecord], color: bool) {
 }
 
 pub fn hint(text: &str, color: bool) {
-    println!("{}", paint(text, MUTED, color));
+    // Wrap instead of overrunning a narrow terminal; continuation lines keep
+    // the same indentation as the text.
+    for (index, line) in wrap_value(text, terminal_width().saturating_sub(4))
+        .iter()
+        .enumerate()
+    {
+        if index == 0 {
+            println!(
+                "{} {}",
+                paint("  ›", FAINT, color),
+                paint(line, MUTED, color)
+            );
+        } else {
+            println!("    {}", paint(line, MUTED, color));
+        }
+    }
+}
+
+/// The keys `fe set` accepts: the current value, and the default when unset.
+/// A changed value is highlighted; the description is dropped on narrow
+/// terminals so the keys and values always fit.
+pub fn settings(rows: &[(&str, String, bool, &str)], color: bool) {
+    println!(
+        "{} {}",
+        paint("fe set", TITLE, color),
+        paint("<key> <value>", MUTED, color)
+    );
+    println!();
+    let key_width = rows
+        .iter()
+        .map(|(key, ..)| key.chars().count())
+        .max()
+        .unwrap_or(0);
+    let value_width = rows
+        .iter()
+        .map(|(_, value, ..)| value.chars().count())
+        .max()
+        .unwrap_or(0);
+    let desc_width = rows
+        .iter()
+        .map(|(.., description)| description.chars().count())
+        .max()
+        .unwrap_or(0);
+    let width = terminal_width();
+    let show_desc = width >= key_width + value_width + desc_width + 6;
+    // Too narrow for a key and a value on one line: put the value below.
+    let stacked = width < key_width + value_width + GAP.len() + 2;
+    for (key, value, is_set, description) in rows {
+        let key = paint(format!("{key:<key_width$}"), FAINT, color);
+        let code = if *is_set { ACCENT } else { MUTED };
+        if show_desc {
+            println!(
+                "  {key}{GAP}{}{GAP}{}",
+                paint(format!("{value:<value_width$}"), code, color),
+                paint(description, MUTED, color)
+            );
+        } else if stacked {
+            println!("  {key}");
+            println!("    {}", paint(value, code, color));
+        } else {
+            println!("  {key}{GAP}{}", paint(value, code, color));
+        }
+    }
+    println!();
+    let width = terminal_width();
+    let text = if width >= 90 {
+        "changed values are highlighted · `fe get <key>` reads one · `fe unset <key>` restores the default"
+    } else {
+        "`fe unset <key>` restores the default"
+    };
+    hint(&fit(text, width.saturating_sub(4)), color);
 }
 
 /// Report the apps a command changed, in the same table as `fe list`.
 pub fn changed(verb: &str, records: &[ProcessRecord], color: bool) {
     if records.is_empty() {
-        println!("{verb} no processes");
+        println!("{} {verb} no processes", paint("○", FAINT, color));
         return;
     }
     println!(
-        "{}",
+        "{} {}",
+        paint("✓", GREEN, color),
         paint(
             format!("{verb} {} {}", records.len(), process_word(records.len())),
-            &format!("1;{ACCENT}"),
+            TITLE,
             color
         )
     );
     println!();
     print_table(records, color);
     println!();
-    hint("Use `fe describe <name>` for details.", color);
+    hint("`fe describe <name>` shows every field.", color);
 }
 
 /// Report deleted apps by name. A table would look like they still exist.

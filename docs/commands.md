@@ -814,13 +814,13 @@ delivered, `fe` prints an explicit error instead of discarding it.
 ## fe set
 
 ```
-Set a global config key
+Set a global config key; with no arguments, list the keys
 
-Usage: fe set [OPTIONS] <KEY> <VALUE>
+Usage: fe set [OPTIONS] [KEY] [VALUE]
 
 Arguments:
-  <KEY>    
-  <VALUE>  
+  [KEY]    
+  [VALUE]  
 
 Options:
       --no-color               Disable colored output
@@ -829,6 +829,10 @@ Options:
       --namespace <NAMESPACE>  Namespace used when starting apps
   -h, --help                   Print help
 ```
+
+With no arguments, `fe set` lists the keys it accepts, the value in effect and
+the default of each key. A changed value is highlighted. `fe unset <key>`
+restores the default.
 
 ## fe get
 
