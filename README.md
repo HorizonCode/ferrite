@@ -212,12 +212,13 @@ reference. The groups are:
 | `pm2 scale api +2` | `fe scale api +2` |
 | `pm2 logs` | `fe logs` |
 | `pm2 flush` | `fe flush` |
-| `pm2 monit` | `fe monit` |
+| `pm2 monit` / `pm2 imonit` | `fe monit` / `fe imonit` |
 | `pm2 describe api` | `fe describe api` |
 | `pm2 jlist` | `fe jlist` |
 | `pm2 save` | `fe save` |
 | `pm2 resurrect` | `fe resurrect` |
 | Importing a PM2 install (`~/.pm2`, processes and logs) | `fe import ~/.pm2` (or `fe import` for the default home; `--dry-run` previews) |
+| Taking over a running PM2 (import, stop, swap autostart) | `fe takeover` |
 | `pm2 startup` / `pm2 unstartup` | `fe startup` / `fe unstartup` |
 | `pm2 sendSignal SIGUSR1 api` | `fe sendSignal SIGUSR1 api` |
 | `pm2 set pm2-logrotate:max_size 10M` | `fe set ferrite-logrotate:max_size 10M` |

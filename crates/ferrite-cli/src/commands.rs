@@ -18,7 +18,9 @@ use ferrite_proto::record::{ProcStatus, ProcessRecord};
 use ferrite_proto::rpc::{Command, Reply};
 use ferrite_proto::util::{self, shell_split};
 use ferrite_proto::{ExecMode, VERSION};
-use ferrite_startup::{detect as detect_init, InitSystem, StartupOptions};
+use ferrite_startup::{
+    detect as detect_init, pm2_autostart_configured, InitSystem, StartupOptions,
+};
 use serde_json::Value;
 
 use crate::render;
@@ -1109,7 +1111,144 @@ pub async fn import_pm2(
         .await?;
     if !global.silent {
         render::started(&records, global.color());
-        println!("imported {count} process(es) from {}", path.display());
+        render::done(
+            format!("imported {count} process(es) from {}", path.display()),
+            global.color(),
+        );
+    }
+    Ok(())
+}
+
+fn run_pm2(args: &[&str]) -> Result<std::process::Output> {
+    std::process::Command::new("pm2")
+        .args(args)
+        .output()
+        .context("cannot run `pm2` (is PM2 installed?)")
+}
+
+fn pm2_error(output: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let text = stderr.trim();
+    if text.is_empty() {
+        output.status.to_string()
+    } else {
+        text.to_string()
+    }
+}
+
+/// Move a running PM2 install to Ferrite: save the live list, stop PM2, remove
+/// its autostart entry, then import and start every app.
+pub async fn takeover(global: &Global) -> Result<()> {
+    let color = global.color();
+
+    // A live list is required. It also proves PM2 is up before anything stops.
+    let live = run_pm2(&["jlist"])?;
+    if !live.status.success() {
+        bail!(
+            "PM2 is not running ({}); use `fe import` to read a saved dump",
+            pm2_error(&live)
+        );
+    }
+    let running = serde_json::from_slice::<Value>(&live.stdout)
+        .ok()
+        .and_then(|value| value.as_array().map(Vec::len))
+        .unwrap_or(0);
+    if running == 0 {
+        bail!("PM2 has no running processes to take over (use `fe import` to read a saved dump)");
+    }
+
+    // Persist exactly what is running; a stale dump would import stopped apps.
+    let saved = run_pm2(&["save"])?;
+    if !saved.status.success() {
+        bail!("`pm2 save` failed: {}", pm2_error(&saved));
+    }
+
+    // Parse the dump before stopping anything: a bad dump leaves PM2 untouched.
+    let dump_path = pm2::default_dump_path();
+    let dump = pm2::load_dump(&dump_path)?;
+    if dump.apps.is_empty() {
+        bail!(
+            "no importable processes in {} (PM2 modules are not imported)",
+            dump_path.display()
+        );
+    }
+
+    if !global.silent {
+        render::note(
+            format!(
+                "Taking over {running} PM2 {}",
+                render::process_word(running)
+            ),
+            color,
+        );
+    }
+
+    // PM2's boot entry decides whether Ferrite takes over the boot slot too.
+    let init = detect_init();
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .unwrap_or_else(|_| "root".to_string());
+    let had_autostart = pm2_autostart_configured(init, &user);
+
+    // Free the ports and stop PM2's restarts before Ferrite starts its copies.
+    let killed = run_pm2(&["kill"])?;
+    if !killed.status.success() {
+        bail!("`pm2 kill` failed: {}", pm2_error(&killed));
+    }
+
+    import_pm2(Some(dump_path), false, false, false, global)
+        .await
+        .context("PM2 is stopped; its dump is kept, retry with `fe import`")?;
+
+    // Install Ferrite's boot entry before removing PM2's. A failed or declined
+    // install must never leave the machine with no boot entry at all.
+    if had_autostart {
+        // The unit runs `fe resurrect` at boot, so persist the imported list.
+        save(global).await?;
+        let options = StartupOptions::new(init);
+        match install_startup(&options, false) {
+            Ok(()) => {
+                if !global.silent {
+                    render::done(
+                        format!(
+                            "Ferrite autostart installed ({})",
+                            options.unit_path().display()
+                        ),
+                        color,
+                    );
+                }
+            }
+            Err(error) => {
+                if !global.silent {
+                    render::warn(
+                        format!(
+                            "could not install Ferrite autostart: {error:#}; run `fe startup --install` manually (PM2 autostart was kept)"
+                        ),
+                        color,
+                    );
+                }
+                return Ok(());
+            }
+        }
+
+        // Detection can miss a custom PM2 service name, so never remove an
+        // entry unless a replacement was installed just above.
+        let unstartup = run_pm2(&["unstartup"])?;
+        if unstartup.status.success() {
+            if !global.silent {
+                render::done("PM2 removed from autostart", color);
+            }
+        } else if !global.silent {
+            render::warn(
+                format!(
+                    "PM2 stopped, but its autostart entry is still there ({}); run `pm2 unstartup` manually",
+                    pm2_error(&unstartup)
+                ),
+                color,
+            );
+        }
+    } else if !global.silent {
+        render::hint("PM2 had no autostart entry", color);
     }
     Ok(())
 }
@@ -1775,23 +1914,40 @@ pub fn startup(
     println!("# install with:");
     println!("#   {}", options.install_command());
     if install {
-        let unit_path = options.unit_path();
-        let temp = std::env::temp_dir().join(format!("fe-unit-{}", std::process::id()));
-        std::fs::write(&temp, &unit)?;
-        let copy = format!("install -m 644 {} {}", temp.display(), unit_path.display());
-        let copy_status = std::process::Command::new("sudo")
-            .arg("sh")
-            .arg("-c")
-            .arg(&copy)
-            .status()
-            .context("cannot run the privileged install command")?;
-        if !copy_status.success() {
-            bail!(
-                "failed to install {} (root privileges are required)",
-                unit_path.display()
-            );
-        }
-        let enable = options.install_command();
+        install_startup(&options, true)?;
+        println!("installed {}", options.unit_path().display());
+    }
+    Ok(())
+}
+
+/// Write the unit and enable it. With `start` false the unit is only enabled
+/// for the next boot, so a running daemon is not duplicated. The commands need
+/// root, so `sudo` prompts in the user's terminal; callers must treat a failure
+/// as non-fatal when the processes are already running.
+fn install_startup(options: &StartupOptions, start: bool) -> Result<()> {
+    let unit = options.generate();
+    let unit_path = options.unit_path();
+    let temp = std::env::temp_dir().join(format!("fe-unit-{}", std::process::id()));
+    std::fs::write(&temp, &unit)?;
+    let copy = format!("install -m 644 {} {}", temp.display(), unit_path.display());
+    let copy_status = std::process::Command::new("sudo")
+        .arg("sh")
+        .arg("-c")
+        .arg(&copy)
+        .status()
+        .context("cannot run the privileged install command")?;
+    if !copy_status.success() {
+        bail!(
+            "failed to install {} (root privileges are required)",
+            unit_path.display()
+        );
+    }
+    let enable = if start {
+        Some(options.install_command())
+    } else {
+        options.enable_command()
+    };
+    if let Some(enable) = enable {
         let enable_status = std::process::Command::new("sh")
             .arg("-c")
             .arg(&enable)

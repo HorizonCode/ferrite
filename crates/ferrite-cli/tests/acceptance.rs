@@ -860,3 +860,201 @@ fn config_store_round_trip() {
         .status
         .success());
 }
+
+struct TakeoverFixture {
+    log: PathBuf,
+    pm2_home: PathBuf,
+    pm2_autostart: Option<PathBuf>,
+}
+
+/// Fake `pm2` and `sudo` that log every call. With `with_autostart`, returns
+/// `None` on init systems where the test cannot create a user-level PM2
+/// autostart file (no root).
+fn takeover_fixture(sandbox: &Sandbox, with_autostart: bool) -> Option<TakeoverFixture> {
+    sandbox.write_script(
+        "pm2",
+        "#!/bin/sh\nprintf 'pm2 %s\\n' \"$*\" >> \"$PM2_LOG\"\nif [ \"$1\" = jlist ]; then printf '%s\\n' '[{\"name\":\"saved\"}]'; fi\nif [ \"$1\" = unstartup ]; then exit \"${UNSTARTUP_EXIT:-0}\"; fi\nexit 0\n",
+    );
+    sandbox.write_script(
+        "sudo",
+        "#!/bin/sh\nprintf 'sudo %s\\n' \"$*\" >> \"$PM2_LOG\"\nexit \"${SUDO_EXIT:-0}\"\n",
+    );
+
+    let pm2_autostart = if with_autostart {
+        let path = match ferrite_startup::detect() {
+            ferrite_startup::InitSystem::Launchd => {
+                sandbox.home.join("Library/LaunchAgents/pm2.fe-test.plist")
+            }
+            ferrite_startup::InitSystem::Systemd => sandbox
+                .home
+                .join(".config/systemd/user/pm2-fe-test.service"),
+            other => {
+                eprintln!("skip takeover test: no user-level PM2 autostart path for {other}");
+                return None;
+            }
+        };
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "").unwrap();
+        Some(path)
+    } else {
+        None
+    };
+
+    let app = sandbox.write_script(
+        "takeover-app.sh",
+        "#!/bin/bash\nwhile true; do sleep 1; done\n",
+    );
+    // Not under `work`: `work/pm2` is the fake binary, not a directory.
+    let pm2_home = sandbox.base.join("pm2home");
+    std::fs::create_dir_all(&pm2_home).unwrap();
+    let dump = serde_json::json!([{
+        "name": "saved",
+        "pm_exec_path": app.to_string_lossy(),
+        "pm_cwd": sandbox.work.to_string_lossy(),
+        "exec_mode": "fork",
+        "instances": 1,
+        "env": {}
+    }]);
+    std::fs::write(
+        pm2_home.join("dump.pm2"),
+        serde_json::to_vec(&dump).unwrap(),
+    )
+    .unwrap();
+
+    Some(TakeoverFixture {
+        log: sandbox.work.join("pm2.log"),
+        pm2_home,
+        pm2_autostart,
+    })
+}
+
+#[test]
+fn takeover_installs_ferrite_autostart_before_pm2_unstartup() {
+    let sandbox = Sandbox::new("takeover-order");
+    let Some(fixture) = takeover_fixture(&sandbox, true) else {
+        return;
+    };
+    let path = format!(
+        "{}:{}",
+        sandbox.work.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let pm2_home = fixture.pm2_home.to_string_lossy().to_string();
+    let home = sandbox.home.to_string_lossy().to_string();
+    let log = fixture.log.to_string_lossy().to_string();
+    let env: Vec<(&str, &str)> = vec![
+        ("PATH", path.as_str()),
+        ("PM2_HOME", pm2_home.as_str()),
+        ("PM2_LOG", log.as_str()),
+        ("SUDO_EXIT", "0"),
+        ("USER", "fe-test"),
+        ("HOME", home.as_str()),
+    ];
+
+    let output = sandbox.fe_with_env_ok(&["takeover"], &env);
+    assert!(output.contains("Ferrite autostart installed"), "{output}");
+    assert!(output.contains("PM2 removed from autostart"), "{output}");
+
+    let log = std::fs::read_to_string(&fixture.log).unwrap();
+    let install = log
+        .find("install -m 644")
+        .unwrap_or_else(|| panic!("no unit install in calls:\n{log}"));
+    let unstartup = log
+        .find("pm2 unstartup")
+        .unwrap_or_else(|| panic!("no pm2 unstartup in calls:\n{log}"));
+    assert!(
+        install < unstartup,
+        "Ferrite unit must be installed before `pm2 unstartup`:\n{log}"
+    );
+    assert!(
+        log.find("pm2 kill").unwrap_or(usize::MAX) < install,
+        "PM2 must stop before the Ferrite unit is installed:\n{log}"
+    );
+}
+
+#[test]
+fn takeover_failed_autostart_install_keeps_pm2_entry() {
+    let sandbox = Sandbox::new("takeover-failed");
+    let Some(fixture) = takeover_fixture(&sandbox, true) else {
+        return;
+    };
+    let path = format!(
+        "{}:{}",
+        sandbox.work.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let pm2_home = fixture.pm2_home.to_string_lossy().to_string();
+    let home = sandbox.home.to_string_lossy().to_string();
+    let log = fixture.log.to_string_lossy().to_string();
+    let env: Vec<(&str, &str)> = vec![
+        ("PATH", path.as_str()),
+        ("PM2_HOME", pm2_home.as_str()),
+        ("PM2_LOG", log.as_str()),
+        ("SUDO_EXIT", "1"),
+        ("USER", "fe-test"),
+        ("HOME", home.as_str()),
+    ];
+
+    let output = sandbox.fe_with_env(&["takeover"], &env);
+    assert!(
+        output.status.success(),
+        "a failed autostart install must not fail the takeover\nstderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("could not install Ferrite autostart"),
+        "{stderr}"
+    );
+    assert!(stderr.contains("PM2 autostart was kept"), "{stderr}");
+
+    let log = std::fs::read_to_string(&fixture.log).unwrap();
+    assert!(
+        !log.contains("pm2 unstartup"),
+        "PM2 entry must be kept when the Ferrite install fails:\n{log}"
+    );
+    let pm2_autostart = fixture.pm2_autostart.as_ref().expect("autostart path");
+    assert!(
+        pm2_autostart.exists(),
+        "PM2 autostart file was removed: {}",
+        pm2_autostart.display()
+    );
+}
+
+#[test]
+fn takeover_without_pm2_autostart_skips_unstartup() {
+    let sandbox = Sandbox::new("takeover-no-boot");
+    let Some(fixture) = takeover_fixture(&sandbox, false) else {
+        return;
+    };
+    let path = format!(
+        "{}:{}",
+        sandbox.work.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let pm2_home = fixture.pm2_home.to_string_lossy().to_string();
+    let home = sandbox.home.to_string_lossy().to_string();
+    let log = fixture.log.to_string_lossy().to_string();
+    let env: Vec<(&str, &str)> = vec![
+        ("PATH", path.as_str()),
+        ("PM2_HOME", pm2_home.as_str()),
+        ("PM2_LOG", log.as_str()),
+        ("SUDO_EXIT", "0"),
+        ("USER", "fe-test"),
+        ("HOME", home.as_str()),
+    ];
+
+    let output = sandbox.fe_with_env_ok(&["takeover"], &env);
+    assert!(output.contains("PM2 had no autostart entry"), "{output}");
+
+    let log = std::fs::read_to_string(&fixture.log).unwrap();
+    assert!(log.contains("pm2 kill"), "PM2 should still stop:\n{log}");
+    assert!(
+        !log.contains("pm2 unstartup"),
+        "nothing was installed, so PM2's entry must not be removed:\n{log}"
+    );
+    assert!(
+        !log.contains("install -m 644"),
+        "no Ferrite unit should be installed without a PM2 boot entry:\n{log}"
+    );
+}

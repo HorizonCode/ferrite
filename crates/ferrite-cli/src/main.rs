@@ -296,6 +296,8 @@ pub enum Cmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Take over a running PM2: import its apps, remove its autostart, start them here
+    Takeover,
     /// Generate and install an init service
     Startup {
         system: Option<String>,
@@ -576,6 +578,7 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
             no_logs,
             dry_run,
         } => c::import_pm2(path, force, no_logs, dry_run, global).await,
+        Cmd::Takeover => c::takeover(global).await,
         Cmd::Startup {
             system,
             user,

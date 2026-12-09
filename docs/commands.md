@@ -3,7 +3,7 @@
 Generated from `fe --help` and each subcommand help. Re-generate with:
 
 ```sh
-for c in start stop restart reload gracefulReload delete scale reset kill list jlist prettylist describe monit pid id ping report logs flush reloadLogs install uninstall "module:generate" publish package save resurrect import startup unstartup sendSignal send trigger attach set get conf unset multiset env update ecosystem web serve deploy completion; do
+for c in start stop restart reload gracefulReload delete scale reset kill list jlist prettylist describe monit pid id ping report logs flush reloadLogs install uninstall "module:generate" publish package save resurrect import takeover startup unstartup sendSignal send trigger attach set get conf unset multiset env update ecosystem web serve deploy completion; do
   fe "$c" --help
   echo
 done
@@ -686,6 +686,43 @@ log pair, matching the wrapper's shared stdout.
 `--dry-run` prints the apps that would be imported, existing-name conflicts,
 module warnings and log destinations. It checks conflicts only when a daemon
 is already running, and never copies logs or starts processes.
+
+## fe takeover
+
+```
+Take over a running PM2: import its apps, remove its autostart, start them here
+
+Usage: fe takeover [OPTIONS]
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+`fe takeover` moves a live PM2 install to Ferrite in one step. It asks PM2 for
+its running list, saves that list to the dump, and checks the dump can be
+parsed before it changes anything. It then runs `pm2 kill` to stop PM2 and its
+apps and imports the dump with `fe import`, which starts every app under
+Ferrite, so the names, ports and environment stay the same. The PM2 boot entry
+is removed only after that import and a successful Ferrite autostart install.
+
+If PM2 is not running, the command stops and points at `fe import`. Names that
+Ferrite already manages are skipped: use `fe import --force` to replace them
+later. A failure to remove the PM2 boot entry is reported as a warning, but the
+import still runs; remove it by hand with `pm2 unstartup`.
+
+When PM2 had a boot entry, takeover keeps that behaviour: after the import it
+saves the list and installs and enables Ferrite's own autostart on the same init
+system, so the apps start again after a reboot. It enables the unit for boot
+without starting a second daemon, because the current one keeps running. This
+happens before `pm2 unstartup`. If that install needs root and fails, it warns,
+leaves the apps running and keeps the PM2 entry, so the machine still has a
+boot entry; run `fe startup --install` later. If PM2 was not in autostart, no
+Ferrite boot entry is added and `pm2 unstartup` is not run, so a custom PM2
+entry that detection missed is never removed.
 
 ## fe startup
 

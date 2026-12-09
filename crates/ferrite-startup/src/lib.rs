@@ -191,6 +191,29 @@ impl StartupOptions {
         }
     }
 
+    /// Register the unit for the next boot without starting it now. Used when
+    /// a daemon already runs (takeover), so no second daemon is spawned.
+    pub fn enable_command(&self) -> Option<String> {
+        Some(match self.system {
+            InitSystem::Systemd => format!(
+                "sudo systemctl daemon-reload && sudo systemctl enable {}",
+                self.service_name
+            ),
+            InitSystem::Upstart => "sudo initctl reload-configuration".to_string(),
+            // A plist in /Library/LaunchDaemons loads at boot; `launchctl load`
+            // would start it now.
+            InitSystem::Launchd => return None,
+            InitSystem::OpenRc => format!("sudo rc-update add {} default", self.service_name),
+            InitSystem::Rcd => format!("sudo sysrc {}_enable=YES", self.service_name),
+            InitSystem::SystemV => format!("sudo update-rc.d {} defaults", self.service_name),
+            InitSystem::Windows => format!(
+                "sc create {} binPath= \"{}\" start= auto",
+                self.service_name,
+                self.daemon()
+            ),
+        })
+    }
+
     pub fn uninstall_command(&self) -> String {
         match self.system {
             InitSystem::Systemd => format!(
@@ -390,6 +413,49 @@ impl StartupOptions {
     }
 }
 
+/// Boot entries written by `pm2 startup` for this user. PM2 has no query for
+/// this, so check its known unit names; the caller only uses them to decide
+/// whether Ferrite should take the boot slot over.
+pub fn pm2_autostart_files(system: InitSystem, user: &str) -> Vec<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match system {
+        InitSystem::Systemd => {
+            let mut files = vec![PathBuf::from(format!(
+                "/etc/systemd/system/pm2-{user}.service"
+            ))];
+            if let Some(home) = &home {
+                files.push(home.join(format!(".config/systemd/user/pm2-{user}.service")));
+            }
+            files
+        }
+        InitSystem::Upstart => vec![
+            PathBuf::from(format!("/etc/init.d/pm2-{user}")),
+            PathBuf::from("/etc/init.d/pm2-init.sh"),
+        ],
+        InitSystem::Launchd => {
+            let mut files = Vec::new();
+            if let Some(home) = &home {
+                // PM2 writes `pm2.<user>.plist`; older versions used PM2.plist.
+                files.push(home.join(format!("Library/LaunchAgents/pm2.{user}.plist")));
+                files.push(home.join("Library/LaunchAgents/PM2.plist"));
+            }
+            files
+        }
+        InitSystem::OpenRc => vec![PathBuf::from("/etc/init.d/pm2")],
+        InitSystem::SystemV => vec![PathBuf::from(format!("/etc/init.d/pm2-{user}"))],
+        InitSystem::Rcd => vec![PathBuf::from(format!("/usr/local/etc/rc.d/pm2_{user}"))],
+        // `sc` has no stable unit name to check; there is nothing to detect.
+        InitSystem::Windows => Vec::new(),
+    }
+}
+
+/// True when PM2 left a boot entry for this user on this machine.
+pub fn pm2_autostart_configured(system: InitSystem, user: &str) -> bool {
+    pm2_autostart_files(system, user)
+        .iter()
+        .any(|path| path.exists())
+}
+
 fn ferrite_proto_paths_home() -> PathBuf {
     // Avoid a dependency cycle: resolve the same way ferrite-proto does.
     for key in ["FERRITE_HOME", "PM2_HOME"] {
@@ -447,6 +513,45 @@ mod tests {
         assert!(plist.contains("<key>Label</key>"));
         assert!(plist.contains("dev.ferrite.ferrite"));
         assert!(plist.trim_end().ends_with("</plist>"));
+    }
+
+    #[test]
+    fn pm2_autostart_names_match_pm2() {
+        let systemd = pm2_autostart_files(InitSystem::Systemd, "deploy");
+        assert!(systemd.iter().any(|p| p.ends_with("pm2-deploy.service")));
+        let launchd = pm2_autostart_files(InitSystem::Launchd, "deploy");
+        assert!(launchd.iter().any(|p| p.ends_with("pm2.deploy.plist")));
+        assert!(pm2_autostart_files(InitSystem::OpenRc, "deploy")
+            .iter()
+            .any(|p| p.ends_with("pm2")));
+        assert!(pm2_autostart_files(InitSystem::Rcd, "deploy")
+            .iter()
+            .any(|p| p.ends_with("pm2_deploy")));
+        assert!(pm2_autostart_files(InitSystem::Windows, "deploy").is_empty());
+    }
+
+    #[test]
+    fn pm2_autostart_is_detected_in_the_user_agent_dir() {
+        let home = std::env::temp_dir().join(format!("ferrite-pm2a-{}", std::process::id()));
+        let agents = home.join("Library/LaunchAgents");
+        std::fs::create_dir_all(&agents).unwrap();
+        std::fs::write(agents.join("pm2.testuser.plist"), "").unwrap();
+        let old = std::env::var_os("HOME");
+        std::env::set_var("HOME", &home);
+        let found = pm2_autostart_configured(InitSystem::Launchd, "testuser");
+        match old {
+            Some(value) => std::env::set_var("HOME", value),
+            None => std::env::remove_var("HOME"),
+        }
+        assert!(found);
+    }
+
+    #[test]
+    fn enable_commands_do_not_start_a_second_service() {
+        let systemd = opts(InitSystem::Systemd).enable_command().unwrap();
+        assert!(systemd.contains("systemctl enable ferrite"));
+        assert!(!systemd.contains("--now"));
+        assert!(opts(InitSystem::Launchd).enable_command().is_none());
     }
 
     #[test]
