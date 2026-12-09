@@ -837,6 +837,81 @@ fn list_json_and_jlist_include_spec_fields() {
 }
 
 #[test]
+fn import_containers_dry_run_reads_the_engine() {
+    let sandbox = Sandbox::new("import-containers");
+    let inspect = sandbox.work.join("inspect.json");
+    std::fs::write(
+        &inspect,
+        serde_json::json!([{
+            "Id": "abc123",
+            "Name": "/legacy-web",
+            "State": { "Running": true },
+            "Config": {
+                "Image": "nginx:1.27",
+                "Cmd": ["nginx", "-g", "daemon off;"],
+                "Env": ["TZ=UTC"],
+                "Labels": {}
+            },
+            "HostConfig": { "PortBindings": {} },
+            "Mounts": []
+        }])
+        .to_string(),
+    )
+    .unwrap();
+    let log = sandbox.work.join("docker.log");
+    sandbox.write_script(
+        "docker",
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$DOCKER_LOG\"\nif [ \"$1\" = ps ]; then printf 'abc123\\n'; exit 0; fi\nif [ \"$1\" = inspect ]; then cat \"$DOCKER_INSPECT\"; exit 0; fi\nexit 0\n",
+    );
+    let path = format!(
+        "{}:{}",
+        sandbox.work.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let output = sandbox.fe_with_env(
+        &["import-containers", "--engine", "docker", "--dry-run"],
+        &[
+            ("PATH", &path),
+            ("DOCKER_LOG", log.to_str().unwrap()),
+            ("DOCKER_INSPECT", inspect.to_str().unwrap()),
+        ],
+    );
+    assert!(
+        output.status.success(),
+        "import-containers failed\nstdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains("legacy-web"), "stdout: {stdout}");
+    assert!(stdout.contains("would be imported"), "stdout: {stdout}");
+    let calls = std::fs::read_to_string(&log).unwrap_or_default();
+    assert!(calls.contains("ps -q --no-trunc"), "calls: {calls}");
+    assert!(calls.contains("inspect abc123"), "calls: {calls}");
+    assert!(!calls.contains("rm "), "dry run removed: {calls}");
+}
+
+#[test]
+fn setup_no_input_writes_the_marker() {
+    let sandbox = Sandbox::new("setup-marker");
+    let empty = sandbox.work.join("empty-bin");
+    std::fs::create_dir_all(&empty).unwrap();
+    let home = sandbox.home.to_string_lossy().to_string();
+    let path = empty.to_string_lossy().to_string();
+    let env = [("HOME", home.as_str()), ("PATH", path.as_str())];
+
+    let output = sandbox.fe_with_env_ok(&["setup", "--no-input"], &env);
+    assert!(output.contains("Welcome to Ferrite"), "{output}");
+    assert!(
+        sandbox.home.join("setup.done").is_file(),
+        "setup did not write its marker"
+    );
+
+    let output = sandbox.fe_with_env_ok(&["setup"], &env);
+    assert!(output.contains("setup is already done"), "{output}");
+}
+
+#[test]
 fn unknown_script_is_rejected() {
     let sandbox = Sandbox::new("missing");
     let output = sandbox.fe(&["start", "does-not-exist.js"]);
