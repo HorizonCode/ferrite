@@ -925,11 +925,43 @@ fn print_import_plan(
     }
 }
 
+/// Warn when a port is already bound. During a preview the source app may
+/// still hold it, so the message says so instead of calling it a conflict.
+pub fn warn_port_in_use(port: u16, color: bool) {
+    if std::net::TcpListener::bind(("127.0.0.1", port)).is_err() {
+        render::warn(
+            format!("port {port} is in use now; the source app may hold it"),
+            color,
+        );
+    }
+}
+
+/// Read the host port from a `host:container` or `ip:host:container` spec.
+pub fn host_port(spec: &str) -> Option<u16> {
+    let parts: Vec<&str> = spec.rsplitn(3, ':').collect();
+    if parts.len() < 2 {
+        return None;
+    }
+    parts[1].trim().parse().ok()
+}
+
+/// Split repeated `--only` values and comma-separated lists into names.
+pub fn split_only(values: &[String]) -> Vec<String> {
+    values
+        .iter()
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
 pub async fn import_pm2(
     source: Option<PathBuf>,
     force: bool,
     no_logs: bool,
     dry_run: bool,
+    only: Vec<String>,
     global: &Global,
 ) -> Result<()> {
     let (path, pm2_home) = match source {
@@ -944,7 +976,15 @@ pub async fn import_pm2(
             (dump, home)
         }
     };
-    let dump = pm2::load_dump(&path)?;
+    let mut dump = pm2::load_dump(&path)?;
+    let only = split_only(&only);
+    if !only.is_empty() {
+        dump.apps
+            .retain(|app| only.iter().any(|name| name == &app.options.app_name()));
+        if dump.apps.is_empty() {
+            bail!("no saved apps matched --only");
+        }
+    }
     if dump.apps.is_empty() && dump.modules.is_empty() {
         bail!("no processes saved in {}", path.display());
     }
@@ -1020,6 +1060,14 @@ pub async fn import_pm2(
         if dry_run {
             if !global.silent {
                 print_import_plan(&app, &sources, &targets, no_logs, conflict, force);
+                if let Some(port) = app
+                    .options
+                    .env
+                    .get("PORT")
+                    .and_then(|value| value.trim().parse::<u16>().ok())
+                {
+                    warn_port_in_use(port, global.color());
+                }
             }
             if conflict && !force {
                 skipped += 1;
@@ -1138,7 +1186,7 @@ fn pm2_error(output: &std::process::Output) -> String {
 
 /// Move a running PM2 install to Ferrite: save the live list, stop PM2, remove
 /// its autostart entry, then import and start every app.
-pub async fn takeover(global: &Global) -> Result<()> {
+pub async fn takeover(only: Vec<String>, global: &Global) -> Result<()> {
     let color = global.color();
 
     // A live list is required. It also proves PM2 is up before anything stops.
@@ -1172,6 +1220,16 @@ pub async fn takeover(global: &Global) -> Result<()> {
             dump_path.display()
         );
     }
+    // Check the selection before `pm2 kill`: a bad name must not stop PM2.
+    let only = split_only(&only);
+    if !only.is_empty()
+        && !dump
+            .apps
+            .iter()
+            .any(|app| only.iter().any(|name| name == &app.options.app_name()))
+    {
+        bail!("no saved apps matched --only");
+    }
 
     if !global.silent {
         render::note(
@@ -1196,7 +1254,7 @@ pub async fn takeover(global: &Global) -> Result<()> {
         bail!("`pm2 kill` failed: {}", pm2_error(&killed));
     }
 
-    import_pm2(Some(dump_path), false, false, false, global)
+    import_pm2(Some(dump_path), false, false, false, only.clone(), global)
         .await
         .context("PM2 is stopped; its dump is kept, retry with `fe import`")?;
 
@@ -1573,8 +1631,24 @@ pub async fn web(global: &Global) -> Result<()> {
     if global.silent {
         return Ok(());
     }
-    match std::fs::read_to_string(paths.web_url_file()) {
-        Ok(url) if !url.trim().is_empty() => {
+    // A just-started daemon binds first and writes web.url before it accepts
+    // requests, so wait briefly instead of reporting a false failure.
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let mut url = None;
+    loop {
+        if let Ok(text) = std::fs::read_to_string(paths.web_url_file()) {
+            if !text.trim().is_empty() {
+                url = Some(text);
+                break;
+            }
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    match url {
+        Some(url) => {
             render::note(format!("Web UI: {}", url.trim()), global.color());
             render::hint(&format!("Token:  {token}"), global.color());
             render::hint(
@@ -1582,7 +1656,7 @@ pub async fn web(global: &Global) -> Result<()> {
                 global.color(),
             );
         }
-        _ => {
+        None => {
             render::note(
                 format!(
                     "Web UI: not listening (check web:port and {})",
@@ -1987,4 +2061,17 @@ pub fn unstartup(
         println!("removed");
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_ports_are_read_from_container_specs() {
+        assert_eq!(host_port("8080:80"), Some(8080));
+        assert_eq!(host_port("127.0.0.1:8080:80"), Some(8080));
+        assert_eq!(host_port("[::1]:8080:80"), Some(8080));
+        assert_eq!(host_port("80"), None);
+    }
 }

@@ -2,10 +2,12 @@
 
 mod color;
 mod commands;
+mod import_containers;
 mod monit;
 mod render;
 mod self_uninstall;
 mod serve;
+mod setup;
 
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -295,9 +297,68 @@ pub enum Cmd {
         /// Parse the dump and report what would happen without starting anything
         #[arg(long)]
         dry_run: bool,
+        /// Only import these app names (repeatable or comma-separated)
+        #[arg(long, value_name = "NAME")]
+        only: Vec<String>,
     },
     /// Take over a running PM2: import its apps, remove its autostart, start them here
-    Takeover,
+    Takeover {
+        /// Only take over these app names (repeatable or comma-separated)
+        #[arg(long, value_name = "NAME")]
+        only: Vec<String>,
+    },
+    /// Set up Ferrite and offer to migrate existing apps
+    Setup {
+        /// Ask again even if setup was already done
+        #[arg(long)]
+        force: bool,
+        /// Print the migration commands instead of asking questions
+        #[arg(long)]
+        no_input: bool,
+        /// Print the setup marker and what was detected
+        #[arg(long)]
+        status: bool,
+        /// Remove the setup marker so the next command asks again
+        #[arg(long)]
+        reset: bool,
+        /// Print the migration commands without running them
+        #[arg(long)]
+        dry_run: bool,
+        /// Migrate PM2 only, without questions
+        #[arg(long)]
+        pm2: bool,
+        /// Import containers only, without questions
+        #[arg(long)]
+        containers: bool,
+        /// Only migrate these app names (repeatable or comma-separated)
+        #[arg(long, value_name = "NAME")]
+        only: Vec<String>,
+        /// Remove the marker and print rollback information
+        #[arg(long)]
+        undo: bool,
+    },
+    /// Import existing Docker/Podman containers and Compose projects
+    #[command(
+        name = "import-containers",
+        visible_aliases = ["import-docker", "import-podman"]
+    )]
+    ImportContainers {
+        /// Container engine binary; detected when omitted
+        #[arg(long, value_name = "ENGINE")]
+        engine: Option<String>,
+        /// Also import containers that are not running
+        #[arg(long)]
+        all: bool,
+        /// Replace apps that Ferrite already manages
+        #[arg(long)]
+        force: bool,
+        /// Show what would be imported without removing or starting anything
+        #[arg(long)]
+        dry_run: bool,
+        /// Only import these app names (repeatable or comma-separated)
+        #[arg(long, value_name = "NAME")]
+        only: Vec<String>,
+    },
     /// Generate and install an init service
     Startup {
         system: Option<String>,
@@ -515,6 +576,18 @@ async fn main() -> ExitCode {
         no_daemon: cli.no_daemon,
         namespace: cli.namespace,
     };
+    // The first interactive command asks once where to finish setup. Scripts
+    // and pipes never see the questions, and `fe setup` is always available.
+    if first_run_setup(&cli.command)
+        && !cli.silent
+        && std::io::stdin().is_terminal()
+        && std::io::stdout().is_terminal()
+        && setup::should_run()
+    {
+        if let Err(error) = setup::run(setup::Options::default(), &global).await {
+            render::warn(format!("setup: {error:#}"), global.color());
+        }
+    }
     match dispatch(cli.command, &global).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -522,6 +595,32 @@ async fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// Commands that must not start the welcome flow: setup itself, the migration
+/// commands a user already chose, and commands that do not manage apps.
+fn first_run_setup(command: &Cmd) -> bool {
+    !matches!(
+        command,
+        Cmd::Setup { .. }
+            | Cmd::Completion { .. }
+            | Cmd::Import { .. }
+            | Cmd::Takeover { .. }
+            | Cmd::ImportContainers { .. }
+            | Cmd::Startup { .. }
+            | Cmd::Unstartup { .. }
+            | Cmd::Uninstall { .. }
+            | Cmd::InternalServe { .. }
+            | Cmd::Web
+            | Cmd::Deploy { .. }
+            | Cmd::Ecosystem { .. }
+            | Cmd::ModuleGenerate { .. }
+            | Cmd::Publish
+            | Cmd::Package
+            | Cmd::Kill
+            | Cmd::Ping
+            | Cmd::Report
+    )
 }
 
 async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
@@ -577,8 +676,43 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
             force,
             no_logs,
             dry_run,
-        } => c::import_pm2(path, force, no_logs, dry_run, global).await,
-        Cmd::Takeover => c::takeover(global).await,
+            only,
+        } => c::import_pm2(path, force, no_logs, dry_run, only, global).await,
+        Cmd::Takeover { only } => c::takeover(only, global).await,
+        Cmd::Setup {
+            force,
+            no_input,
+            status,
+            reset,
+            dry_run,
+            pm2,
+            containers,
+            only,
+            undo,
+        } => {
+            setup::run(
+                setup::Options {
+                    force,
+                    no_input,
+                    status,
+                    reset,
+                    dry_run,
+                    pm2,
+                    containers,
+                    only,
+                    undo,
+                },
+                global,
+            )
+            .await
+        }
+        Cmd::ImportContainers {
+            engine,
+            all,
+            force,
+            dry_run,
+            only,
+        } => import_containers::run(engine, all, force, dry_run, only, global).await,
         Cmd::Startup {
             system,
             user,
