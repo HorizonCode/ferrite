@@ -28,9 +28,10 @@ pub async fn connect(global: &Global) -> Result<Client> {
     if global.no_daemon {
         let paths = Paths::new();
         paths.ensure()?;
+        let color = global.color();
         tokio::spawn(async move {
             if let Err(error) = ferrite_daemon::server::run().await {
-                eprintln!("fe: daemon exited: {error:#}");
+                render::warn(format!("daemon exited: {error:#}"), color);
             }
         });
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -232,7 +233,7 @@ fn report_warnings(eco: &Ecosystem, global: &Global) {
         return;
     }
     for warning in &eco.warnings {
-        eprintln!("fe: {warning}");
+        render::warn(warning, global.color());
     }
 }
 
@@ -348,7 +349,10 @@ fn filter_existing(tokens: &[String], existing: &[ProcessRecord], global: &Globa
         if is_all || is_id || is_name {
             keep.push(token.clone());
         } else if !global.silent {
-            eprintln!("fe: process `{token}` is not managed, skipping");
+            render::warn(
+                format!("process `{token}` is not managed, skipping"),
+                global.color(),
+            );
         }
     }
     keep
@@ -433,7 +437,7 @@ pub async fn start(args: StartArgs, global: &Global) -> Result<()> {
         let warnings = app.normalize();
         for warning in warnings {
             if !global.silent {
-                eprintln!("fe: {warning}");
+                render::warn(warning, global.color());
             }
         }
     }
@@ -568,7 +572,7 @@ pub async fn scale(name: String, spec: String, global: &Global) -> Result<()> {
     match client.request(Command::Scale { name, spec }).await? {
         (Reply::Text { text }, warnings) => {
             if !global.silent {
-                println!("{text}");
+                render::done(text, global.color());
                 let records = client.list_with_modules(true).await?;
                 let selected = select_records(&records, &[target]);
                 if !selected.is_empty() {
@@ -577,7 +581,7 @@ pub async fn scale(name: String, spec: String, global: &Global) -> Result<()> {
                 }
             }
             for warning in warnings {
-                eprintln!("fe: {warning}");
+                render::warn(warning, global.color());
             }
             Ok(())
         }
@@ -604,7 +608,10 @@ pub async fn kill(global: &Global) -> Result<()> {
     let mut client = connect(global).await?;
     client.kill_daemon().await?;
     if !global.silent {
-        println!("Stopped all processes and shut down the daemon.");
+        render::done(
+            "Stopped all processes and shut down the daemon.",
+            global.color(),
+        );
     }
     Ok(())
 }
@@ -679,7 +686,7 @@ pub async fn ping(global: &Global) -> Result<()> {
     let mut client = connect(global).await?;
     match client.request(Command::Ping).await? {
         (Reply::Pong { .. }, _) => {
-            println!("pong");
+            render::done("pong", global.color());
             Ok(())
         }
         _ => bail!("unexpected reply from the daemon"),
@@ -688,10 +695,13 @@ pub async fn ping(global: &Global) -> Result<()> {
 
 pub async fn report(global: &Global) -> Result<()> {
     let paths = Paths::new();
-    println!(
-        "Ferrite {} (protocol {})",
-        VERSION,
-        ferrite_proto::PROTOCOL_VERSION
+    render::note(
+        format!(
+            "Ferrite {} (protocol {})",
+            VERSION,
+            ferrite_proto::PROTOCOL_VERSION
+        ),
+        global.color(),
     );
     println!("Home:     {}", paths.home().display());
     println!(
@@ -719,15 +729,18 @@ pub async fn report(global: &Global) -> Result<()> {
             }
             let records = client.list_with_modules(true).await?;
             for record in records {
-                println!(
-                    "  [{}] {} — {} (pid {})",
-                    record.id,
-                    record.name,
-                    record.status.as_str(),
-                    record
-                        .pid
-                        .map(|p| p.to_string())
-                        .unwrap_or_else(|| "-".into())
+                render::hint(
+                    &format!(
+                        "  [{}] {} — {} (pid {})",
+                        record.id,
+                        record.name,
+                        record.status.as_str(),
+                        record
+                            .pid
+                            .map(|p| p.to_string())
+                            .unwrap_or_else(|| "-".into())
+                    ),
+                    global.color(),
                 );
             }
         }
@@ -767,19 +780,17 @@ pub async fn logs(targets: Vec<String>, global: &Global) -> Result<()> {
 }
 
 fn print_log(color: bool, id: i64, name: &str, line: &str, is_err: bool) {
-    if color {
-        let prefix = format!(
-            "\u{1b}[90m{id:>2}\u{1b}[0m  \u{1b}[38;5;173m{name}\u{1b}[0m  \u{1b}[90m│\u{1b}[0m"
-        );
-        if is_err {
-            eprintln!("{prefix} \u{1b}[31m{line}\u{1b}[0m");
-        } else {
-            println!("{prefix} {line}");
-        }
-    } else if is_err {
-        eprintln!("{id}|{name} | {line}");
+    // Faint id and rule, accent name, red errors: the dashboard palette.
+    let prefix = format!(
+        "{}  {}  {}",
+        render::paint(format!("{id:>2}"), render::FAINT, color),
+        render::paint(name, render::ACCENT, color),
+        render::paint("│", render::LINE, color)
+    );
+    if is_err {
+        eprintln!("{prefix} {}", render::paint(line, render::RED, color));
     } else {
-        println!("{id}|{name} | {line}");
+        println!("{prefix} {line}");
     }
 }
 
@@ -792,7 +803,7 @@ pub async fn flush(targets: Vec<String>, global: &Global) -> Result<()> {
     };
     client.request(Command::Flush { targets }).await?;
     if !global.silent {
-        println!("Flushed logs for {names}.");
+        render::done(format!("Flushed logs for {names}."), global.color());
     }
     Ok(())
 }
@@ -801,7 +812,7 @@ pub async fn reload_logs(global: &Global) -> Result<()> {
     let mut client = connect(global).await?;
     client.request(Command::ReloadLogs).await?;
     if !global.silent {
-        println!("log files reopened");
+        render::done("log files reopened", global.color());
     }
     Ok(())
 }
@@ -810,7 +821,7 @@ pub async fn save(global: &Global) -> Result<()> {
     let mut client = connect(global).await?;
     if let (Reply::Text { text }, _) = client.request(Command::Save).await? {
         if !global.silent {
-            println!("{text}");
+            render::done(text, global.color());
             render::hint(
                 "Run `fe resurrect` after a daemon restart to start these apps again.",
                 global.color(),
@@ -824,7 +835,7 @@ pub async fn resurrect(force: bool, global: &Global) -> Result<()> {
     let mut client = connect(global).await?;
     if let (Reply::Text { text }, warnings) = client.request(Command::Resurrect { force }).await? {
         if !global.silent {
-            println!("{text}");
+            render::done(text, global.color());
             let records = client.list_with_modules(true).await?;
             let records = settle_start(&mut client, records).await;
             if !records.is_empty() {
@@ -835,7 +846,7 @@ pub async fn resurrect(force: bool, global: &Global) -> Result<()> {
             }
         }
         for warning in warnings {
-            eprintln!("fe: {warning}");
+            render::warn(warning, global.color());
         }
     }
     Ok(())
@@ -938,7 +949,7 @@ pub async fn import_pm2(
 
     if !global.silent {
         for warning in &dump.warnings {
-            eprintln!("fe: {warning}");
+            render::warn(warning, global.color());
         }
         for module in &dump.modules {
             let version = module
@@ -947,14 +958,20 @@ pub async fn import_pm2(
                 .map(|version| format!(" {version}"))
                 .unwrap_or_default();
             if module.logrotate {
-                eprintln!(
-                    "fe: PM2 module `{}`{version} is not imported; Ferrite has built-in log rotation (`fe install ferrite-logrotate`, then `fe set ferrite-logrotate:max_size 10M`)",
-                    module.name
+                render::warn(
+                    format!(
+                        "PM2 module `{}`{version} is not imported; Ferrite has built-in log rotation (`fe install ferrite-logrotate`, then `fe set ferrite-logrotate:max_size 10M`)",
+                        module.name
+                    ),
+                    global.color(),
                 );
             } else {
-                eprintln!(
-                    "fe: PM2 module `{}`{version} is not imported; Ferrite does not run PM2 modules",
-                    module.name
+                render::warn(
+                    format!(
+                        "PM2 module `{}`{version} is not imported; Ferrite does not run PM2 modules",
+                        module.name
+                    ),
+                    global.color(),
                 );
             }
         }
@@ -1014,7 +1031,10 @@ pub async fn import_pm2(
             if !force {
                 skipped += 1;
                 if !global.silent {
-                    eprintln!("fe: `{name}` is already managed, skipped");
+                    render::warn(
+                        format!("`{name}` is already managed, skipped"),
+                        global.color(),
+                    );
                 }
                 continue;
             }
@@ -1028,16 +1048,25 @@ pub async fn import_pm2(
             let err_targets: Vec<PathBuf> = targets.iter().map(|(_, err)| err.clone()).collect();
             let missing = sources.iter().filter(|file| !file.path.exists()).count();
             if missing > 0 && !global.silent {
-                eprintln!("fe: {missing} PM2 log file(s) for `{name}` are missing, skipping them");
+                render::warn(
+                    format!("{missing} PM2 log file(s) for `{name}` are missing, skipping them"),
+                    global.color(),
+                );
             }
             match pm2::append_sources(&sources, &out_targets, &err_targets) {
                 Ok(0) => {}
                 Ok(bytes) if !global.silent => {
-                    eprintln!("fe: imported {bytes} byte(s) of logs for `{name}`");
+                    render::hint(
+                        &format!("imported {bytes} byte(s) of logs for `{name}`"),
+                        global.color(),
+                    );
                 }
                 Ok(_) => {}
                 Err(error) if !global.silent => {
-                    eprintln!("fe: cannot import logs for `{name}`: {error}");
+                    render::warn(
+                        format!("cannot import logs for `{name}`: {error}"),
+                        global.color(),
+                    );
                 }
                 Err(_) => {}
             }
@@ -1047,9 +1076,12 @@ pub async fn import_pm2(
 
     if dry_run {
         if !global.silent {
-            println!(
-                "dry run: {would_import} process(es) would be imported, {skipped} skipped, {} module(s) ignored; nothing was started or copied",
-                dump.modules.len()
+            render::hint(
+                &format!(
+                    "dry run: {would_import} process(es) would be imported, {skipped} skipped, {} module(s) ignored; nothing was started or copied",
+                    dump.modules.len()
+                ),
+                global.color(),
             );
         }
         return Ok(());
@@ -1057,10 +1089,13 @@ pub async fn import_pm2(
 
     if to_start.is_empty() {
         if !global.silent {
-            println!(
-                "imported 0 process(es) from {} ({skipped} already managed, {} module(s) ignored)",
-                path.display(),
-                dump.modules.len()
+            render::hint(
+                &format!(
+                    "imported 0 process(es) from {} ({skipped} already managed, {} module(s) ignored)",
+                    path.display(),
+                    dump.modules.len()
+                ),
+                global.color(),
             );
         }
         return Ok(());
@@ -1084,7 +1119,7 @@ pub async fn send_signal(signal: String, targets: Vec<String>, global: &Global) 
     let names = targets.join(", ");
     client.send_signal(&signal, targets).await?;
     if !global.silent {
-        println!("Sent {signal} to {names}.");
+        render::done(format!("Sent {signal} to {names}."), global.color());
     }
     Ok(())
 }
@@ -1099,7 +1134,7 @@ pub async fn send(target: String, message: String, global: &Global) -> Result<()
         })
         .await?;
     if !global.silent {
-        println!("Message sent to {name}.");
+        render::done(format!("Message sent to {name}."), global.color());
     }
     Ok(())
 }
@@ -1343,7 +1378,7 @@ pub fn ecosystem(format: Option<String>, force: bool, global: &Global) -> Result
         }
         std::fs::write(&path, content)?;
         if !global.silent {
-            println!("created {}", path.display());
+            render::done(format!("created {}", path.display()), global.color());
         }
     }
     Ok(())
@@ -1354,7 +1389,10 @@ pub async fn web(global: &Global) -> Result<()> {
     let config = GlobalConfig::load(&paths.config_file());
     if !config.web_enabled() {
         if !global.silent {
-            println!("Web UI: disabled (set web:enabled true and run `fe update` to enable it)");
+            render::hint(
+                "Web UI: disabled (set web:enabled true and run `fe update` to enable it)",
+                global.color(),
+            );
         }
         return Ok(());
     }
@@ -1371,18 +1409,22 @@ pub async fn web(global: &Global) -> Result<()> {
     }
     match std::fs::read_to_string(paths.web_url_file()) {
         Ok(url) if !url.trim().is_empty() => {
-            println!("Web UI: {}", url.trim());
-            println!("Token:  {token}");
-            println!(
-                "The daemon serves the dashboard automatically; paste the token into its Token panel."
+            render::note(format!("Web UI: {}", url.trim()), global.color());
+            render::hint(&format!("Token:  {token}"), global.color());
+            render::hint(
+                "The daemon serves the dashboard automatically; paste the token into its Token panel.",
+                global.color(),
             );
         }
         _ => {
-            println!(
-                "Web UI: not listening (check web:port and {})",
-                paths.daemon_log().display()
+            render::note(
+                format!(
+                    "Web UI: not listening (check web:port and {})",
+                    paths.daemon_log().display()
+                ),
+                global.color(),
             );
-            println!("Token:  {token}");
+            render::hint(&format!("Token:  {token}"), global.color());
         }
     }
     Ok(())
@@ -1436,7 +1478,10 @@ pub async fn serve(
     let records = client.start(vec![opts], None, Vec::new(), false).await?;
     if !global.silent {
         render::started(&records, global.color());
-        println!("serving {} at http://127.0.0.1:{port}", root.display());
+        render::hint(
+            &format!("serving {} at http://127.0.0.1:{port}", root.display()),
+            global.color(),
+        );
     }
     Ok(())
 }
@@ -1475,8 +1520,14 @@ pub async fn install(specs: Vec<String>, name: Option<String>, global: &Global) 
             })
             .await?;
             if !global.silent {
-                println!("log rotation enabled (max_size=10M, retain=30)");
-                println!("configure with: fe set ferrite-logrotate:<max_size|retain|compress|dateFormat> <value>");
+                render::done(
+                    "log rotation enabled (max_size=10M, retain=30)",
+                    global.color(),
+                );
+                render::hint(
+                    "configure with: fe set ferrite-logrotate:<max_size|retain|compress|dateFormat> <value>",
+                    global.color(),
+                );
             }
             return Ok(());
         }
@@ -1536,7 +1587,10 @@ async fn install_module(spec: &str, name: Option<String>, global: &Global) -> Re
     let mut client = connect(global).await?;
     client.start(vec![opts], None, Vec::new(), false).await?;
     if !global.silent {
-        println!("installed module `{app_name}` (hidden from `fe list` unless --modules)");
+        render::done(
+            format!("installed module `{app_name}` (hidden from `fe list` unless --modules)"),
+            global.color(),
+        );
     }
     Ok(())
 }
@@ -1622,7 +1676,7 @@ pub async fn uninstall(
         })
         .await?;
         if !global.silent {
-            println!("log rotation disabled");
+            render::done("log rotation disabled", global.color());
         }
         return Ok(());
     }
@@ -1634,12 +1688,12 @@ pub async fn uninstall(
         std::fs::remove_dir_all(&dir)?;
     }
     if !global.silent {
-        println!("uninstalled `{name}`");
+        render::done(format!("uninstalled `{name}`"), global.color());
     }
     Ok(())
 }
 
-pub fn module_generate(name: String) -> Result<()> {
+pub fn module_generate(name: String, color: bool) -> Result<()> {
     let dir = std::env::current_dir()?.join(&name);
     if dir.exists() {
         bail!("{} already exists", dir.display());
@@ -1651,8 +1705,8 @@ pub fn module_generate(name: String) -> Result<()> {
     );
     std::fs::write(dir.join("package.json"), manifest)?;
     std::fs::write(dir.join("index.js"), MODULE_INDEX_JS)?;
-    println!("created {}", dir.display());
-    println!("run it with: fe install ./{}", name);
+    render::done(format!("created {}", dir.display()), color);
+    render::hint(&format!("run it with: fe install ./{name}"), color);
     Ok(())
 }
 
@@ -1719,7 +1773,6 @@ pub fn startup(
         if !enable_status.success() {
             bail!("failed to enable the service: {enable}");
         }
-        println!("installed {}", unit_path.display());
     }
     Ok(())
 }

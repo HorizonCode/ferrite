@@ -1,5 +1,6 @@
 //! `fe` — Ferrite command line interface.
 
+mod color;
 mod commands;
 mod monit;
 mod render;
@@ -11,7 +12,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::Result;
-use clap::{Args, CommandFactory, Parser, Subcommand};
+use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand};
 
 #[derive(Parser, Debug)]
 #[command(
@@ -223,6 +224,7 @@ pub enum Cmd {
         targets: Vec<String>,
     },
     /// Interactive dashboard (CPU/memory sparklines + logs)
+    #[command(visible_alias = "imonit")]
     Monit,
     /// Print pids
     Pid { name: Option<String> },
@@ -439,10 +441,69 @@ fn quiet_broken_pipe() {
     }
 }
 
+/// Clap output gets the dashboard palette too: `fe help`, `fe --help` and
+/// usage errors must look like the rest of the CLI. Without color, clap must
+/// not emit codes of its own either.
+/// Clap prints `--version` as plain text. Catch it before parsing so the
+/// version line can use the dashboard palette. Only top-level flags count:
+/// `fe start --version` must stay a usage error.
+fn version_requested() -> bool {
+    let mut takes_value = false;
+    for arg in std::env::args().skip(1) {
+        if takes_value {
+            takes_value = false;
+            continue;
+        }
+        match arg.as_str() {
+            "--version" | "-V" => return true,
+            "--no-color" | "-s" | "--silent" | "--no-daemon" => {}
+            "--namespace" => takes_value = true,
+            flag if flag.starts_with("--namespace=") => {}
+            _ => return false,
+        }
+    }
+    false
+}
+
+/// Clap wraps the about text by its raw length, so color codes would break the
+/// banner. A template writes the banner as fixed text instead.
+fn help_template(color: bool) -> String {
+    format!(
+        "{{before-help}}{}\n\n{{usage-heading}} {{usage}}\n\n{{all-args}}{{after-help}}",
+        render::about(color)
+    )
+}
+
+fn styled_command(color: bool) -> clap::Command {
+    let command = Cli::command()
+        .about(render::about(color))
+        .help_template(help_template(color));
+    if color {
+        command.styles(render::clap_styles())
+    } else {
+        command.color(clap::ColorChoice::Never)
+    }
+}
+
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> ExitCode {
     quiet_broken_pipe();
-    let cli = Cli::parse();
+    // `--no-color` must be known before clap prints help or a usage error.
+    // Arguments after `--` go to the app, so they must not turn color off.
+    let no_color = std::env::args()
+        .skip(1)
+        .take_while(|arg| arg != "--")
+        .any(|arg| arg == "--no-color");
+    let wants_color =
+        !no_color && std::env::var_os("NO_COLOR").is_none() && std::io::stdout().is_terminal();
+    if version_requested() {
+        render::version(env!("CARGO_PKG_VERSION"), wants_color);
+        return ExitCode::SUCCESS;
+    }
+    let matches = styled_command(wants_color).get_matches();
+    let cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    let error_color =
+        !cli.no_color && std::env::var_os("NO_COLOR").is_none() && std::io::stderr().is_terminal();
     let global = Global {
         no_color: cli.no_color,
         silent: cli.silent,
@@ -452,7 +513,7 @@ async fn main() -> ExitCode {
     match dispatch(cli.command, &global).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("fe: {error:#}");
+            render::fail(format!("{error:#}"), error_color);
             ExitCode::FAILURE
         }
     }
@@ -501,7 +562,7 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
             self_uninstall,
             purge,
         } => c::uninstall(name, self_uninstall, purge, global).await,
-        Cmd::ModuleGenerate { name } => c::module_generate(name),
+        Cmd::ModuleGenerate { name } => c::module_generate(name, global.color()),
         Cmd::Publish => c::npm_command("publish"),
         Cmd::Package => c::npm_command("pack"),
         Cmd::Save => c::save(global).await,

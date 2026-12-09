@@ -12,7 +12,9 @@ done
 ## fe --help
 
 ```
-Ferrite — a PM2-compatible process manager
+F E R R I T E
+══════════════════════════════════
+a PM2-compatible process manager
 
 Usage: fe [OPTIONS] <COMMAND>
 
@@ -30,7 +32,7 @@ Commands:
   jlist            Raw JSON process list
   prettylist       Pretty JSON process list
   describe         Show every detail of a process [alias: show]
-  monit            Interactive dashboard (CPU/memory sparklines + logs)
+  monit            Interactive dashboard (CPU/memory sparklines + logs) [alias: imonit]
   pid              Print pids
   id               Print ids for a name
   ping             Check whether the daemon is alive
@@ -391,6 +393,8 @@ Options:
 Interactive dashboard (CPU/memory sparklines + logs)
 
 Usage: fe monit [OPTIONS]
+
+Alias: fe imonit
 
 Options:
       --no-color               Disable colored output

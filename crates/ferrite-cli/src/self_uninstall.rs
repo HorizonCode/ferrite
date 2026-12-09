@@ -14,9 +14,9 @@ pub async fn run(purge: bool, global: &Global) -> Result<()> {
     {
         let _ = purge;
         if !global.silent {
-            println!(
-                "Ferrite for Windows is uninstalled from Settings > Apps > Installed apps \
-                 (or Control Panel > Programs and Features)."
+            crate::render::hint(
+                "Ferrite for Windows is uninstalled from Settings > Apps > Installed apps (or Control Panel > Programs and Features).",
+                global.color(),
             );
         }
         Ok(())
@@ -36,7 +36,7 @@ mod unix {
     use ferrite_api::Client;
     use ferrite_proto::paths::Paths;
 
-    use crate::Global;
+    use crate::{render, Global};
 
     pub(super) async fn run(purge: bool, global: &Global) -> Result<()> {
         let executable = std::env::current_exe().context("cannot locate the running fe binary")?;
@@ -70,16 +70,22 @@ mod unix {
 
         if !global.silent {
             for path in removed {
-                println!("removed {}", path.display());
+                render::done(format!("removed {}", path.display()), global.color());
             }
             if let Some(home) = &purged {
-                println!("removed {}", home.display());
+                render::done(format!("removed {}", home.display()), global.color());
             } else if purge {
-                println!("Ferrite home did not exist at {}", paths.home().display());
+                render::hint(
+                    &format!("Ferrite home did not exist at {}", paths.home().display()),
+                    global.color(),
+                );
             } else {
-                println!(
-                    "kept the Ferrite home at {} (use --purge to remove it)",
-                    paths.home().display()
+                render::hint(
+                    &format!(
+                        "kept the Ferrite home at {} (use --purge to remove it)",
+                        paths.home().display()
+                    ),
+                    global.color(),
                 );
             }
         }

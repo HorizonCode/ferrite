@@ -189,7 +189,7 @@ reference. The groups are:
 | Group | Commands |
 | --- | --- |
 | Lifecycle | `start`, `stop`, `restart`, `reload`, `gracefulReload`, `delete`, `scale`, `reset`, `kill` |
-| Inspection | `list`, `jlist`, `prettylist`, `describe`, `monit`, `pid`, `id`, `ping`, `report` |
+| Inspection | `list`, `jlist`, `prettylist`, `describe`, `monit` / `imonit`, `pid`, `id`, `ping`, `report` |
 | Logs | `logs`, `flush`, `reloadLogs` |
 | Persistence / boot | `save`, `resurrect`, `import`, `startup`, `unstartup` |
 | Signals & messaging | `sendSignal`, `send`, `attach`, `trigger` |

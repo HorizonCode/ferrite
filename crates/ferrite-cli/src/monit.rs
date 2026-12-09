@@ -17,13 +17,14 @@ use ratatui::Frame;
 use crate::render::{format_memory, format_uptime, process_word};
 use crate::Global;
 
-const ACCENT: Color = Color::Rgb(239, 138, 96);
-const MUTED: Color = Color::Rgb(170, 181, 174);
-const LINE: Color = Color::Rgb(69, 84, 76);
-const GREEN: Color = Color::Rgb(123, 198, 160);
-const AMBER: Color = Color::Rgb(216, 173, 112);
-const RED: Color = Color::Rgb(240, 150, 133);
-const BLUE: Color = Color::Rgb(142, 194, 210);
+// Same tokens as the rest of the CLI (`color.rs`).
+const ACCENT: Color = crate::color::ACCENT.ratatui();
+const MUTED: Color = crate::color::MUTED.ratatui();
+const LINE: Color = crate::color::LINE.ratatui();
+const GREEN: Color = crate::color::GREEN.ratatui();
+const AMBER: Color = crate::color::AMBER.ratatui();
+const RED: Color = crate::color::RED.ratatui();
+const BLUE: Color = crate::color::BLUE.ratatui();
 
 fn status_style(status: ProcStatus) -> Style {
     let color = match status {

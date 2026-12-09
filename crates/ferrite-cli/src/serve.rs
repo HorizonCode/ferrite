@@ -6,14 +6,14 @@ use anyhow::{anyhow, bail, Result};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-use crate::Global;
+use crate::{render, Global};
 
 pub async fn run(
     root: String,
     port: u16,
     spa: bool,
     auth: Option<(String, String)>,
-    _global: &Global,
+    global: &Global,
 ) -> Result<()> {
     let root = std::fs::canonicalize(&root).map_err(|e| anyhow!("cannot serve `{root}`: {e}"))?;
     if !root.is_dir() {
@@ -22,9 +22,12 @@ pub async fn run(
     let listener = TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|e| anyhow!("cannot bind 127.0.0.1:{port}: {e}"))?;
-    println!(
-        "ferrite serve: http://127.0.0.1:{port} -> {}",
-        root.display()
+    render::done(
+        format!(
+            "ferrite serve: http://127.0.0.1:{port} -> {}",
+            root.display()
+        ),
+        global.color(),
     );
     loop {
         match listener.accept().await {

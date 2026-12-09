@@ -2,20 +2,37 @@
 
 use std::fmt::Display;
 
-use comfy_table::{
-    Attribute, Cell, Color, ContentArrangement, ContentLineStyle, LineStyle, Table, TableStyle,
-};
+use ferrite_proto::config::DEFAULT_NAMESPACE;
 use ferrite_proto::record::{ProcStatus, ProcessRecord};
 
-const ACCENT: &str = "38;5;173";
-const MUTED: &str = "38;5;245";
+use crate::color;
 
-const DETAIL_TABLE: TableStyle = TableStyle::new()
-    .header_separator(LineStyle::none().fill('─'))
-    .content_lines(ContentLineStyle::none())
-    .bottom_border(LineStyle::none().fill('─'));
+// The palette lives in `color.rs`; these are the styles built from it.
+pub(crate) const ACCENT: &str = color::ACCENT_FG;
+const TITLE: &str = color::ACCENT_BOLD;
+const HEADER: &str = color::MUTED_BOLD;
+const MUTED: &str = color::MUTED_FG;
+pub(crate) const FAINT: &str = color::FAINT_FG;
+pub(crate) const LINE: &str = color::LINE_FG;
+const GREEN: &str = color::GREEN_FG;
+const AMBER: &str = color::AMBER_FG;
+pub(crate) const RED: &str = color::RED_FG;
+const BLUE: &str = color::BLUE_FG;
 
-fn paint(text: impl Display, code: &str, color: bool) -> String {
+/// The same palette for clap's help and usage errors: accent literals, muted
+/// headings, faint placeholders, red errors.
+pub fn clap_styles() -> clap::builder::styling::Styles {
+    use clap::builder::styling::{Effects, Styles};
+    Styles::styled()
+        .header(color::MUTED.clap().effects(Effects::BOLD))
+        .literal(color::ACCENT.clap())
+        .placeholder(color::FAINT.clap())
+        .error(color::RED.clap())
+        .valid(color::GREEN.clap())
+        .invalid(color::AMBER.clap())
+}
+
+pub(crate) fn paint(text: impl Display, code: &str, color: bool) -> String {
     if color {
         format!("\u{1b}[{code}m{text}\u{1b}[0m")
     } else {
@@ -23,55 +40,67 @@ fn paint(text: impl Display, code: &str, color: bool) -> String {
     }
 }
 
+/// The header on the top-level help page: spaced wordmark, double rule, tagline.
+pub fn about(color: bool) -> String {
+    format!(
+        "{}\n{}\n{}",
+        paint("F E R R I T E", TITLE, color),
+        paint("═".repeat(34), LINE, color),
+        paint("a PM2-compatible process manager", MUTED, color)
+    )
+}
+
+/// The `fe --version` line: the name in the accent color, the number muted.
+pub fn version(version: &str, color: bool) {
+    println!(
+        "{} {}",
+        paint("fe", TITLE, color),
+        paint(version, MUTED, color)
+    );
+}
+
+/// A green check in front of a line that reports a finished action.
+pub fn done(text: impl Display, color: bool) {
+    println!("{} {}", paint("✓", GREEN, color), paint(text, TITLE, color));
+}
+
+/// A title in the accent color, for headings without a check mark.
+pub fn note(text: impl Display, color: bool) {
+    println!("{}", paint(text, TITLE, color));
+}
+
+/// A warning on stderr, in the dashboard's amber.
+pub fn warn(text: impl Display, color: bool) {
+    eprintln!("{} {}", paint("!", AMBER, color), paint(text, MUTED, color));
+}
+
+/// A fatal error on stderr, in the dashboard's red.
+pub fn fail(text: impl Display, color: bool) {
+    eprintln!("{} {}", paint("✗", RED, color), paint(text, RED, color));
+}
+
+/// Hot apps stand out without a legend: amber from half load, red near full.
+fn cpu_code(cpu: f64) -> &'static str {
+    if cpu >= 90.0 {
+        RED
+    } else if cpu >= 50.0 {
+        AMBER
+    } else {
+        MUTED
+    }
+}
+
 fn status_code(status: ProcStatus) -> &'static str {
     match status {
-        ProcStatus::Online => "32",
-        ProcStatus::Errored => "31",
+        ProcStatus::Online => GREEN,
+        ProcStatus::Errored => RED,
         ProcStatus::Launching
         | ProcStatus::Building
         | ProcStatus::Pulling
-        | ProcStatus::Stopping => "33",
-        ProcStatus::Stopped => "90",
-        ProcStatus::OneLaunchStatus => "36",
+        | ProcStatus::Stopping => AMBER,
+        ProcStatus::Stopped => MUTED,
+        ProcStatus::OneLaunchStatus => BLUE,
     }
-}
-
-fn status_color(status: ProcStatus) -> Color {
-    match status {
-        ProcStatus::Online => Color::Green,
-        ProcStatus::Errored => Color::Red,
-        ProcStatus::Launching
-        | ProcStatus::Building
-        | ProcStatus::Pulling
-        | ProcStatus::Stopping => Color::Yellow,
-        ProcStatus::Stopped => Color::DarkGrey,
-        ProcStatus::OneLaunchStatus => Color::Cyan,
-    }
-}
-
-fn status_cell(status: ProcStatus, color: bool) -> Cell {
-    let cell = Cell::new(format!("● {}", status.as_str()));
-    if !color {
-        return cell;
-    }
-    cell.fg(status_color(status))
-}
-
-fn header_cell(label: &str, color: bool) -> Cell {
-    let cell = Cell::new(label);
-    if color {
-        cell.fg(Color::DarkGrey).add_attribute(Attribute::Bold)
-    } else {
-        cell
-    }
-}
-
-fn table(style: TableStyle) -> Table {
-    let mut table = Table::new();
-    table
-        .load_style(style)
-        .set_content_arrangement(ContentArrangement::Dynamic);
-    table
 }
 
 pub(crate) fn process_word(count: usize) -> &'static str {
@@ -90,6 +119,38 @@ fn fit(text: &str, width: usize) -> String {
     let mut result: String = chars.by_ref().take(width.saturating_sub(1)).collect();
     result.push('…');
     result
+}
+
+fn styled(text: &str, code: Option<&'static str>, color: bool) -> String {
+    match code {
+        Some(code) => paint(text, code, color),
+        None => text.to_string(),
+    }
+}
+
+/// Break a value at spaces so that every line fits `width`. A word that is
+/// longer than the width is cut at the width, so a long path cannot overflow.
+fn wrap_value(value: &str, width: usize) -> Vec<String> {
+    let width = width.max(1);
+    if value.is_empty() {
+        return vec![String::new()];
+    }
+    let mut lines = Vec::new();
+    for raw in value.split('\n') {
+        let mut rest = raw;
+        while rest.chars().count() > width {
+            let head: String = rest.chars().take(width).collect();
+            let cut = head.rfind(' ').map_or(head.len(), |at| at + 1);
+            let (line, tail) = rest.split_at(cut);
+            lines.push(line.trim_end().to_string());
+            rest = tail.trim_start_matches(' ');
+            if rest.is_empty() {
+                break;
+            }
+        }
+        lines.push(rest.to_string());
+    }
+    lines
 }
 
 pub(crate) fn format_uptime(ms: u64) -> String {
@@ -132,12 +193,17 @@ fn pid(record: &ProcessRecord) -> String {
         .unwrap_or_else(|| "—".to_string())
 }
 
+/// The parts of an app that are not on the main row. The id and the default
+/// namespace and exec mode are left out: the columns already show the id, and
+/// the defaults are not worth a line.
 fn meta(record: &ProcessRecord) -> String {
-    let mut parts = vec![
-        format!("ID {}", record.id),
-        record.namespace.clone(),
-        record.exec_mode.to_string(),
-    ];
+    let mut parts = Vec::new();
+    if record.namespace != DEFAULT_NAMESPACE {
+        parts.push(record.namespace.clone());
+    }
+    if record.exec_mode.is_cluster() {
+        parts.push("cluster".to_string());
+    }
     if let Some(version) = &record.version {
         parts.push(format!("v{version}"));
     }
@@ -152,21 +218,27 @@ fn meta(record: &ProcessRecord) -> String {
     }
     if record.containers.len() > 1 {
         parts.push(format!("group of {}", record.containers.len()));
-    } else if !record.containers.is_empty() {
-        parts.push("container".to_string());
+    } else if let Some(container) = record.containers.first() {
+        parts.push(format!("container {}", container.image));
     }
-    if record.compose.is_some() {
-        parts.push("compose".to_string());
+    if let Some(compose) = &record.compose {
+        let file = std::path::Path::new(&compose.file)
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or("compose");
+        parts.push(format!("compose {file}"));
     }
     parts.join(" · ")
 }
 
-const COLUMN_GAPS: usize = 7;
+/// Two spaces between columns keep the numbers apart without spending width.
+const GAP: &str = "  ";
+const COLUMN_GAPS: usize = GAP.len() * 7;
 const MIN_TERMINAL_WIDTH: usize = 20;
 const MIN_TABLE_NAME: usize = 10;
 const MAX_TABLE_NAME: usize = 32;
 const MIN_TABLE_STATUS: usize = 9;
-const MAX_TABLE_STATUS: usize = 19;
 
 #[derive(Clone, Copy, Debug)]
 struct ListLayout {
@@ -220,7 +292,7 @@ impl ListLayout {
                 .map(|record| format!("● {}", record.status.as_str()).chars().count())
                 .max()
                 .unwrap_or(7)
-                .clamp(MIN_TABLE_STATUS, MAX_TABLE_STATUS),
+                .max(MIN_TABLE_STATUS),
             cpu: records
                 .iter()
                 .map(|record| format!("{:.1}%", record.cpu).chars().count())
@@ -237,11 +309,9 @@ impl ListLayout {
         };
 
         layout.shrink_to(width);
-        if layout.total() > width {
-            layout.compact = true;
-        } else {
-            layout.expand_to(width);
-        }
+        // Keep the table as narrow as its content: wide terminals get a short,
+        // tight table, not one stretched to the full width.
+        layout.compact = layout.total() > width;
         layout
     }
 
@@ -273,19 +343,9 @@ impl ListLayout {
         }
     }
 
-    fn expand_to(&mut self, width: usize) {
-        let extra = width.saturating_sub(self.total());
-        let add_status = extra.min(MAX_TABLE_STATUS.saturating_sub(self.status));
-        self.status += add_status;
-
-        let extra = width.saturating_sub(self.total());
-        let add_name = extra.min(MAX_TABLE_NAME.saturating_sub(self.name));
-        self.name += add_name;
-    }
-
     fn header(&self) -> String {
         format!(
-            "{:<name$} {:>id$} {:>pid$} {:<uptime$} {:>restarts$} {:<status$} {:>cpu$} {:>memory$}",
+            "{:<name$}{GAP}{:>id$}{GAP}{:>pid$}{GAP}{:<uptime$}{GAP}{:>restarts$}{GAP}{:<status$}{GAP}{:>cpu$}{GAP}{:>memory$}",
             "Process",
             "id",
             "PID",
@@ -324,22 +384,47 @@ impl ListLayout {
             status_code(record.status),
             color,
         );
+        let restarts_code = if record.restart_count > 0 {
+            AMBER
+        } else {
+            FAINT
+        };
         format!(
-            "{} {:>id$} {:>pid$} {:<uptime$} {:>restarts$} {} {:>cpu$} {:>memory$}",
-            name,
-            record.id,
-            pid(record),
-            fit(&format_uptime(record.uptime), self.uptime),
-            record.restart_count,
-            status,
-            format!("{:.1}%", record.cpu),
-            format_memory(record.memory),
-            id = self.id,
-            pid = self.pid,
-            uptime = self.uptime,
-            restarts = self.restarts,
-            cpu = self.cpu,
-            memory = self.memory,
+            "{name}{GAP}{id}{GAP}{pid}{GAP}{uptime}{GAP}{restarts}{GAP}{status}{GAP}{cpu}{GAP}{memory}",
+            id = paint(
+                format!("{:>width$}", record.id, width = self.id),
+                FAINT,
+                color
+            ),
+            pid = paint(
+                format!("{:>width$}", pid(record), width = self.pid),
+                MUTED,
+                color
+            ),
+            uptime = paint(
+                format!(
+                    "{:<width$}",
+                    fit(&format_uptime(record.uptime), self.uptime),
+                    width = self.uptime
+                ),
+                MUTED,
+                color
+            ),
+            restarts = paint(
+                format!("{:>width$}", record.restart_count, width = self.restarts),
+                restarts_code,
+                color
+            ),
+            cpu = paint(
+                format!("{:>width$}", format!("{:.1}%", record.cpu), width = self.cpu),
+                cpu_code(record.cpu),
+                color
+            ),
+            memory = paint(
+                format!("{:>width$}", format_memory(record.memory), width = self.memory),
+                MUTED,
+                color
+            ),
         )
     }
 }
@@ -358,60 +443,100 @@ fn terminal_width() -> usize {
         .max(MIN_TERMINAL_WIDTH)
 }
 
-fn compact_list_row(record: &ProcessRecord, color: bool, width: usize) -> [String; 4] {
-    let status = fit(
-        &format!("● {}", record.status.as_str()),
-        width.saturating_sub(4).max(1),
-    );
+/// Narrow terminals get one block per app instead of a table: a name and status
+/// line, then one muted line with the numbers.
+fn compact_list_row(record: &ProcessRecord, color: bool, width: usize) -> Vec<String> {
+    let status = format!("● {}", record.status.as_str());
     let status_width = status.chars().count();
-    let name_width = width.saturating_sub(status_width + 2).max(1);
+    let name_width = width.saturating_sub(status_width + GAP.len()).max(1);
     let name = paint(
         format!("{:<name_width$}", fit(&record.name, name_width)),
         "1",
         color,
     );
     let status = paint(&status, status_code(record.status), color);
-    let runtime = format!(
-        "PID {} · {} · {} restarts",
-        pid(record),
+
+    let mut details = vec![
+        format!("pid {}", pid(record)),
         format_uptime(record.uptime),
-        record.restart_count
-    );
-    let load = format!("CPU {:.1}% · {}", record.cpu, format_memory(record.memory));
-    [
-        format!("{name}  {status}"),
-        paint(fit(&runtime, width), MUTED, color),
-        paint(fit(&load, width), MUTED, color),
-        paint(fit(&meta(record), width), MUTED, color),
-    ]
+        format!("{:.1}% cpu", record.cpu),
+        format_memory(record.memory),
+    ];
+    if record.restart_count > 0 {
+        details.push(format!("{} restarts", record.restart_count));
+    }
+    let inner = width.saturating_sub(4);
+    let gutter = paint("  └", FAINT, color);
+    let mut lines = vec![
+        format!("{name}{GAP}{status}"),
+        format!(
+            "{gutter} {}",
+            paint(fit(&details.join(" · "), inner), MUTED, color)
+        ),
+    ];
+    let extras = meta(record);
+    if !extras.is_empty() {
+        lines.push(format!(
+            "{gutter} {}",
+            paint(fit(&extras, inner), MUTED, color)
+        ));
+    }
+    lines
 }
 
+/// One muted line: how many apps are up, then load and memory.
 fn summary(records: &[ProcessRecord], color: bool, width: usize) {
-    let online = records
-        .iter()
-        .filter(|record| record.status == ProcStatus::Online)
-        .count();
+    let count = |status: ProcStatus| {
+        records
+            .iter()
+            .filter(|record| record.status == status)
+            .count()
+    };
+    let online = count(ProcStatus::Online);
     let cpu: f64 = records.iter().map(|record| record.cpu).sum();
     // Avoid printing "-0.0%" when the sum is negative zero.
     let cpu = if cpu == 0.0 { 0.0 } else { cpu };
     let memory: u64 = records.iter().map(|record| record.memory).sum();
 
-    println!("{}", paint("Runtime", &format!("1;{ACCENT}"), color));
-    println!(
-        "{}",
-        fit(
-            &format!(
-                "{} {} · {} online · {:.1}% CPU · {} memory",
-                records.len(),
-                process_word(records.len()),
-                online,
-                cpu,
-                format_memory(memory)
-            ),
-            width
-        )
-    );
-    println!();
+    let dot = paint("●", if online > 0 { GREEN } else { FAINT }, color);
+    let mut parts = vec![(
+        format!("{online} online"),
+        if online > 0 { color::GREEN_BOLD } else { FAINT },
+    )];
+    for status in [
+        ProcStatus::Errored,
+        ProcStatus::Stopped,
+        ProcStatus::Launching,
+        ProcStatus::Building,
+        ProcStatus::Pulling,
+        ProcStatus::Stopping,
+    ] {
+        let n = count(status);
+        if n > 0 {
+            parts.push((format!("{n} {}", status.as_str()), status_code(status)));
+        }
+    }
+    parts.push((format!("{cpu:.1}% CPU"), MUTED));
+    parts.push((format_memory(memory), MUTED));
+
+    let plain = parts
+        .iter()
+        .map(|(text, _)| text.as_str())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    if plain.chars().count() + 2 > width {
+        println!(
+            "{dot} {}",
+            paint(fit(&plain, width.saturating_sub(2)), MUTED, color)
+        );
+        return;
+    }
+    let sep = format!(" {} ", paint("·", LINE, color));
+    let painted: Vec<String> = parts
+        .iter()
+        .map(|(text, code)| paint(text, code, color))
+        .collect();
+    println!("{dot} {}", painted.join(&sep));
 }
 
 fn rows(records: &[ProcessRecord], color: bool, width: usize) {
@@ -421,36 +546,48 @@ fn rows(records: &[ProcessRecord], color: bool, width: usize) {
             for line in compact_list_row(record, color, width) {
                 println!("{line}");
             }
-            println!("{}", paint("─".repeat(width), MUTED, color));
         }
         return;
     }
 
-    println!("{}", paint(layout.header(), MUTED, color));
-    println!("{}", paint("─".repeat(layout.total()), MUTED, color));
+    println!("{}", paint(layout.header(), HEADER, color));
+    println!("{}", paint("─".repeat(layout.total()), LINE, color));
     for record in records {
         println!("{}", layout.row(record, color));
-        println!(
-            "  {}",
-            paint(
-                fit(&meta(record), layout.total().saturating_sub(2)),
-                MUTED,
-                color
-            )
-        );
-        println!("{}", paint("─".repeat(layout.total()), MUTED, color));
+        let extras = meta(record);
+        if !extras.is_empty() {
+            println!(
+                "{} {}",
+                paint("  └", FAINT, color),
+                paint(fit(&extras, layout.total().saturating_sub(4)), MUTED, color)
+            );
+        }
     }
 }
 
 pub fn list(records: &[ProcessRecord], color: bool) {
-    let width = terminal_width();
-    summary(records, color, width);
     if records.is_empty() {
-        println!("No processes yet");
-        println!("Start one with `fe start app.js` — it will appear here.");
+        println!(
+            "{} {}",
+            paint("○", FAINT, color),
+            paint("No processes yet", TITLE, color)
+        );
+        println!(
+            "  {}",
+            paint(
+                fit(
+                    "start one with `fe start app.js`",
+                    terminal_width().saturating_sub(2)
+                ),
+                MUTED,
+                color
+            )
+        );
         return;
     }
-    rows(records, color, width);
+    summary(records, color, terminal_width());
+    println!();
+    rows(records, color, terminal_width());
 }
 
 /// Print only the process table, without the runtime summary.
@@ -495,7 +632,8 @@ pub fn deleted(records: &[ProcessRecord], color: bool) {
         .map(|record| format!("{} (id {})", record.name, record.id))
         .collect();
     println!(
-        "{}",
+        "{} {}",
+        paint("✓", GREEN, color),
         paint(
             format!(
                 "Deleted {} {}: {}",
@@ -503,7 +641,7 @@ pub fn deleted(records: &[ProcessRecord], color: bool) {
                 process_word(records.len()),
                 names.join(", ")
             ),
-            &format!("1;{ACCENT}"),
+            TITLE,
             color
         )
     );
@@ -513,23 +651,30 @@ pub fn started(records: &[ProcessRecord], color: bool) {
     if records.is_empty() {
         return;
     }
-    println!(
-        "{}",
-        paint(
-            format!("Started {} {}", records.len(), process_word(records.len())),
-            &format!("1;{ACCENT}"),
-            color
-        )
+    done(
+        format!("Started {} {}", records.len(), process_word(records.len())),
+        color,
     );
     println!();
+    let gutter = paint("  └", FAINT, color);
+    let detail = |text: String| {
+        println!("{gutter} {}", paint(text, MUTED, color));
+    };
+    let name_width = records
+        .iter()
+        .map(|record| record.name.chars().count())
+        .max()
+        .unwrap_or(0);
     for record in records {
         let dot = paint("●", status_code(record.status), color);
-        let name = paint(&record.name, "1", color);
+        let name = paint(format!("{:<name_width$}", record.name), "1", color);
         let status = paint(record.status.as_str(), status_code(record.status), color);
         println!(
-            "{dot} {name}  id {}  {status}  PID {}",
-            record.id,
-            pid(record)
+            "{dot} {name}{GAP}{status}{GAP}{} {}{GAP}{} {}",
+            paint("id", FAINT, color),
+            paint(record.id, ACCENT, color),
+            paint("pid", FAINT, color),
+            paint(pid(record), MUTED, color),
         );
         if let Some(compose) = &record.compose {
             let file = if compose.file.trim().is_empty() {
@@ -537,16 +682,9 @@ pub fn started(records: &[ProcessRecord], color: bool) {
             } else {
                 compose.file.clone()
             };
-            println!("  {}", paint(format!("compose {file}"), MUTED, color));
+            detail(format!("compose {file}"));
         } else if record.containers.len() == 1 {
-            println!(
-                "  {}",
-                paint(
-                    format!("container {}", record.containers[0].image),
-                    MUTED,
-                    color
-                )
-            );
+            detail(format!("container {}", record.containers[0].image));
         } else if record.containers.len() > 1 {
             let images: Vec<String> = record
                 .containers
@@ -558,25 +696,23 @@ pub fn started(records: &[ProcessRecord], color: bool) {
                         .unwrap_or_else(|| ferrite_proto::config::image_name(&container.image))
                 })
                 .collect();
-            println!(
-                "  {}",
-                paint(
-                    format!(
-                        "group of {} containers: {}",
-                        record.containers.len(),
-                        images.join(", ")
-                    ),
-                    MUTED,
-                    color
-                )
-            );
+            detail(format!(
+                "group of {} containers: {}",
+                record.containers.len(),
+                images.join(", ")
+            ));
         } else if !record.script.is_empty() {
-            println!("  {}", paint(&record.script, MUTED, color));
+            detail(record.script.clone());
+        }
+        // The container or compose line above already says what runs.
+        let extras = meta(record);
+        if !extras.is_empty() && record.containers.is_empty() && record.compose.is_none() {
+            detail(extras);
         }
     }
     println!();
     hint(
-        "Use `fe logs <name>` to follow output, `fe describe <name>` for details.",
+        "`fe logs <name>` follows output · `fe describe <name>` shows every field.",
         color,
     );
 }
@@ -586,32 +722,45 @@ pub fn describe(records: &[ProcessRecord], color: bool) {
         if index > 0 {
             println!();
         }
+        let status = format!("● {}", record.status.as_str());
         println!(
             "{}  {}",
-            paint(&record.name, &format!("1;{ACCENT}"), color),
+            paint(&record.name, TITLE, color),
+            paint(&status, status_code(record.status), color)
+        );
+        println!(
+            "{}",
             paint(
-                format!("● {}", record.status.as_str()),
-                status_code(record.status),
+                "─".repeat((record.name.chars().count() + 2 + status.chars().count()).min(60)),
+                LINE,
                 color
             )
         );
-        println!("{}", paint(meta(record), MUTED, color));
+        let extras = meta(record);
+        if !extras.is_empty() {
+            println!(
+                "{} {}",
+                paint("  └", FAINT, color),
+                paint(&extras, MUTED, color)
+            );
+        }
         println!();
 
-        let mut table = table(DETAIL_TABLE);
-        table.set_header(vec![
-            header_cell("Field", color),
-            header_cell("Value", color),
-        ]);
+        // A plain two-column list sizes itself to the content: no border that
+        // can outrun the columns, no stretch across a wide terminal.
+        let mut rows: Vec<(String, String, Option<&'static str>)> = Vec::new();
         macro_rules! push {
             ($key:expr, $value:expr $(,)?) => {
-                table.add_row(vec![Cell::new($key), Cell::new($value)]);
+                rows.push(($key.to_string(), $value.to_string(), None));
+            };
+            ($key:expr, $value:expr, $code:expr $(,)?) => {
+                rows.push(($key.to_string(), $value.to_string(), Some($code)));
             };
         }
-        push!("id", record.id.to_string());
+        push!("id", record.id.to_string(), TITLE);
         push!("name", record.name.clone());
         push!("namespace", record.namespace.clone());
-        table.add_row(vec![Cell::new("status"), status_cell(record.status, color)]);
+        push!("status", status, status_code(record.status));
         push!("pid", pid(record));
         if record.pids.len() > 1 {
             push!(
@@ -766,7 +915,32 @@ pub fn describe(records: &[ProcessRecord], color: bool) {
                 .join("\n");
             push!("env", env);
         }
-        println!("{table}");
+        let width = terminal_width();
+        // Leave at least 8 columns for the value; cut long labels on very
+        // narrow terminals so every line still fits.
+        let field_width = rows
+            .iter()
+            .map(|(key, _, _)| key.chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(width.saturating_sub(12).max(8));
+        let value_width = width.saturating_sub(field_width + 4).max(8);
+        for (key, value, code) in &rows {
+            let mut wrapped = wrap_value(value, value_width);
+            let first = wrapped.remove(0);
+            println!(
+                "  {}  {}",
+                paint(
+                    format!("{:<field_width$}", fit(key, field_width)),
+                    FAINT,
+                    color
+                ),
+                styled(&first, *code, color)
+            );
+            for line in wrapped {
+                println!("  {:<field_width$}  {}", "", styled(&line, *code, color));
+            }
+        }
     }
 }
 
@@ -803,10 +977,10 @@ mod tests {
             "a-very-long-process-name",
             ProcStatus::OneLaunchStatus,
         )];
-        let layout = ListLayout::new(60, &records);
+        let layout = ListLayout::new(70, &records);
 
         assert!(!layout.compact);
-        assert!(layout.total() <= 60);
+        assert!(layout.total() <= 70);
         assert!(layout.name < records[0].name.chars().count());
         assert_eq!(layout.header().chars().count(), layout.total());
 
@@ -816,13 +990,15 @@ mod tests {
     }
 
     #[test]
-    fn list_layout_expands_to_use_a_wide_terminal() {
+    fn list_layout_stays_tight_on_a_wide_terminal() {
         let records = [record("api", ProcStatus::Online)];
-        let layout = ListLayout::new(100, &records);
+        let layout = ListLayout::new(140, &records);
 
         assert!(!layout.compact);
-        assert!(layout.total() <= 100);
-        assert!(layout.name >= MIN_TABLE_NAME);
+        assert!(layout.total() < 70);
+        assert_eq!(layout.header().chars().count(), layout.total());
+        assert!(!layout.header().ends_with(' '));
+        assert!(!layout.row(&records[0], false).ends_with(' '));
     }
 
     #[test]
@@ -831,7 +1007,13 @@ mod tests {
         let layout = ListLayout::new(40, &records);
 
         assert!(layout.compact);
-        for line in compact_list_row(&records[0], false, 40) {
+        let lines = compact_list_row(&records[0], false, 40);
+        assert_eq!(
+            lines.len(),
+            2,
+            "a plain app takes one name line and one detail line"
+        );
+        for line in lines {
             assert!(
                 line.chars().count() <= 40,
                 "line `{line}` exceeded terminal"
