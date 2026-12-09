@@ -418,8 +418,30 @@ impl Global {
     }
 }
 
+/// A closed stdout (`fe list | head`) must end the process quietly instead of
+/// panicking inside `println!`.
+fn quiet_broken_pipe() {
+    #[cfg(unix)]
+    unsafe {
+        // Rust ignores SIGPIPE at startup; restore the default so the kernel
+        // ends the process when the reader goes away.
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+    #[cfg(windows)]
+    {
+        let default_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if info.to_string().contains("failed printing to stdout") {
+                std::process::exit(0);
+            }
+            default_hook(info);
+        }));
+    }
+}
+
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> ExitCode {
+    quiet_broken_pipe();
     let cli = Cli::parse();
     let global = Global {
         no_color: cli.no_color,
