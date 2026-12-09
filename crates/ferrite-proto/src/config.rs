@@ -769,6 +769,11 @@ pub const SETTINGS: &[Setting] = &[
         default: "true",
         description: "dashboard and HTTP API",
     },
+    Setting {
+        key: "setup:prompt",
+        default: "true",
+        description: "ask to migrate on first run",
+    },
 ];
 
 /// Global settings stored in `~/.ferrite/config`.
@@ -828,6 +833,17 @@ impl GlobalConfig {
             .and_then(|v| v.trim().parse::<u64>().ok())
             .map(|v| v.clamp(100, 60_000))
             .unwrap_or(1000)
+    }
+
+    /// The first-run wizard is offered unless explicitly turned off.
+    pub fn setup_prompt(&self) -> bool {
+        let Some(value) = self.lookup("setup:prompt") else {
+            return true;
+        };
+        !matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "false" | "0" | "no" | "off"
+        )
     }
 
     /// The embedded dashboard/API is enabled unless explicitly turned off.

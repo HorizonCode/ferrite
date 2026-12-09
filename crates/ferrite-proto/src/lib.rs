@@ -11,6 +11,7 @@ pub mod paths;
 pub mod pm2;
 pub mod record;
 pub mod rpc;
+pub mod setup;
 pub mod util;
 
 pub use config::{

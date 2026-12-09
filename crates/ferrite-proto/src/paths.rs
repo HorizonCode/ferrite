@@ -12,6 +12,7 @@
 //!   config            global settings
 //!   web.token         web API access token
 //!   web.url           bound web UI address
+//!   setup.done        first-run setup was finished or skipped
 //!   logs/             <name>-out.log, <name>-error.log
 //!   pids/             <name>-<id>.pid
 //!   modules/          installed modules
@@ -143,6 +144,16 @@ impl Paths {
 
     pub fn web_url_file(&self) -> PathBuf {
         self.home.join("web.url")
+    }
+
+    /// Marker written when first-run setup is finished or skipped.
+    pub fn setup_file(&self) -> PathBuf {
+        self.home.join("setup.done")
+    }
+
+    /// Lock held while a setup run is active.
+    pub fn setup_lock_file(&self) -> PathBuf {
+        self.home.join("setup.lock")
     }
 
     pub fn logs_dir(&self) -> PathBuf {
