@@ -521,7 +521,7 @@ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
 
 [[package]]
 name = "ferrite-api"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "ferrite-assets",
@@ -534,11 +534,11 @@ dependencies = [
 
 [[package]]
 name = "ferrite-assets"
-version = "0.2.2"
+version = "0.3.0"
 
 [[package]]
 name = "ferrite-cli"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -559,7 +559,7 @@ dependencies = [
 
 [[package]]
 name = "ferrite-daemon"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "ferrite-api",
@@ -575,7 +575,7 @@ dependencies = [
 
 [[package]]
 name = "ferrite-deploy"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "ferrite-proto",
@@ -584,7 +584,7 @@ dependencies = [
 
 [[package]]
 name = "ferrite-proto"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "jiff",
@@ -599,7 +599,7 @@ dependencies = [
 
 [[package]]
 name = "ferrite-runtime"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -612,7 +612,7 @@ dependencies = [
 
 [[package]]
 name = "ferrite-startup"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "anyhow",
 ]
