@@ -14,6 +14,10 @@
 //!   POST /api/processes/:id/input    write one line to stdin (JSON)
 //!   POST /api/processes/:id/reset    reset restart counters
 //!   POST /api/processes/:id/delete   delete
+//!   GET  /api/setup                  first-run status and detection
+//!   POST /api/setup                  preview, migrate, boot entry or skip
+//!   POST /api/setup/cancel           stop the running setup command
+//!   GET  /api/setup/progress         setup progress, warnings and output
 //!   GET  /api/events                 SSE process-event stream
 //!   GET  /api/logs/:id               SSE log stream
 //!   GET  /api/fs?path=...            list a server directory
@@ -27,13 +31,21 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
 use ferrite_proto::ecosystem::Ecosystem;
 use ferrite_proto::events::Subscription;
+use ferrite_proto::lock::FileLock;
+use ferrite_proto::paths::Paths;
 use ferrite_proto::rpc::Command;
+use ferrite_proto::setup;
+use ferrite_proto::util::now_ms;
 use serde::{Deserialize, Serialize};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::client::{Bus, Client};
@@ -328,6 +340,364 @@ fn daemon_env() -> BTreeMap<String, String> {
     std::env::vars().collect()
 }
 
+/// The running first-run migration, as reported to the dashboard.
+#[derive(Clone, Serialize)]
+struct SetupProgress {
+    action: String,
+    running: bool,
+    done: bool,
+    ok: bool,
+    error: Option<String>,
+    started_at: i64,
+    last_line_at: i64,
+    lines: Vec<String>,
+    warnings: Vec<String>,
+    apps_started: usize,
+    preview: bool,
+}
+
+static SETUP_JOB: Mutex<Option<SetupProgress>> = Mutex::new(None);
+
+/// Set by the cancel route; the running child is killed on the next tick.
+static SETUP_CANCEL: AtomicBool = AtomicBool::new(false);
+
+/// A migration that runs longer than this is stopped and reported as failed.
+const SETUP_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// The timeout, with an environment override for tests.
+fn setup_timeout() -> Duration {
+    std::env::var("FERRITE_SETUP_TIMEOUT_SECS")
+        .ok()
+        .and_then(|value| value.parse::<u64>().ok())
+        .filter(|secs| *secs > 0)
+        .map(Duration::from_secs)
+        .unwrap_or(SETUP_TIMEOUT)
+}
+
+fn duration_label(duration: Duration) -> String {
+    let secs = duration.as_secs();
+    if secs >= 60 {
+        let minutes = secs / 60;
+        if minutes == 1 {
+            "1 minute".to_string()
+        } else {
+            format!("{minutes} minutes")
+        }
+    } else if secs == 1 {
+        "1 second".to_string()
+    } else {
+        format!("{secs} seconds")
+    }
+}
+
+fn setup_progress() -> Option<SetupProgress> {
+    SETUP_JOB.lock().ok().and_then(|job| job.clone())
+}
+
+fn set_setup_progress(job: Option<SetupProgress>) {
+    if let Ok(mut guard) = SETUP_JOB.lock() {
+        *guard = job;
+    }
+}
+
+/// Check and claim the job in one lock, so two requests cannot both start one.
+fn begin_setup_job(action: &str, preview: bool) -> bool {
+    let Ok(mut guard) = SETUP_JOB.lock() else {
+        return false;
+    };
+    if guard.as_ref().is_some_and(|job| job.running) {
+        return false;
+    }
+    let started = now_ms();
+    SETUP_CANCEL.store(false, Ordering::Relaxed);
+    *guard = Some(SetupProgress {
+        action: action.to_string(),
+        running: true,
+        done: false,
+        ok: false,
+        error: None,
+        started_at: started,
+        last_line_at: started,
+        lines: Vec::new(),
+        warnings: Vec::new(),
+        apps_started: 0,
+        preview,
+    });
+    true
+}
+
+fn push_setup_line(line: &str) {
+    let line = line.trim_end();
+    if line.is_empty() {
+        return;
+    }
+    if let Ok(mut guard) = SETUP_JOB.lock() {
+        if let Some(job) = guard.as_mut() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('!') || trimmed.to_ascii_lowercase().contains("warning") {
+                job.warnings.push(trimmed.to_string());
+                if job.warnings.len() > 100 {
+                    job.warnings.drain(0..job.warnings.len() - 100);
+                }
+            }
+            if trimmed.starts_with('●') {
+                job.apps_started += 1;
+            }
+            job.lines.push(line.to_string());
+            job.last_line_at = now_ms();
+            if job.lines.len() > 500 {
+                job.lines.drain(0..job.lines.len() - 500);
+            }
+        }
+    }
+}
+
+fn split_only(values: &[String]) -> Vec<String> {
+    values
+        .iter()
+        .flat_map(|value| value.split(','))
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+        .collect()
+}
+
+fn finish_setup_job_error(message: String) {
+    if let Ok(mut guard) = SETUP_JOB.lock() {
+        if let Some(job) = guard.as_mut() {
+            job.running = false;
+            job.done = true;
+            job.ok = false;
+            job.error = Some(message);
+        }
+    }
+}
+
+async fn run_setup_job(action: String, only: Vec<String>) {
+    let paths = Paths::new();
+    let _lock = match FileLock::try_acquire(&paths.setup_lock_file()) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            finish_setup_job_error("setup is already running in another process".to_string());
+            return;
+        }
+        Err(error) => {
+            finish_setup_job_error(format!("cannot lock setup: {error}"));
+            return;
+        }
+    };
+    let preview = action.ends_with("-preview");
+    let timeout = setup_timeout();
+    let result = match tokio::time::timeout(timeout, run_setup_action(&action, &only)).await {
+        Ok(result) => result,
+        Err(_) => Err(anyhow!(
+            "setup timed out after {}; the command was stopped",
+            duration_label(timeout)
+        )),
+    };
+    let cancelled = SETUP_CANCEL.load(Ordering::Relaxed);
+    SETUP_CANCEL.store(false, Ordering::Relaxed);
+    if let Ok(mut guard) = SETUP_JOB.lock() {
+        if let Some(job) = guard.as_mut() {
+            job.running = false;
+            job.done = true;
+            match result {
+                Ok(()) => {
+                    job.ok = true;
+                    if !preview && action != "boot" {
+                        let _ = setup::mark_done(&paths);
+                    }
+                }
+                Err(error) => {
+                    job.ok = false;
+                    job.error = Some(if cancelled {
+                        "setup cancelled".to_string()
+                    } else {
+                        error.to_string()
+                    });
+                }
+            }
+        }
+    }
+}
+
+async fn run_setup_action(action: &str, only: &[String]) -> Result<()> {
+    match action {
+        "pm2" => run_setup_pm2(only).await,
+        "containers" => run_setup_cli(&["import-containers"], only).await,
+        "pm2-preview" => run_setup_cli(&["import", "--dry-run"], only).await,
+        "containers-preview" => run_setup_cli(&["import-containers", "--dry-run"], only).await,
+        "boot" => run_setup_cli(&["startup", "--install"], &[]).await,
+        _ => Ok(()),
+    }
+}
+
+/// The `fe` binary next to `fe-daemon`, or the first one on PATH.
+fn cli_binary() -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let candidate = dir.join("fe");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path)
+            .map(|dir| dir.join("fe"))
+            .find(|candidate| candidate.is_file())
+    })
+}
+
+/// Kills the setup command and every child it started. The command runs in
+/// its own process group, so a child that holds the output pipe cannot keep
+/// the job alive after Cancel or a timeout.
+struct SetupGroup(Option<u32>);
+
+impl SetupGroup {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for SetupGroup {
+    fn drop(&mut self) {
+        if let Some(pid) = self.0 {
+            kill_setup_group(pid);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn kill_setup_group(pid: u32) {
+    unsafe {
+        libc::kill(-(pid as i32), libc::SIGKILL);
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_setup_group(_pid: u32) {}
+
+/// Run a normal `fe` migration command and stream each output line.
+async fn run_setup_cli(args: &[&str], only: &[String]) -> Result<()> {
+    let binary = cli_binary()
+        .ok_or_else(|| anyhow!("cannot find the `fe` binary next to `fe-daemon` or on PATH"))?;
+    let only = split_only(only);
+    let mut command = tokio::process::Command::new(binary);
+    command
+        .args(args)
+        .env("NO_COLOR", "1")
+        .kill_on_drop(true)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    for name in &only {
+        command.arg("--only").arg(name);
+    }
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut label = args.join(" ");
+    if !only.is_empty() {
+        label = format!("{label} --only {}", only.join(","));
+    }
+    push_setup_line(&format!("$ fe {label}"));
+    let mut child = command
+        .spawn()
+        .with_context(|| format!("cannot run `fe {label}`"))?;
+    let child_pid = child.id();
+    let mut group = SetupGroup(child_pid);
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| anyhow!("cannot read the `fe` output"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| anyhow!("cannot read the `fe` output"))?;
+    let mut out_lines = BufReader::new(stdout).lines();
+    let mut err_lines = BufReader::new(stderr).lines();
+    let mut out_done = false;
+    let mut err_done = false;
+    let mut last_out = String::new();
+    let mut last_err = String::new();
+    let mut cancel_tick = tokio::time::interval(Duration::from_millis(200));
+    while !out_done || !err_done {
+        tokio::select! {
+            _ = cancel_tick.tick() => {
+                if SETUP_CANCEL.load(Ordering::Relaxed) {
+                    if let Some(pid) = child_pid {
+                        kill_setup_group(pid);
+                    } else {
+                        let _ = child.start_kill();
+                    }
+                }
+            }
+            line = out_lines.next_line(), if !out_done => {
+                match line {
+                    Ok(Some(text)) => {
+                        last_out = text.trim().to_string();
+                        push_setup_line(&text);
+                    }
+                    _ => out_done = true,
+                }
+            }
+            line = err_lines.next_line(), if !err_done => {
+                match line {
+                    Ok(Some(text)) => {
+                        last_err = text.trim().to_string();
+                        push_setup_line(&text);
+                    }
+                    _ => err_done = true,
+                }
+            }
+        }
+    }
+    let status = child
+        .wait()
+        .await
+        .context("cannot wait for the setup command")?;
+    group.disarm();
+    if SETUP_CANCEL.load(Ordering::Relaxed) {
+        return Err(anyhow!("setup cancelled"));
+    }
+    if !status.success() {
+        let detail = if !last_err.is_empty() {
+            last_err
+        } else {
+            last_out
+        };
+        let detail = detail
+            .trim_start_matches('✗')
+            .trim_start_matches('!')
+            .trim();
+        if detail.is_empty() {
+            return Err(anyhow!("`fe {}` exited with {status}", args.join(" ")));
+        }
+        return Err(anyhow!("`fe {}` failed: {detail}", args.join(" ")));
+    }
+    Ok(())
+}
+
+/// Take over a live PM2, or import its saved dump when PM2 is stopped.
+async fn run_setup_pm2(only: &[String]) -> Result<()> {
+    if !setup::pm2_live() {
+        return run_setup_cli(&["import"], only).await;
+    }
+    match run_setup_cli(&["takeover"], only).await {
+        Ok(()) => Ok(()),
+        Err(first) => {
+            if setup::pm2_live() {
+                // PM2 still owns the apps, so an import would start copies.
+                return Err(anyhow!(
+                    "{first}\nPM2 is still running; stop it with `pm2 kill`, then try `fe import`"
+                ));
+            }
+            push_setup_line(&format!("takeover failed: {first}"));
+            push_setup_line("trying the saved PM2 dump");
+            run_setup_cli(&["import"], only).await
+        }
+    }
+}
+
 fn home_directory() -> Option<PathBuf> {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -422,6 +792,128 @@ async fn handle(mut stream: TcpStream, token: Option<String>) -> Result<()> {
             401,
             "application/json",
             br#"{"error":"unauthorized"}"#.to_vec(),
+            "no-store",
+        )
+        .await;
+    }
+
+    if api_path == "/setup" && info.method == "GET" {
+        let status = tokio::task::spawn_blocking(|| setup::status(&Paths::new()))
+            .await
+            .unwrap_or_default();
+        let body = serde_json::to_vec_pretty(&status).unwrap_or_default();
+        return respond(&mut stream, 200, "application/json", body, "no-store").await;
+    }
+
+    if api_path == "/setup/progress" && info.method == "GET" {
+        let body = serde_json::to_vec(&setup_progress()).unwrap_or_default();
+        return respond(&mut stream, 200, "application/json", body, "no-store").await;
+    }
+
+    if api_path == "/setup/cancel" && info.method == "POST" {
+        if setup_progress().is_some_and(|job| job.running) {
+            SETUP_CANCEL.store(true, Ordering::Relaxed);
+            let body = serde_json::json!({ "cancelling": true });
+            return respond(
+                &mut stream,
+                200,
+                "application/json",
+                serde_json::to_vec_pretty(&body).unwrap_or_default(),
+                "no-store",
+            )
+            .await;
+        }
+        let body = serde_json::json!({ "error": "no setup is running" });
+        return respond(
+            &mut stream,
+            409,
+            "application/json",
+            serde_json::to_vec_pretty(&body).unwrap_or_default(),
+            "no-store",
+        )
+        .await;
+    }
+
+    if api_path == "/setup" && info.method == "POST" {
+        #[derive(Deserialize)]
+        struct SetupRequest {
+            action: String,
+            #[serde(default)]
+            only: Vec<String>,
+        }
+        let request: SetupRequest = match serde_json::from_slice(&info.body) {
+            Ok(request) => request,
+            Err(error) => {
+                return respond(
+                    &mut stream,
+                    400,
+                    "application/json",
+                    format!("{{\"error\":{:?}}}", format!("invalid request: {error}")).into_bytes(),
+                    "no-store",
+                )
+                .await
+            }
+        };
+        let action = request.action.as_str();
+        if setup_progress().is_some_and(|job| job.running) {
+            let body = serde_json::json!({ "error": "setup is already running" });
+            return respond(
+                &mut stream,
+                409,
+                "application/json",
+                serde_json::to_vec_pretty(&body).unwrap_or_default(),
+                "no-store",
+            )
+            .await;
+        }
+        if action == "skip" {
+            let _ = setup::mark_done(&Paths::new());
+            set_setup_progress(None);
+            let body = serde_json::json!({ "started": false, "done": true });
+            return respond(
+                &mut stream,
+                200,
+                "application/json",
+                serde_json::to_vec_pretty(&body).unwrap_or_default(),
+                "no-store",
+            )
+            .await;
+        }
+        let preview = action.ends_with("-preview");
+        if !matches!(
+            action,
+            "pm2" | "containers" | "pm2-preview" | "containers-preview" | "boot"
+        ) {
+            let body = serde_json::json!({ "error": format!("unknown setup action `{action}`") });
+            return respond(
+                &mut stream,
+                400,
+                "application/json",
+                serde_json::to_vec_pretty(&body).unwrap_or_default(),
+                "no-store",
+            )
+            .await;
+        }
+        let action = action.to_string();
+        let only = split_only(&request.only);
+        if !begin_setup_job(&action, preview) {
+            let body = serde_json::json!({ "error": "setup is already running" });
+            return respond(
+                &mut stream,
+                409,
+                "application/json",
+                serde_json::to_vec_pretty(&body).unwrap_or_default(),
+                "no-store",
+            )
+            .await;
+        }
+        tokio::spawn(async move { run_setup_job(action, only).await });
+        let body = serde_json::json!({ "started": true });
+        return respond(
+            &mut stream,
+            202,
+            "application/json",
+            serde_json::to_vec_pretty(&body).unwrap_or_default(),
             "no-store",
         )
         .await;
@@ -858,6 +1350,86 @@ async fn respond(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpStream;
+
+    /// The setup job is process-global, so these tests must not overlap.
+    static SETUP_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+    async fn http_get(addr: SocketAddr, path: &str, token: Option<&str>) -> String {
+        let mut stream = TcpStream::connect(addr).await.expect("connect");
+        let auth = token
+            .map(|token| format!("Authorization: Bearer {token}\r\n"))
+            .unwrap_or_default();
+        let request =
+            format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n{auth}Connection: close\r\n\r\n");
+        stream.write_all(request.as_bytes()).await.expect("write");
+        let mut body = Vec::new();
+        stream.read_to_end(&mut body).await.expect("read");
+        String::from_utf8_lossy(&body).to_string()
+    }
+
+    #[tokio::test]
+    async fn setup_route_requires_the_token() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = serve_listener(listener, Some("test-token".to_string())).await;
+        });
+
+        let denied = http_get(addr, "/api/setup", None).await;
+        assert!(denied.starts_with("HTTP/1.1 401"), "{denied}");
+
+        let allowed = http_get(addr, "/api/setup", Some("test-token")).await;
+        assert!(allowed.starts_with("HTTP/1.1 200"), "{allowed}");
+        assert!(allowed.contains("\"first_run\""), "{allowed}");
+    }
+
+    #[test]
+    fn timeout_labels_use_seconds_or_minutes() {
+        assert_eq!(duration_label(Duration::from_secs(1)), "1 second");
+        assert_eq!(duration_label(Duration::from_secs(5)), "5 seconds");
+        assert_eq!(duration_label(Duration::from_secs(60)), "1 minute");
+        assert_eq!(duration_label(Duration::from_secs(300)), "5 minutes");
+    }
+
+    #[test]
+    fn setup_job_cannot_start_twice() {
+        let _guard = SETUP_TEST_LOCK.lock().expect("lock");
+        set_setup_progress(None);
+        assert!(begin_setup_job("pm2", false));
+        assert!(!begin_setup_job("containers", false));
+        set_setup_progress(None);
+    }
+
+    #[test]
+    fn setup_lines_are_capped_and_warnings_are_collected() {
+        let _guard = SETUP_TEST_LOCK.lock().expect("lock");
+        set_setup_progress(None);
+        assert!(begin_setup_job("pm2", false));
+        for index in 0..600 {
+            push_setup_line(&format!("line {index}"));
+        }
+        push_setup_line("! port 3000 is in use");
+        push_setup_line("● api");
+        let job = setup_progress().expect("job");
+        assert_eq!(job.lines.len(), 500);
+        assert_eq!(job.warnings.len(), 1);
+        assert_eq!(job.apps_started, 1);
+        set_setup_progress(None);
+    }
+
+    #[test]
+    fn setup_progress_serializes_the_new_fields() {
+        let _guard = SETUP_TEST_LOCK.lock().expect("lock");
+        set_setup_progress(None);
+        assert!(begin_setup_job("pm2-preview", true));
+        let json = serde_json::to_string(&setup_progress()).expect("json");
+        assert!(json.contains("\"warnings\""));
+        assert!(json.contains("\"apps_started\""));
+        assert!(json.contains("\"preview\":true"));
+        set_setup_progress(None);
+    }
 
     #[test]
     fn generated_token_is_persisted_with_private_permissions() {
