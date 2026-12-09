@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::ExecMode;
+use crate::config::{ComposeSpec, ContainerSpec, ExecMode};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProcStatus {
@@ -116,6 +116,12 @@ pub struct ProcessRecord {
     pub exit_code: Option<i32>,
     pub exit_signal: Option<String>,
     pub history: Vec<HistorySample>,
+
+    /// Set for container apps and container groups.
+    pub containers: Vec<ContainerSpec>,
+
+    /// Set for Compose apps.
+    pub compose: Option<ComposeSpec>,
 }
 
 impl ProcessRecord {

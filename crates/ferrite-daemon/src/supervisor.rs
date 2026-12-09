@@ -17,6 +17,7 @@ use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{broadcast, mpsc, oneshot, RwLock};
 
+use crate::container;
 use crate::logs::LogRegistry;
 pub use crate::proc::uses_ipc;
 use crate::proc::{self, Launch};
@@ -100,6 +101,10 @@ pub struct Snapshot {
     /// Desired instance count after a runtime `scale`; `None` means use the
     /// start options.
     pub instances: Option<usize>,
+    /// Running containers of a container app or group.
+    pub containers: Vec<container::Runtime>,
+    /// Running Compose project, when the app is a compose file.
+    pub compose: Option<container::ComposeRuntime>,
 }
 
 impl Default for Snapshot {
@@ -123,6 +128,8 @@ impl Default for Snapshot {
             wrapper_pid: None,
             last_start: None,
             instances: None,
+            containers: Vec::new(),
+            compose: None,
         }
     }
 }
@@ -434,6 +441,19 @@ impl Supervisor {
                     let uptime = child.started.elapsed();
                     self.record_exit(&exit).await;
                     if running.is_empty() {
+                        self.on_all_exited(
+                            uptime,
+                            exit.code,
+                            &mut next_start,
+                            &mut backoff_attempt,
+                        )
+                        .await;
+                    } else if self.opts.is_group() {
+                        // One container of the group died: stop the rest so the
+                        // whole group restarts together.
+                        self.log_internal("a group member exited, stopping the group")
+                            .await;
+                        self.stop_all(&mut running, &mut exit_rx).await;
                         self.on_all_exited(
                             uptime,
                             exit.code,
@@ -921,15 +941,36 @@ impl Supervisor {
             return;
         }
         // A Node cluster app is one wrapper primary that forks all workers.
-        let instances = if self.node_cluster {
+        let instances = if self.opts.is_container() {
+            self.opts.containers.len()
+        } else if self.node_cluster {
             1
         } else {
             self.opts.resolved_instances()
         };
+        // Groups start dependencies first; other apps keep declaration order.
+        let order = if self.opts.is_container() {
+            match container::order(&self.opts) {
+                Ok(order) => order,
+                Err(error) => {
+                    self.log_internal(&error).await;
+                    self.set_status(ProcStatus::Errored, None).await;
+                    self.event("error", None, None, None, Some(error));
+                    return;
+                }
+            }
+        } else {
+            (0..instances).collect()
+        };
         self.set_status(ProcStatus::Launching, None).await;
+        {
+            let mut snap = self.snap.write().await;
+            snap.containers.clear();
+            snap.compose = None;
+        }
 
         let mut spawned = Vec::new();
-        for instance in 0..instances {
+        for instance in order {
             match self
                 .spawn_instance_with_env(instance, instances, exit_tx.clone(), env_extra.clone())
                 .await
@@ -939,6 +980,9 @@ impl Supervisor {
                     self.log_internal(&e).await;
                     for child in &spawned {
                         proc::signal_group(child.pid as i32, libc::SIGKILL);
+                    }
+                    for runtime in self.snap.read().await.containers.clone().iter().rev() {
+                        container::remove(&runtime.engine, &runtime.name).await;
                     }
                     self.set_status(ProcStatus::Errored, None).await;
                     self.event("error", None, None, None, Some(e));
@@ -998,32 +1042,75 @@ impl Supervisor {
         env_extra: Option<BTreeMap<String, String>>,
     ) -> Result<Running, String> {
         let cwd = proc::resolve_cwd(&self.opts);
-        let interpreter = proc::detect_interpreter(&self.opts)?;
-        let launch = proc::plan_launch(
-            &self.opts,
-            interpreter.as_deref(),
-            &self.wrapper_path,
-            self.opts.resolved_instances(),
-        );
-        let is_wrapper = matches!(launch, Launch::NodeWrapper { .. });
-        let env = proc::injected_env(
-            &self.paths,
-            &self.opts,
-            self.id,
-            instance,
-            env_extra.as_ref().unwrap_or(&BTreeMap::new()),
-            self.selected_env.as_deref(),
-        );
-        let command = proc::build_command(&self.opts, &cwd, &env, &launch)
-            .map_err(|e| format!("cannot build command for `{}`: {e}", self.name()))?;
-        let mut command = tokio::process::Command::from(command);
+        let mut container_runtime: Option<container::Runtime> = None;
+        let mut interpreter: Option<String> = None;
+        let mut is_wrapper = false;
+        let mut compose_runtime: Option<container::ComposeRuntime> = None;
+        let mut command = if self.opts.is_container() {
+            let env = {
+                let mut env = self.opts.merge_env(self.selected_env.as_deref());
+                if let Some(extra) = env_extra.as_ref() {
+                    for (key, value) in extra {
+                        env.insert(key.clone(), value.clone());
+                    }
+                }
+                env
+            };
+            let (engine, args) = container::run_args(&self.opts, self.id, instance, &env)?;
+            let name = container::container_name(&self.opts, self.id, instance);
+            // A hard-killed engine leaves its container behind, and `--name`
+            // rejects duplicates, so drop a stale one first.
+            container::remove(&engine, &name).await;
+            let member = container::member_names(&self.opts)
+                .get(instance)
+                .cloned()
+                .unwrap_or_else(|| format!("container-{instance}"));
+            container_runtime = Some(container::Runtime {
+                engine: engine.clone(),
+                name,
+                member,
+            });
+            let built = proc::build_engine_command(&engine, &args, &cwd)
+                .map_err(|e| format!("cannot run `{engine}`: {e}"))?;
+            tokio::process::Command::from(built)
+        } else if self.opts.is_compose() {
+            let (engine, args, runtime) = container::compose_up_args(&self.opts, &cwd)?;
+            let built = proc::build_engine_command(&engine, &args, &cwd)
+                .map_err(|e| format!("cannot run `{engine} compose`: {e}"))?;
+            compose_runtime = Some(runtime);
+            tokio::process::Command::from(built)
+        } else {
+            interpreter = proc::detect_interpreter(&self.opts)?;
+            let launch = proc::plan_launch(
+                &self.opts,
+                interpreter.as_deref(),
+                &self.wrapper_path,
+                self.opts.resolved_instances(),
+            );
+            is_wrapper = matches!(launch, Launch::NodeWrapper { .. });
+            let env = proc::injected_env(
+                &self.paths,
+                &self.opts,
+                self.id,
+                instance,
+                env_extra.as_ref().unwrap_or(&BTreeMap::new()),
+                self.selected_env.as_deref(),
+            );
+            let built = proc::build_command(&self.opts, &cwd, &env, &launch)
+                .map_err(|e| format!("cannot build command for `{}`: {e}", self.name()))?;
+            tokio::process::Command::from(built)
+        };
 
         let mut child = command.spawn().map_err(|e| {
-            format!(
-                "failed to spawn `{}` ({}): {e}",
-                self.opts.script,
-                interpreter.as_deref().unwrap_or("direct execution")
-            )
+            let how = if container_runtime.is_some() {
+                "container engine".to_string()
+            } else {
+                interpreter
+                    .as_deref()
+                    .unwrap_or("direct execution")
+                    .to_string()
+            };
+            format!("failed to spawn `{}` ({how}): {e}", self.opts.script)
         })?;
 
         let pid = child
@@ -1064,6 +1151,10 @@ impl Supervisor {
             disable: self.opts.disable_logs,
         };
         let name = self.name();
+        // Group members label their log lines so `fe logs` names the container.
+        let label = container_runtime
+            .as_ref()
+            .map(|runtime| runtime.member.clone());
         // Wrapper control lines arrive on stdout and must reach the supervisor.
         let control = self.int_tx.clone();
         if let Some(out) = stdout {
@@ -1077,6 +1168,7 @@ impl Supervisor {
                 false,
                 log_format.clone(),
                 control.clone(),
+                label.clone(),
             );
         }
         if let Some(err) = stderr {
@@ -1090,6 +1182,7 @@ impl Supervisor {
                 true,
                 log_format,
                 control,
+                label,
             );
         }
 
@@ -1111,12 +1204,71 @@ impl Supervisor {
             snap.pid = snap.pids.first().copied();
         }
 
+        if let Some(runtime) = container_runtime {
+            self.snap.write().await.containers.push(runtime);
+        }
+        if let Some(mut runtime) = compose_runtime {
+            if runtime.services.is_empty() {
+                runtime.services = container::compose_services(&runtime).await;
+            }
+            self.snap.write().await.compose = Some(runtime);
+        }
+
         Ok(Running {
             pid,
             stdin,
             started: Instant::now(),
             is_wrapper,
         })
+    }
+
+    /// Stop group members one at a time, in reverse start order, so a service
+    /// is stopped before the services it depends on.
+    async fn stop_group(&mut self, running: &mut Vec<Running>, exit_rx: &mut mpsc::Receiver<Exit>) {
+        self.set_status(ProcStatus::Stopping, None).await;
+        while let Some(child) = running.pop() {
+            let pid = child.pid;
+            if !proc::signal_group(pid as i32, libc::SIGINT) {
+                proc::signal_pid(pid as i32, libc::SIGINT);
+            }
+            let deadline = tokio::time::Instant::now()
+                + Duration::from_millis(self.opts.kill_timeout.max(1));
+            let mut exited = false;
+            while !exited {
+                match tokio::time::timeout_at(deadline, exit_rx.recv()).await {
+                    Ok(Some(exit)) => {
+                        self.record_exit(&exit).await;
+                        exited = exit.pid == pid;
+                    }
+                    _ => break,
+                }
+            }
+            if !exited {
+                if !proc::signal_group(pid as i32, libc::SIGKILL) {
+                    proc::signal_pid(pid as i32, libc::SIGKILL);
+                }
+                let hard = tokio::time::Instant::now() + Duration::from_secs(2);
+                while let Ok(Some(exit)) = tokio::time::timeout_at(hard, exit_rx.recv()).await {
+                    self.record_exit(&exit).await;
+                    if exit.pid == pid {
+                        break;
+                    }
+                }
+            }
+        }
+        {
+            let containers = self.snap.read().await.containers.clone();
+            for runtime in containers.iter().rev() {
+                container::remove(&runtime.engine, &runtime.name).await;
+            }
+        }
+        if let Some(runtime) = self.snap.read().await.compose.clone() {
+            container::compose_down(&runtime).await;
+        }
+        let pid_path = self.opts.pid_path(&self.paths, self.id);
+        let _ = std::fs::remove_file(pid_path);
+        self.set_status(ProcStatus::Stopped, None).await;
+        self.event("stop", None, None, None, None);
     }
 
     async fn stop_all(&mut self, running: &mut Vec<Running>, exit_rx: &mut mpsc::Receiver<Exit>) {
@@ -1139,6 +1291,11 @@ impl Supervisor {
     ) {
         if running.is_empty() {
             self.set_status(ProcStatus::Stopped, None).await;
+            return;
+        }
+        if self.opts.is_group() {
+            // Groups stop in reverse start order, one member at a time.
+            self.stop_group(running, exit_rx).await;
             return;
         }
         self.set_status(ProcStatus::Stopping, None).await;
@@ -1200,6 +1357,17 @@ impl Supervisor {
             }
         }
 
+        // A killed engine CLI does not stop its containers, so remove them here.
+        {
+            let containers = self.snap.read().await.containers.clone();
+            for runtime in containers.iter().rev() {
+                container::remove(&runtime.engine, &runtime.name).await;
+            }
+        }
+        if let Some(runtime) = self.snap.read().await.compose.clone() {
+            container::compose_down(&runtime).await;
+        }
+
         let pid_path = self.opts.pid_path(&self.paths, self.id);
         let _ = std::fs::remove_file(pid_path);
         running.clear();
@@ -1227,6 +1395,7 @@ fn spawn_log_pump<R>(
     is_err: bool,
     format: LogFormat,
     control: Option<mpsc::Sender<Internal>>,
+    label: Option<String>,
 ) where
     R: tokio::io::AsyncRead + Unpin + Send + 'static,
 {
@@ -1263,6 +1432,14 @@ fn spawn_log_pump<R>(
                         "message": text,
                     })
                 )
+            } else if let Some(label) = &label {
+                match &format.prefix {
+                    Some(fmt) => format!(
+                        "{}: {label} | {text}\n",
+                        format_date(fmt, &chrono::Local::now())
+                    ),
+                    None => format!("{label} | {text}\n"),
+                }
             } else {
                 match &format.prefix {
                     Some(fmt) => format!("{}: {}\n", format_date(fmt, &chrono::Local::now()), text),
@@ -1272,16 +1449,17 @@ fn spawn_log_pump<R>(
             if !format.disable {
                 logs.write(&path, line.as_bytes()).await;
             }
+            let source = label.clone().unwrap_or_else(|| name.clone());
             let event = if is_err {
                 Event::LogErr {
                     id,
-                    name: name.clone(),
+                    name: source,
                     line: text,
                 }
             } else {
                 Event::LogOut {
                     id,
-                    name: name.clone(),
+                    name: source,
                     line: text,
                 }
             };

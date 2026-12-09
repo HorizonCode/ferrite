@@ -7,7 +7,8 @@ use std::time::Duration;
 use anyhow::{anyhow, bail, Context, Result};
 use ferrite_api::Client;
 use ferrite_assets::{ECOSYSTEM_JS, ECOSYSTEM_JSON, MODULE_INDEX_JS, MODULE_PACKAGE_JSON};
-use ferrite_proto::config::{GlobalConfig, StartOptions, Watch};
+use ferrite_proto::compose::{is_compose_file, COMPOSE_FILES};
+use ferrite_proto::config::{ComposeSpec, GlobalConfig, StartOptions, Watch};
 use ferrite_proto::ecosystem::Ecosystem;
 use ferrite_proto::events::{Event, Subscription};
 use ferrite_proto::lock::FileLock;
@@ -167,7 +168,72 @@ fn apply_flags(opts: &mut StartOptions, args: &StartArgs) -> Result<()> {
     if !args.args.is_empty() {
         opts.args = args.args.clone();
     }
+    if args.image.is_some()
+        || args.engine.is_some()
+        || !args.container_port.is_empty()
+        || !args.container_volume.is_empty()
+        || args.network.is_some()
+        || args.pull.is_some()
+        || args.container_name.is_some()
+        || args.container_workdir.is_some()
+    {
+        let mut spec = opts.containers.first().cloned().unwrap_or_default();
+        if let Some(image) = &args.image {
+            spec.image = image.clone();
+        }
+        if let Some(engine) = &args.engine {
+            spec.engine = Some(engine.clone());
+        }
+        if !args.container_port.is_empty() {
+            spec.ports = args.container_port.clone();
+        }
+        if !args.container_volume.is_empty() {
+            spec.volumes = args.container_volume.clone();
+        }
+        if let Some(network) = &args.network {
+            spec.network = Some(network.clone());
+        }
+        if let Some(pull) = &args.pull {
+            spec.pull = Some(pull.clone());
+        }
+        if let Some(name) = &args.container_name {
+            spec.name = Some(name.clone());
+        }
+        if let Some(workdir) = &args.container_workdir {
+            spec.workdir = Some(workdir.clone());
+        }
+        opts.containers = vec![spec];
+    }
     Ok(())
+}
+
+/// Turn a Compose file path into an app. The file is used from its own
+/// directory, so relative `env_file`, volumes and build paths keep working.
+fn compose_opts(path: &Path) -> StartOptions {
+    let mut opts = StartOptions::new("");
+    opts.compose = Some(ComposeSpec {
+        file: path.to_string_lossy().to_string(),
+        ..Default::default()
+    });
+    // A bare file name has no usable parent; use the current directory so the
+    // app name comes from the directory, not from "compose".
+    let dir = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() && parent != Path::new(".") => {
+            parent.to_path_buf()
+        }
+        _ => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")),
+    };
+    opts.cwd = Some(dir.to_string_lossy().to_string());
+    opts
+}
+
+fn report_warnings(eco: &Ecosystem, global: &Global) {
+    if global.silent {
+        return;
+    }
+    for warning in &eco.warnings {
+        eprintln!("fe: {warning}");
+    }
 }
 
 fn looks_like_ecosystem(path: &Path) -> bool {
@@ -197,7 +263,12 @@ fn expand_targets(targets: &[String]) -> Result<(Vec<String>, Vec<StartOptions>)
     let mut apps = Vec::new();
     for target in targets {
         let path = Path::new(target);
-        if path.is_file() && looks_like_ecosystem(path) {
+        if path.is_file() && is_compose_file(path) {
+            let mut opts = compose_opts(path);
+            opts.normalize();
+            tokens.push(opts.app_name());
+            apps.push(opts);
+        } else if path.is_file() && looks_like_ecosystem(path) {
             let eco = Ecosystem::load(path)?;
             for app in eco.apps {
                 tokens.push(app.app_name());
@@ -236,25 +307,47 @@ pub async fn start(args: StartArgs, global: &Global) -> Result<()> {
     let mut apps: Vec<StartOptions> = Vec::new();
 
     if args.targets.is_empty() {
-        let cwd = std::env::current_dir()?;
-        let path = Ecosystem::find_in_dir(&cwd).ok_or_else(|| {
-            anyhow!(
-                "no script or ecosystem file given, and none found in {}",
-                cwd.display()
-            )
-        })?;
-        let eco = Ecosystem::load(&path)?;
-        let mut selected = eco.select(&only);
-        for app in &mut selected {
-            apply_flags(app, &args)?;
+        if args.image.is_some() {
+            let mut opts = StartOptions::new("");
+            apply_flags(&mut opts, &args)?;
+            apps.push(opts);
+        } else {
+            let cwd = std::env::current_dir()?;
+            match Ecosystem::find_in_dir(&cwd) {
+                Some(path) => {
+                    let eco = Ecosystem::load(&path)?;
+                    report_warnings(&eco, global);
+                    let mut selected = eco.select(&only);
+                    for app in &mut selected {
+                        apply_flags(app, &args)?;
+                    }
+                    apps = selected;
+                }
+                // A directory with a Compose file starts that stack.
+                None => match COMPOSE_FILES
+                    .iter()
+                    .map(|name| cwd.join(name))
+                    .find(|path| path.is_file())
+                {
+                    Some(path) => apps.push(compose_opts(&path)),
+                    None => bail!(
+                        "no script, image, ecosystem or compose file given, and none found in {}",
+                        cwd.display()
+                    ),
+                },
+            }
         }
-        apps = selected;
+    } else if args.image.is_some() {
+        bail!("`--image` cannot be combined with a script or ecosystem target");
     } else {
         let mut scripts: Vec<String> = Vec::new();
         for target in &args.targets {
             let path = Path::new(target);
-            if path.is_file() && looks_like_ecosystem(path) {
+            if path.is_file() && is_compose_file(path) {
+                apps.push(compose_opts(path));
+            } else if path.is_file() && looks_like_ecosystem(path) {
                 let eco = Ecosystem::load(path)?;
+                report_warnings(&eco, global);
                 let mut selected = eco.select(&only);
                 for app in &mut selected {
                     apply_flags(app, &args)?;

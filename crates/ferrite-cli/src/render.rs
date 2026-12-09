@@ -144,6 +144,14 @@ fn meta(record: &ProcessRecord) -> String {
     if record.module {
         parts.push("module".to_string());
     }
+    if record.containers.len() > 1 {
+        parts.push(format!("group of {}", record.containers.len()));
+    } else if !record.containers.is_empty() {
+        parts.push("container".to_string());
+    }
+    if record.compose.is_some() {
+        parts.push("compose".to_string());
+    }
     parts.join(" · ")
 }
 
@@ -175,8 +183,7 @@ impl ListLayout {
                 .map(|record| record.name.chars().count())
                 .max()
                 .unwrap_or(7)
-                .max(7)
-                .min(MAX_TABLE_NAME),
+                .clamp(7, MAX_TABLE_NAME),
             pid: records
                 .iter()
                 .map(|record| pid(record).chars().count())
@@ -200,8 +207,7 @@ impl ListLayout {
                 .map(|record| format!("● {}", record.status.as_str()).chars().count())
                 .max()
                 .unwrap_or(7)
-                .max(MIN_TABLE_STATUS)
-                .min(MAX_TABLE_STATUS),
+                .clamp(MIN_TABLE_STATUS, MAX_TABLE_STATUS),
             cpu: records
                 .iter()
                 .map(|record| format!("{:.1}%", record.cpu).chars().count())
@@ -354,15 +360,15 @@ fn compact_list_row(record: &ProcessRecord, color: bool, width: usize) -> [Strin
         record.restart_count
     );
     let load = format!(
-        "CPU {} · {}",
-        format!("{:.1}%", record.cpu),
+        "CPU {:.1}% · {}",
+        record.cpu,
         format_memory(record.memory)
     );
     [
         format!("{name}  {status}"),
-        paint(&fit(&runtime, width), MUTED, color),
-        paint(&fit(&load, width), MUTED, color),
-        paint(&fit(&meta(record), width), MUTED, color),
+        paint(fit(&runtime, width), MUTED, color),
+        paint(fit(&load, width), MUTED, color),
+        paint(fit(&meta(record), width), MUTED, color),
     ]
 }
 
@@ -407,24 +413,24 @@ pub fn list(records: &[ProcessRecord], color: bool) {
             for line in compact_list_row(record, color, width) {
                 println!("{line}");
             }
-            println!("{}", paint(&"─".repeat(width), MUTED, color));
+            println!("{}", paint("─".repeat(width), MUTED, color));
         }
         return;
     }
 
     println!("{}", paint(layout.header(), MUTED, color));
-    println!("{}", paint(&"─".repeat(layout.total()), MUTED, color));
+    println!("{}", paint("─".repeat(layout.total()), MUTED, color));
     for record in records {
         println!("{}", layout.row(record, color));
         println!(
             "  {}",
             paint(
-                &fit(&meta(record), layout.total().saturating_sub(2)),
+                fit(&meta(record), layout.total().saturating_sub(2)),
                 MUTED,
                 color
             )
         );
-        println!("{}", paint(&"─".repeat(layout.total()), MUTED, color));
+        println!("{}", paint("─".repeat(layout.total()), MUTED, color));
     }
 }
 
@@ -434,7 +440,46 @@ pub fn started(records: &[ProcessRecord], color: bool) {
         let name = paint(&record.name, "1", color);
         let status = paint(record.status.as_str(), status_code(record.status), color);
         println!("{dot} {name}  {status}  PID {}", pid(record));
-        if !record.script.is_empty() {
+        if let Some(compose) = &record.compose {
+            let file = if compose.file.trim().is_empty() {
+                "compose file".to_string()
+            } else {
+                compose.file.clone()
+            };
+            println!("  {}", paint(format!("compose {file}"), MUTED, color));
+        } else if record.containers.len() == 1 {
+            println!(
+                "  {}",
+                paint(
+                    format!("container {}", record.containers[0].image),
+                    MUTED,
+                    color
+                )
+            );
+        } else if record.containers.len() > 1 {
+            let images: Vec<String> = record
+                .containers
+                .iter()
+                .map(|container| {
+                    container
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| ferrite_proto::config::image_name(&container.image))
+                })
+                .collect();
+            println!(
+                "  {}",
+                paint(
+                    format!(
+                        "group of {} containers: {}",
+                        record.containers.len(),
+                        images.join(", ")
+                    ),
+                    MUTED,
+                    color
+                )
+            );
+        } else if !record.script.is_empty() {
             println!("  {}", paint(&record.script, MUTED, color));
         }
     }
@@ -490,6 +535,56 @@ pub fn describe(records: &[ProcessRecord], color: bool) {
         push!("memory", format_memory(record.memory));
         push!("exec mode", record.exec_mode.to_string());
         push!("instances", record.instances.to_string());
+        if let Some(compose) = &record.compose {
+            push!(
+                "compose file",
+                if compose.file.trim().is_empty() {
+                    "auto (searched in cwd)".to_string()
+                } else {
+                    compose.file.clone()
+                },
+            );
+            if let Some(project) = &compose.project {
+                push!("compose project", project.clone());
+            }
+            if !compose.profiles.is_empty() {
+                push!("profiles", compose.profiles.join(", "));
+            }
+            push!(
+                "engine",
+                compose
+                    .engine
+                    .clone()
+                    .unwrap_or_else(|| "auto (docker, podman, nerdctl)".into()),
+            );
+        }
+        if !record.containers.is_empty() {
+            let members: Vec<String> = record
+                .containers
+                .iter()
+                .map(|container| {
+                    let label = container
+                        .name
+                        .clone()
+                        .unwrap_or_else(|| ferrite_proto::config::image_name(&container.image));
+                    let mut line = format!("{label}: {}", container.image);
+                    if !container.ports.is_empty() {
+                        line.push_str(&format!(" (ports {})", container.ports.join(", ")));
+                    }
+                    if !container.volumes.is_empty() {
+                        line.push_str(&format!(" (volumes {})", container.volumes.join(", ")));
+                    }
+                    if !container.depends_on.is_empty() {
+                        line.push_str(&format!(" (after {})", container.depends_on.join(", ")));
+                    }
+                    line
+                })
+                .collect();
+            push!("members", members.join("\n"));
+            if let Some(engine) = record.containers.first().and_then(|c| c.engine.clone()) {
+                push!("engine", engine);
+            }
+        }
         push!("script", record.script.clone());
         push!("args", record.args.join(" "));
         push!("cwd", record.cwd.clone());
@@ -589,6 +684,21 @@ mod tests {
             status,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn container_apps_are_labelled_in_the_meta_line() {
+        let mut rec = record("redis", ProcStatus::Online);
+        rec.containers = vec![ferrite_proto::config::ContainerSpec {
+            image: "redis:7-alpine".into(),
+            ..Default::default()
+        }];
+        assert!(meta(&rec).contains("container"));
+        rec.containers.push(ferrite_proto::config::ContainerSpec {
+            image: "valkey:9".into(),
+            ..Default::default()
+        });
+        assert!(meta(&rec).contains("group of 2"));
     }
 
     #[test]

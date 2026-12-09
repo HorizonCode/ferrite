@@ -221,6 +221,83 @@ pub fn value_to_string(v: Value) -> String {
     }
 }
 
+/// A container managed through a container engine CLI (`docker`, `podman` or
+/// `nerdctl`). Ferrite owns the lifecycle: it creates the container, streams
+/// its logs, restarts it and removes it on stop.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ContainerSpec {
+    pub image: String,
+    /// Engine binary; auto-detected (`docker`, then `podman`, then `nerdctl`).
+    pub engine: Option<String>,
+    /// Container name; defaults to `fe-<id>-<app>`.
+    pub name: Option<String>,
+    /// Command passed after the image, overriding the image CMD.
+    #[serde(deserialize_with = "de_args")]
+    pub command: Vec<String>,
+    pub ports: Vec<String>,
+    pub volumes: Vec<String>,
+    pub network: Option<String>,
+    /// `always`, `missing` or `never`.
+    pub pull: Option<String>,
+    pub workdir: Option<String>,
+    pub user: Option<String>,
+    /// Members of the group that must start before this one.
+    #[serde(deserialize_with = "de_args")]
+    pub depends_on: Vec<String>,
+    /// Extra `run` flags, passed through unchanged.
+    #[serde(deserialize_with = "de_args")]
+    pub extra_args: Vec<String>,
+}
+
+/// Accept `container: {...}` (one container) or `container: [{...}, ...]`
+/// (a group), and the same shapes under `containers`.
+fn de_containers<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<ContainerSpec>, D::Error> {
+    let value = Value::deserialize(d)?;
+    match value {
+        Value::Null => Ok(Vec::new()),
+        Value::Array(items) => items
+            .into_iter()
+            .map(|item| serde_json::from_value(item).map_err(serde::de::Error::custom))
+            .collect(),
+        other => serde_json::from_value(other)
+            .map(|spec| vec![spec])
+            .map_err(serde::de::Error::custom),
+    }
+}
+
+/// Derive a readable app name from an image reference (`redis:7-alpine` →
+/// `redis`, `ghcr.io/acme/api:1.4` → `api`).
+pub fn image_name(image: &str) -> String {
+    let image = image.trim();
+    let no_digest = image.split('@').next().unwrap_or(image);
+    let last = no_digest.rsplit('/').next().unwrap_or(no_digest);
+    let base = last.split(':').next().unwrap_or(last);
+    let name = crate::util::sanitize_name(base);
+    if name == "app" && base.is_empty() {
+        "container".to_string()
+    } else {
+        name
+    }
+}
+
+/// A Compose project managed through `<engine> compose`.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ComposeSpec {
+    /// Compose file. When empty, a known file name is searched in the app cwd.
+    pub file: String,
+    pub project: Option<String>,
+    pub engine: Option<String>,
+    #[serde(deserialize_with = "de_args")]
+    pub profiles: Vec<String>,
+    #[serde(deserialize_with = "de_args")]
+    pub services: Vec<String>,
+    /// Extra flags for `compose down` (`--volumes` removes named volumes).
+    #[serde(deserialize_with = "de_args")]
+    pub down_args: Vec<String>,
+}
+
 /// Everything needed to launch and supervise an app. Every field is accepted
 /// both as a CLI flag and as an ecosystem key.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -303,6 +380,18 @@ pub struct StartOptions {
 
     pub module: bool,
 
+    /// Run containers instead of a local script. One entry is a container
+    /// app; several entries form a group started and stopped together.
+    #[serde(
+        default,
+        alias = "container",
+        deserialize_with = "de_containers"
+    )]
+    pub containers: Vec<ContainerSpec>,
+
+    /// Run a Compose project instead of a local script.
+    pub compose: Option<ComposeSpec>,
+
     /// Unrecognised ecosystem keys, preserved and reported as warnings.
     #[serde(flatten)]
     pub extra: BTreeMap<String, Value>,
@@ -364,6 +453,8 @@ impl Default for StartOptions {
             post_update: Vec::new(),
             vizion: true,
             module: false,
+            containers: Vec::new(),
+            compose: None,
             extra: BTreeMap::new(),
         }
     }
@@ -392,12 +483,69 @@ impl StartOptions {
             warnings.push(format!("unknown option `{key}` ignored"));
         }
         if self.name.is_none() {
-            let base = if self.script.is_empty() {
-                "app".to_string()
-            } else {
+            let base = if !self.script.is_empty() {
                 default_log_name(&self.script)
+            } else if let Some(container) = self.containers.first() {
+                image_name(&container.image)
+            } else if self.compose.is_some() {
+                self.default_compose_name()
+            } else {
+                "app".to_string()
             };
             self.name = Some(base);
+        }
+        if self.compose.is_some() {
+            if !self.containers.is_empty() {
+                warnings.push("an app cannot use both `containers` and `compose`".into());
+            }
+            if self.instances != 1 {
+                warnings.push("compose apps run one instance; `instances` is ignored".into());
+                self.instances = 1;
+            }
+            if self.exec_mode.is_cluster() {
+                warnings.push("compose apps run in fork mode; `exec_mode` is ignored".into());
+                self.exec_mode = ExecMode::Fork;
+            }
+            if self.watch.is_on() {
+                warnings.push("`watch` is not supported for compose apps; it is disabled".into());
+                self.watch = Watch::Off;
+            }
+            if self.script.is_empty() {
+                self.script = self
+                    .compose
+                    .as_ref()
+                    .map(|compose| compose.file.clone())
+                    .filter(|file| !file.trim().is_empty())
+                    .unwrap_or_else(|| "compose.yaml".to_string());
+            }
+        }
+        if !self.containers.is_empty() {
+            for (index, container) in self.containers.iter().enumerate() {
+                if container.image.trim().is_empty() {
+                    warnings.push(format!("container #{index} has no `image`"));
+                }
+            }
+            if self.containers.len() > 1 && self.containers.iter().any(|c| c.name.is_none()) {
+                warnings.push(
+                    "group members without `name` are named after their image; set `name` when two members use the same image"
+                        .into(),
+                );
+            }
+            if self.instances != 1 {
+                warnings.push("container apps run one instance; `instances` is ignored".into());
+                self.instances = 1;
+            }
+            if self.exec_mode.is_cluster() {
+                warnings.push("container apps run in fork mode; `exec_mode` is ignored".into());
+                self.exec_mode = ExecMode::Fork;
+            }
+            if self.watch.is_on() {
+                warnings.push("`watch` is not supported for container apps; it is disabled".into());
+                self.watch = Watch::Off;
+            }
+            if self.script.is_empty() {
+                self.script = self.containers[0].image.clone();
+            }
         }
         if self.namespace.is_empty() {
             self.namespace = DEFAULT_NAMESPACE.to_string();
@@ -406,9 +554,62 @@ impl StartOptions {
     }
 
     pub fn app_name(&self) -> String {
-        self.name
-            .clone()
-            .unwrap_or_else(|| default_log_name(&self.script))
+        self.name.clone().unwrap_or_else(|| {
+            if !self.script.is_empty() {
+                default_log_name(&self.script)
+            } else if let Some(container) = self.containers.first() {
+                image_name(&container.image)
+            } else if self.compose.is_some() {
+                self.default_compose_name()
+            } else {
+                "app".to_string()
+            }
+        })
+    }
+
+    /// Name for a compose app: the project, then the directory, then the file.
+    fn default_compose_name(&self) -> String {
+        let spec = self.compose.as_ref();
+        if let Some(project) = spec
+            .and_then(|spec| spec.project.as_deref())
+            .map(str::trim)
+            .filter(|project| !project.is_empty())
+        {
+            return crate::util::sanitize_name(project);
+        }
+        if let Some(dir) = self.cwd.as_deref() {
+            if let Some(name) = Path::new(dir).file_name().and_then(|name| name.to_str()) {
+                return crate::util::sanitize_name(name);
+            }
+        }
+        if let Some(file) = spec
+            .map(|spec| spec.file.as_str())
+            .map(str::trim)
+            .filter(|file| !file.is_empty())
+        {
+            return default_log_name(file);
+        }
+        "compose".to_string()
+    }
+
+    /// True when this app is a container managed through an engine CLI.
+    pub fn is_container(&self) -> bool {
+        !self.containers.is_empty()
+    }
+
+    /// True when one app owns several containers.
+    pub fn is_group(&self) -> bool {
+        self.containers.len() > 1
+    }
+
+    /// True when the app runs a Compose project.
+    pub fn is_compose(&self) -> bool {
+        self.compose.is_some()
+    }
+
+    /// True when the app is backed by a container engine at all.
+    pub fn is_engine_app(&self) -> bool {
+        self.is_container() || self.is_compose()
     }
 
     /// Names of the `env_<name>` blocks defined in the ecosystem entry.

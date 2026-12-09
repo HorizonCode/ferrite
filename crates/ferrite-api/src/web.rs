@@ -169,6 +169,7 @@ struct FsListing {
 
 #[derive(Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
+#[allow(clippy::large_enum_variant)]
 enum CreateRequest {
     Custom {
         app: ferrite_proto::config::StartOptions,
@@ -482,7 +483,10 @@ async fn handle(mut stream: TcpStream, token: Option<String>) -> Result<()> {
         };
         let (apps, env, only, force) = match request {
             CreateRequest::Custom { app, env, force } => {
-                if app.script.trim().is_empty() {
+                if app.script.trim().is_empty()
+                    && app.containers.is_empty()
+                    && app.compose.is_none()
+                {
                     return respond(
                         &mut stream,
                         400,

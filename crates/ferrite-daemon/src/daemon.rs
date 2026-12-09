@@ -98,6 +98,8 @@ impl App {
             exit_code: snap.exit_code,
             exit_signal: snap.exit_signal.clone(),
             history: snap.history.clone(),
+            containers: opts.containers.clone(),
+            compose: opts.compose.clone(),
         }
     }
 }
@@ -217,6 +219,9 @@ impl Daemon {
         if opts.script.trim().is_empty() {
             return Err("cannot start an app without a script".into());
         }
+        if opts.is_engine_app() {
+            crate::container::validate(&opts, &proc::resolve_cwd(&opts))?;
+        }
         let name = opts.app_name();
         if !force {
             let apps = self.apps.lock().await;
@@ -229,7 +234,7 @@ impl Daemon {
         let module_requested = module || opts.module;
         let id = self.next_id().await;
         let cwd = proc::resolve_cwd(&opts);
-        if !opts.shell {
+        if !opts.shell && !opts.is_engine_app() {
             let script_path = proc::resolve_script(&opts, &cwd);
             let looks_like_path = opts.script.contains('/') || opts.script.contains('.');
             if looks_like_path && !script_path.exists() {
@@ -765,41 +770,71 @@ fn write_wrapper(path: &Path) {
     let _ = std::fs::write(path, ferrite_assets::NODE_WRAPPER);
 }
 
+async fn apply_sample(app: &App, cpu: f64, mem: u64) {
+    {
+        let mut snap = app.snap.write().await;
+        snap.cpu = cpu;
+        snap.memory = mem;
+        snap.history.push(HistorySample { cpu, memory: mem });
+        if snap.history.len() > 60 {
+            let excess = snap.history.len() - 60;
+            snap.history.drain(0..excess);
+        }
+    }
+    if let Some(limit) = app.opts.max_memory_bytes() {
+        if mem > limit {
+            let _ = app.internal.try_send(Internal::MemoryLimit);
+        }
+    }
+}
+
 /// Background CPU/RSS sampling loop.
 pub async fn sample_loop(daemon: Arc<Daemon>) {
     loop {
         let interval = daemon.sample_interval().await;
         tokio::time::sleep(interval).await;
         let table = metrics::read_ps().await;
-        if table.is_empty() {
-            continue;
-        }
         let apps = daemon.app_list().await;
         for app in apps {
-            let (roots, limit) = {
+            let (roots, containers, compose) = {
                 let snap = app.snap.read().await;
-                let limit = app.opts.max_memory_bytes();
-                (snap.pids.clone(), limit)
+                (
+                    snap.pids.clone(),
+                    snap.containers.clone(),
+                    snap.compose.clone(),
+                )
             };
-            if roots.is_empty() {
+            // Container processes live in their own namespaces, so ask the
+            // engine instead of reading the host process table.
+            if !containers.is_empty() {
+                let mut cpu = 0.0;
+                let mut mem = 0;
+                let mut sampled = false;
+                for runtime in &containers {
+                    if let Some((member_cpu, member_mem)) =
+                        crate::container::stats(&runtime.engine, &runtime.name).await
+                    {
+                        cpu += member_cpu;
+                        mem += member_mem;
+                        sampled = true;
+                    }
+                }
+                if sampled {
+                    apply_sample(&app, cpu, mem).await;
+                }
+                continue;
+            }
+            if let Some(runtime) = compose {
+                if let Some((cpu, mem)) = crate::container::compose_stats(&runtime).await {
+                    apply_sample(&app, cpu, mem).await;
+                }
+                continue;
+            }
+            if table.is_empty() || roots.is_empty() {
                 continue;
             }
             let (cpu, mem) = metrics::aggregate(&roots, &table);
-            {
-                let mut snap = app.snap.write().await;
-                snap.cpu = cpu;
-                snap.memory = mem;
-                snap.history.push(HistorySample { cpu, memory: mem });
-                if snap.history.len() > 60 {
-                    let excess = snap.history.len() - 60;
-                    snap.history.drain(0..excess);
-                }
-            }
-            if let Some(limit) = limit {
-                if mem > limit {
-                    let _ = app.internal.try_send(Internal::MemoryLimit);
-                }
-            }
+            apply_sample(&app, cpu, mem).await;
         }
     }
 }

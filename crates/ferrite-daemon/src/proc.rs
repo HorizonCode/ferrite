@@ -307,6 +307,32 @@ pub fn build_command(
     Ok(cmd)
 }
 
+/// Build a container engine command (`docker run ...`) with the same stdio
+/// and session setup as a local app.
+pub fn build_engine_command(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+) -> io::Result<Command> {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    cmd.current_dir(cwd);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    #[cfg(unix)]
+    unsafe {
+        cmd.pre_exec(|| {
+            if libc::setsid() == -1 {
+                return Err(io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Ok(cmd)
+}
+
 /// Send a signal to a whole process group. Returns false when the group is
 /// already gone.
 pub fn signal_group(pgid: i32, sig: i32) -> bool {

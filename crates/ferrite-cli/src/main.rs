@@ -119,6 +119,30 @@ pub struct StartArgs {
     /// Print the started records as JSON
     #[arg(long)]
     pub json: bool,
+    /// Run a container image instead of a script (docker/podman/nerdctl)
+    #[arg(long, value_name = "IMAGE")]
+    pub image: Option<String>,
+    /// Container engine binary; auto-detected when omitted
+    #[arg(long, value_name = "ENGINE")]
+    pub engine: Option<String>,
+    /// Publish a container port (repeatable)
+    #[arg(long = "port", value_name = "HOST:CONTAINER")]
+    pub container_port: Vec<String>,
+    /// Mount a container volume (repeatable)
+    #[arg(long = "volume", value_name = "SRC:DST")]
+    pub container_volume: Vec<String>,
+    /// Container network
+    #[arg(long)]
+    pub network: Option<String>,
+    /// Image pull policy: always, missing or never
+    #[arg(long)]
+    pub pull: Option<String>,
+    /// Container name; defaults to `fe-<id>-<app>`
+    #[arg(long = "container-name")]
+    pub container_name: Option<String>,
+    /// Working directory inside the container
+    #[arg(long = "container-workdir")]
+    pub container_workdir: Option<String>,
     /// Arguments passed to the app (after `--`)
     #[arg(last = true)]
     pub args: Vec<String>,

@@ -122,12 +122,17 @@ impl Ecosystem {
             let mut opts: StartOptions = serde_json::from_value(entry)
                 .with_context(|| format!("invalid app entry #{idx} in {}", path.display()))?;
             if opts.script.is_empty() {
-                return Err(anyhow!(
-                    "app entry #{idx} in {} has no `script`",
-                    path.display()
-                ));
-            }
-            if !Path::new(&opts.script).is_absolute() {
+                let has_image = opts
+                    .containers
+                    .first()
+                    .is_some_and(|spec| !spec.image.trim().is_empty());
+                if !has_image && opts.compose.is_none() {
+                    return Err(anyhow!(
+                        "app entry #{idx} in {} has no `script`, `containers` or `compose`",
+                        path.display()
+                    ));
+                }
+            } else if !Path::new(&opts.script).is_absolute() {
                 let resolved = base_dir.join(&opts.script);
                 opts.script = resolved.to_string_lossy().to_string();
             }

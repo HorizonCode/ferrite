@@ -1,5 +1,6 @@
 //! Ferrite daemon: the long-lived process manager ("God process").
 
+pub mod container;
 pub mod daemon;
 pub mod dump;
 pub mod logs;
