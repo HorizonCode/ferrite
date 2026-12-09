@@ -161,7 +161,7 @@ fn meta(record: &ProcessRecord) -> String {
     parts.join(" · ")
 }
 
-const COLUMN_GAPS: usize = 6;
+const COLUMN_GAPS: usize = 7;
 const MIN_TERMINAL_WIDTH: usize = 20;
 const MIN_TABLE_NAME: usize = 10;
 const MAX_TABLE_NAME: usize = 32;
@@ -171,6 +171,7 @@ const MAX_TABLE_STATUS: usize = 19;
 #[derive(Clone, Copy, Debug)]
 struct ListLayout {
     name: usize,
+    id: usize,
     pid: usize,
     uptime: usize,
     restarts: usize,
@@ -190,6 +191,12 @@ impl ListLayout {
                 .max()
                 .unwrap_or(7)
                 .clamp(7, MAX_TABLE_NAME),
+            id: records
+                .iter()
+                .map(|record| record.id.to_string().chars().count())
+                .max()
+                .unwrap_or(2)
+                .max(2),
             pid: records
                 .iter()
                 .map(|record| pid(record).chars().count())
@@ -240,6 +247,7 @@ impl ListLayout {
 
     fn total(&self) -> usize {
         self.name
+            + self.id
             + self.pid
             + self.uptime
             + self.restarts
@@ -277,8 +285,9 @@ impl ListLayout {
 
     fn header(&self) -> String {
         format!(
-            "{:<name$} {:>pid$} {:<uptime$} {:>restarts$} {:<status$} {:>cpu$} {:>memory$}",
+            "{:<name$} {:>id$} {:>pid$} {:<uptime$} {:>restarts$} {:<status$} {:>cpu$} {:>memory$}",
             "Process",
+            "id",
             "PID",
             "Uptime",
             "Restarts",
@@ -286,6 +295,7 @@ impl ListLayout {
             "CPU",
             "Memory",
             name = self.name,
+            id = self.id,
             pid = self.pid,
             uptime = self.uptime,
             restarts = self.restarts,
@@ -315,14 +325,16 @@ impl ListLayout {
             color,
         );
         format!(
-            "{} {:>pid$} {:<uptime$} {:>restarts$} {} {:>cpu$} {:>memory$}",
+            "{} {:>id$} {:>pid$} {:<uptime$} {:>restarts$} {} {:>cpu$} {:>memory$}",
             name,
+            record.id,
             pid(record),
             fit(&format_uptime(record.uptime), self.uptime),
             record.restart_count,
             status,
             format!("{:.1}%", record.cpu),
             format_memory(record.memory),
+            id = self.id,
             pid = self.pid,
             uptime = self.uptime,
             restarts = self.restarts,
@@ -380,6 +392,8 @@ fn summary(records: &[ProcessRecord], color: bool, width: usize) {
         .filter(|record| record.status == ProcStatus::Online)
         .count();
     let cpu: f64 = records.iter().map(|record| record.cpu).sum();
+    // Avoid printing "-0.0%" when the sum is negative zero.
+    let cpu = if cpu == 0.0 { 0.0 } else { cpu };
     let memory: u64 = records.iter().map(|record| record.memory).sum();
 
     println!("{}", paint("Runtime", &format!("1;{ACCENT}"), color));
@@ -471,6 +485,30 @@ pub fn changed(verb: &str, records: &[ProcessRecord], color: bool) {
     hint("Use `fe describe <name>` for details.", color);
 }
 
+/// Report deleted apps by name. A table would look like they still exist.
+pub fn deleted(records: &[ProcessRecord], color: bool) {
+    if records.is_empty() {
+        return;
+    }
+    let names: Vec<String> = records
+        .iter()
+        .map(|record| format!("{} (id {})", record.name, record.id))
+        .collect();
+    println!(
+        "{}",
+        paint(
+            format!(
+                "Deleted {} {}: {}",
+                records.len(),
+                process_word(records.len()),
+                names.join(", ")
+            ),
+            &format!("1;{ACCENT}"),
+            color
+        )
+    );
+}
+
 pub fn started(records: &[ProcessRecord], color: bool) {
     if records.is_empty() {
         return;
@@ -488,7 +526,11 @@ pub fn started(records: &[ProcessRecord], color: bool) {
         let dot = paint("●", status_code(record.status), color);
         let name = paint(&record.name, "1", color);
         let status = paint(record.status.as_str(), status_code(record.status), color);
-        println!("{dot} {name}  {status}  PID {}", pid(record));
+        println!(
+            "{dot} {name}  id {}  {status}  PID {}",
+            record.id,
+            pid(record)
+        );
         if let Some(compose) = &record.compose {
             let file = if compose.file.trim().is_empty() {
                 "compose file".to_string()

@@ -553,11 +553,11 @@ pub async fn delete(
     if keep.is_empty() {
         bail!("no matching process to delete (run `fe list` to see managed processes)");
     }
-    // Keep the records: after the delete they are gone from the daemon.
+    // Keep the names: after the delete the records are gone from the daemon.
     let deleted = select_records(&existing, &keep);
     client.delete(keep, containers || volumes, volumes).await?;
     if !global.silent {
-        render::changed("Deleted", &deleted, global.color());
+        render::deleted(&deleted, global.color());
     }
     Ok(())
 }
