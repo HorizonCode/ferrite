@@ -200,6 +200,7 @@ pub fn shell_split(input: &str) -> Vec<String> {
     out
 }
 
+#[cfg(unix)]
 pub fn signal_name(sig: i32) -> String {
     match sig {
         libc::SIGHUP => "SIGHUP".into(),
@@ -216,7 +217,13 @@ pub fn signal_name(sig: i32) -> String {
     }
 }
 
+#[cfg(not(unix))]
+pub fn signal_name(sig: i32) -> String {
+    format!("SIG{sig}")
+}
+
 /// Parse `SIGTERM`, `TERM`, `15` into a signal number.
+#[cfg(unix)]
 pub fn signal_from_str(input: &str) -> Option<i32> {
     let raw = input.trim();
     if let Ok(n) = raw.parse::<i32>() {
@@ -249,6 +256,12 @@ pub fn signal_from_str(input: &str) -> Option<i32> {
         _ => return None,
     };
     Some(sig)
+}
+
+/// Windows has no POSIX signals; only a number is accepted.
+#[cfg(not(unix))]
+pub fn signal_from_str(input: &str) -> Option<i32> {
+    input.trim().parse::<i32>().ok()
 }
 
 /// `git describe`-style metadata for a directory.

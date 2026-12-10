@@ -59,6 +59,13 @@ fn uid() -> u32 {
     0
 }
 
+/// Windows does not use socket files; the daemon records its TCP ports in
+/// `daemon.json` instead. These paths are kept for messages and legacy files.
+#[cfg(not(unix))]
+fn socket_path(home: &Path, file: &str) -> PathBuf {
+    home.join(file)
+}
+
 /// Unix socket paths are limited to ~104 bytes; fall back to the temp dir for
 /// very deep home directories.
 #[cfg(unix)]
