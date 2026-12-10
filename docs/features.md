@@ -1,0 +1,283 @@
+# All features
+
+Ferrite (the `fe` command) keeps long-running processes alive. It runs apps of
+any language, restarts them when they fail, keeps their logs, shows CPU and
+memory, and speaks the PM2 ecosystem format.
+
+This page lists every feature in short form. The linked pages give the full
+details.
+
+## Apps of any language
+
+- Start a script, a binary or a shell command. Ferrite picks the interpreter
+  from the file extension, or you set it with `--interpreter`.
+- `--interpreter none` runs the file directly, without Node.js or Python.
+- `--shell` runs the command through `sh -c`.
+- Give each app a name with `--name`. Ferrite derives one from the script when
+  you do not.
+- Ids stay the same across restarts. A deleted id is reused.
+- Namespaces group apps: `--namespace production`, then `fe list --namespace`.
+- A target can be an id (`3`), a name (`api`), a namespace, `all` or an
+  ecosystem file.
+
+```sh
+fe start ./server.js --name api
+fe start ./worker.py --max-memory-restart 300M
+fe start "node server.js --port 3000" --shell
+```
+
+## Lifecycle commands
+
+| Command | Effect |
+| --- | --- |
+| `fe start` | Start an app or an ecosystem file. |
+| `fe stop` | Stop apps and keep them in the list. |
+| `fe restart` | Stop and start again. |
+| `fe reload` | Zero-downtime reload for Node cluster apps; restart otherwise. |
+| `fe delete` | Stop an app and remove it from the list. |
+| `fe scale` | Change the number of cluster workers. |
+| `fe reset` | Reset the restart counters. |
+| `fe kill` | Stop every app and shut down the daemon. |
+
+See [Commands](commands.md) for every command and flag.
+
+## Supervision and restart policy
+
+- `autorestart` starts the app again when it exits.
+- `max_restarts` and `min_uptime` stop a crash loop. An app that dies too often
+  too fast is marked unstable.
+- `restart_delay` waits before the next start. `exp_backoff_restart_delay`
+  doubles the delay up to 15 seconds.
+- `stop_exit_codes` treats these exit codes as a clean stop.
+- `max_memory_restart` restarts the app when its memory passes the limit
+  (`300M`, `1G`).
+- `cron_restart` restarts the app on a five-field cron schedule.
+- `treekill` sends signals to the whole process tree. `kill_timeout` sets how
+  long `SIGINT` may take before `SIGKILL`.
+- `save` and `resurrect` keep the app list across a daemon restart.
+- `startup` and `unstartup` write a boot entry for systemd, launchd, upstart,
+  openrc, rcd, systemv or Windows `sc`.
+- `autostart` controls whether an app starts with the daemon.
+
+## Tasks
+
+Tasks are shell commands that run around the app. Each task has an optional
+name, and a name shows in the app status while the task runs.
+
+```json
+{
+  "apps": [{
+    "name": "api",
+    "script": "server.js",
+    "pre_start_tasks": [
+      { "name": "build", "commands": ["bun install", "bun run build"] }
+    ],
+    "post_tasks": [
+      { "name": "health", "commands": ["curl -fsS localhost:3000/health"] }
+    ],
+    "cron_tasks": [
+      { "name": "backup", "schedule": "0 3 * * *", "commands": ["bun run backup"] }
+    ]
+  }]
+}
+```
+
+- `pre_start_tasks` runs before every start and restart. A failed task stops
+  the start and leaves the app `errored`. The app does not run.
+- `post_tasks` runs after each start. A failed task is logged and the app stays
+  online.
+- `cron_tasks` runs on a five-field cron schedule while the app is running. A
+  stopped app runs none.
+- One run of a task runs at a time. A run that is due while the previous one
+  still runs is skipped, with a line in the error log.
+- Each command must finish in 15 minutes. A task that takes longer is stopped.
+- Tasks run in the app directory with the app environment. Output goes to the
+  error log.
+- `--pre-start-task` and `--post-task` add one unnamed task from the CLI.
+
+See [Ecosystem files](ecosystem.md).
+
+## Cluster mode
+
+- `exec_mode: "cluster"` starts one Node.js primary that forks workers, so they
+  share one port.
+- `instances` takes a number, `max` or `0` for every CPU, or a negative number
+  to leave CPUs free.
+- `fe scale api 4` changes the worker count without a restart for Node apps.
+- `fe reload` replaces workers one at a time, so the app keeps serving.
+- Other languages run as independent processes. They need `SO_REUSEPORT` or
+  their own load balancing.
+- Ferrite shows one row per app. Worker pids are included in the app metrics.
+
+## Watch mode
+
+- `watch: true` or `watch: ["src", "config"]` restarts the app when a file
+  changes.
+- `ignore_watch` skips paths such as `node_modules` and `*.log`.
+- `watch_delay` debounces a burst of changes into one restart.
+- The watcher polls file times. It does not use inotify or FSEvents.
+
+## Logs
+
+- Ferrite captures stdout and stderr for every app.
+- `out_file`, `error_file` and `log_file` set the log paths.
+- `merge_logs` writes one file for all instances of a cluster app.
+- `log_date_format` and `time` add a timestamp to each line.
+- `log_type: "json"` writes one JSON object per line.
+- `disable_logs` turns file logging off; the live stream still works.
+- Built-in rotation: `ferrite-logrotate:max_size`, `retain`, `compress` and
+  `workerInterval`. `fe install ferrite-logrotate` adds the module form.
+- `fe logs` streams all apps or selected apps with prefixes.
+- `fe flush` empties the log files. `fe reloadLogs` reopens them, for external
+  log rotation.
+
+## Metrics and monitoring
+
+- Ferrite samples CPU and memory for every app, once per
+  `ferrite:sample_interval` milliseconds (default 1000).
+- Memory is the sum of the process tree.
+- The last samples are kept as history and shown as a sparkline.
+- `fe monit` is an interactive dashboard with a process table, CPU and memory
+  sparklines and a live log pane.
+- `fe report` prints a summary for a bug report.
+
+## Ecosystem files
+
+- Ferrite reads `ecosystem.config.js`, `.json`, `.yaml`, `.toml`, `pm2.config.*`
+  and `ferrite.config.*`.
+- Every start option is also an ecosystem key, and every key is also a CLI flag.
+- `env` and `env_<name>` blocks set environments. `--env production` selects
+  one.
+- Unknown keys are kept and reported as warnings, never dropped silently.
+- `--only api,worker` starts a subset of the file.
+- `fe init` and `fe ecosystem` write a starter file.
+- A `.js` file needs Node.js to be evaluated. JSON, YAML and TOML do not.
+
+See [Ecosystem files](ecosystem.md).
+
+## Containers
+
+- `fe start --image redis:7-alpine --name cache --port 6379:6379` manages a
+  container as an app.
+- Ferrite runs the container, streams its logs, applies the restart policy,
+  samples its metrics and removes it on stop.
+- A group of containers is one app, started in `depends_on` order and stopped in
+  reverse.
+- Keys: `image`, `name`, `command`, `ports`, `volumes`, `network`, `pull`,
+  `workdir`, `user`, `extra_args`.
+- A Compose file runs as it is: `fe start compose.yaml` or `fe start` in a
+  directory with one.
+- Ferrite finds `docker`, then `podman`, then `nerdctl`.
+- `fe import-containers` moves existing containers under Ferrite.
+- `--dry-run` shows the plan first.
+
+See [Containers](containers.md).
+
+## Web dashboard and HTTP API
+
+- The daemon serves a browser dashboard at `http://127.0.0.1:9615/`.
+- The UI lists every app and can start, restart, reload, stop, reset and delete.
+  It streams logs and can send a line to stdin.
+- A random token in `~/.ferrite/web.token` protects `/api` and the event
+  streams. `fe web` prints the URL and the token.
+- `web:host`, `web:port` and `web:enabled` control the listener.
+- Routes: `GET /api/processes`, `GET /api/processes/:id`,
+  `POST /api/processes/:id/{start,restart,restart-env,reload,reload-env,stop,reset,delete}`,
+  `POST /api/processes/:id/input`, `GET /api/logs/:id` and `GET /api/events`.
+- The log and event routes are server-sent events.
+- `fe serve` runs a static file server for a built site, with `--spa` and basic
+  auth.
+
+## Clients
+
+- **Rust**: the `ferrite-api` crate connects, starts, stops, lists and
+  subscribes to events.
+- **TypeScript/JavaScript**: `packages/ferrite-js`, no dependencies, Node 18+.
+- **Python**: `packages/ferrite-py`, standard library only, Python 3.9+.
+- **`fe-runtime`** runs Ferrite in a container in the foreground, forwards
+  signals and exits when the apps stop.
+
+All clients start the daemon on demand and share `FERRITE_HOME`. See
+[Clients](clients.md).
+
+## Setup and migration
+
+- `fe setup` is the first-run wizard. It migrates PM2 apps and Docker or Podman
+  containers, in the CLI or in the web UI.
+- `fe import` reads a PM2 home or a `dump.pm2` file, including logs.
+- `fe takeover` moves a live PM2 install in one step and swaps the boot entry.
+- `fe import-containers` imports running containers.
+- Every migration has `--dry-run`. `fe setup --status`, `--reset` and `--undo`
+  help with a rerun or a rollback.
+
+See [Migrating from PM2](migration.md).
+
+## Deploy
+
+- `fe deploy` runs SSH and git through the system binaries.
+- Commands: `setup`, `update`, `revert`, `curr`, `prev`, `exec` and `list`.
+- The `deploy` block in an ecosystem file holds the host, user, repo, ref and
+  the pre/post commands.
+
+See [Deploy](deploy.md).
+
+## Modules
+
+- `fe install ferrite-logrotate` adds log rotation as a module.
+- `fe install` also accepts npm specs, git URLs and local paths.
+- `fe uninstall` removes a module. `fe module:generate` starts a new module.
+- `fe publish` and `fe package` shell out to npm.
+
+## Settings
+
+`fe set <key> <value>` changes a global setting. `fe conf` prints them all.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `ferrite:sample_interval` | `1000` | Metrics sample interval, ms |
+| `ferrite-logrotate:enabled` | `true` | Rotate app logs |
+| `ferrite-logrotate:max_size` | `10M` | Rotate above this size |
+| `ferrite-logrotate:retain` | `30` | Old files to keep |
+| `ferrite-logrotate:compress` | `false` | Gzip rotated files |
+| `ferrite-logrotate:dateFormat` | `off` | Date suffix format |
+| `ferrite-logrotate:rotateInterval` | `off` | Scheduled rotate cron |
+| `ferrite-logrotate:workerInterval` | `30` | Rotation check, seconds |
+| `web:host` | `127.0.0.1` | Dashboard bind address |
+| `web:port` | `9615` | Dashboard port |
+| `web:enabled` | `true` | Dashboard and HTTP API |
+| `setup:prompt` | `true` | Ask to migrate on first run |
+
+## Signals and messaging
+
+- `fe sendSignal SIGUSR1 api` sends any signal to the process group.
+- `fe send api "line"` writes one line to the app stdin.
+- `fe attach api` streams logs and forwards typed lines.
+- `fe trigger api action` sends an action to a Node app over IPC and prints the
+  reply. Non-Node apps fail with a clear message.
+- `shutdown_with_message` asks a Node app to shut down over IPC instead of
+  sending a signal.
+
+## Operating model and safety
+
+- One daemon per Ferrite home. A lock file stops a second one.
+- The CLI starts the daemon on demand and talks to it over a Unix socket.
+- Every app runs in its own process group, so a stop reaches its children.
+- Log and event buffers are bounded. A slow reader never blocks an app.
+- The dashboard binds to loopback by default.
+- `FERRITE_HOME` moves the home directory. `PM2_HOME` is still honoured.
+- Ferrite injects `FERRITE_HOME`, `FERRITE_ID`, `FERRITE_NAME`,
+  `FERRITE_INSTANCE_ID` and the PM2 aliases `PM2_HOME`, `pm_id`, `name`,
+  `PM2_USAGE` and `NODE_APP_INSTANCE`.
+- `increment_var` adds the instance number to a port. `filter_env` strips
+  variables.
+
+## Limits
+
+- Windows runs the CLI only. The daemon needs Unix sockets.
+- PM2 Plus and Keymetrics are not supported.
+- The file watcher polls. Very large trees are slower than inotify.
+- Cluster apps show one row. Workers are reached through the Node wrapper.
+- Triggers and `shutdown_with_message` need Node.
+- Non-Node cluster apps need `SO_REUSEPORT` or their own load balancing.
+
+The full PM2 comparison is in [PM2 compatibility](compatibility.md).

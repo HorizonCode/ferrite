@@ -453,6 +453,9 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 ## Documentation
 
+The same pages are published at <https://horizoncode.github.io/ferrite/>.
+
+- [All features](docs/features.md)
 - [Command reference](docs/commands.md)
 - [Ecosystem files](docs/ecosystem.md)
 - [Architecture](docs/architecture.md)

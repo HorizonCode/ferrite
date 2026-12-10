@@ -19,3 +19,7 @@ packages/ferrite-py/*.egg-info/
 # Web UI
 web/node_modules/
 crates/ferrite-assets/web/
+
+# Docs site
+site/node_modules/
+site/dist/
