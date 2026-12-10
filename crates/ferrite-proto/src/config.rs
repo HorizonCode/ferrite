@@ -3,14 +3,17 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::paths::Paths;
-use crate::util::{available_cpus, default_log_name, parse_memory, shell_split};
+use crate::util::{
+    available_cpus, default_log_name, expand_tilde, parse_memory, resolve_path, script_uses_bun,
+    shell_split,
+};
 
 pub const DEFAULT_NAMESPACE: &str = "default";
 pub const DEFAULT_MAX_RESTARTS: u32 = 16;
@@ -809,9 +812,9 @@ impl StartOptions {
         env
     }
 
-    /// True when this app will be launched through Ferrite's Node cluster
-    /// wrapper (one process that forks workers and merges their output).
-    pub fn is_node_cluster(&self) -> bool {
+    /// True when this app will be launched through Ferrite's Node or Bun
+    /// cluster wrapper (one process that forks workers and merges their output).
+    pub fn is_wrapper_cluster(&self) -> bool {
         if !self.exec_mode.is_cluster() {
             return false;
         }
@@ -825,7 +828,18 @@ impl StartOptions {
                 .file_name()
                 .and_then(|name| name.to_str())
                 .unwrap_or(interpreter);
-            return name.eq_ignore_ascii_case("node") || name.eq_ignore_ascii_case("nodejs");
+            return name.eq_ignore_ascii_case("node")
+                || name.eq_ignore_ascii_case("nodejs")
+                || name.eq_ignore_ascii_case("bun");
+        }
+        let cwd = self
+            .cwd
+            .as_deref()
+            .filter(|cwd| !cwd.trim().is_empty())
+            .map(expand_tilde)
+            .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+        if script_uses_bun(&resolve_path(&cwd, &self.script)) {
+            return true;
         }
         matches!(
             Path::new(&self.script)
@@ -1143,26 +1157,47 @@ mod tests {
         let mut opts = StartOptions::new("server.js");
         opts.exec_mode = ExecMode::Cluster;
         assert!(
-            opts.is_node_cluster(),
+            opts.is_wrapper_cluster(),
             "a .js cluster app uses the Node wrapper"
         );
 
         opts.interpreter = Some("none".into());
         assert!(
-            !opts.is_node_cluster(),
+            !opts.is_wrapper_cluster(),
             "an explicit none interpreter must not fall back to the script extension"
         );
 
         opts.interpreter = Some("node".into());
-        assert!(opts.is_node_cluster());
+        assert!(opts.is_wrapper_cluster());
+
+        opts.interpreter = Some("bun".into());
+        assert!(
+            opts.is_wrapper_cluster(),
+            "an explicit bun interpreter uses the Bun wrapper"
+        );
+
+        let dir = std::env::temp_dir().join(format!("ferrite-bun-shebang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("server.ts");
+        std::fs::write(&script, "#!/usr/bin/env bun\n").unwrap();
+        let mut shebang = StartOptions::new(script.to_string_lossy().as_ref());
+        shebang.exec_mode = ExecMode::Cluster;
+        assert!(
+            shebang.is_wrapper_cluster(),
+            "a bun shebang uses the Bun wrapper"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
 
         opts.interpreter = None;
         opts.script = "worker.py".into();
-        assert!(!opts.is_node_cluster());
+        assert!(!opts.is_wrapper_cluster());
 
         opts.exec_mode = ExecMode::Fork;
         opts.script = "server.js".into();
-        assert!(!opts.is_node_cluster(), "fork apps never use the wrapper");
+        assert!(
+            !opts.is_wrapper_cluster(),
+            "fork apps never use the wrapper"
+        );
     }
 
     #[test]

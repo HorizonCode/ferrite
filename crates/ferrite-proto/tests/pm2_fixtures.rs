@@ -25,7 +25,7 @@ fn parses_cluster_workers_as_one_app_with_instance_logs() {
         .expect("api app");
     assert_eq!(api.options.exec_mode, ExecMode::Cluster);
     assert_eq!(api.options.resolved_instances(), 2);
-    assert!(api.options.is_node_cluster());
+    assert!(api.options.is_wrapper_cluster());
     assert_eq!(api.options.script, "/srv/api/server.js");
     assert_eq!(api.options.cwd.as_deref(), Some("/srv/api"));
     assert_eq!(
@@ -62,7 +62,7 @@ fn parses_cluster_workers_as_one_app_with_instance_logs() {
         .expect("worker app");
     assert_eq!(worker.options.exec_mode, ExecMode::Fork);
     assert_eq!(worker.options.resolved_instances(), 1);
-    assert!(!worker.options.is_node_cluster());
+    assert!(!worker.options.is_wrapper_cluster());
     assert_eq!(worker.options.args, vec!["--queue", "default"]);
     assert_eq!(worker.logs.len(), 2);
     assert!(worker.logs.iter().all(|log| log.instance == Some(0)));

@@ -878,7 +878,7 @@ pub async fn resurrect(force: bool, global: &Global) -> Result<()> {
 fn pm2_log_targets(paths: &Paths, app: &StartOptions) -> Vec<(PathBuf, PathBuf)> {
     let instances = app.resolved_instances();
     let per_instance =
-        app.exec_mode.is_cluster() && !app.is_node_cluster() && instances > 1 && !app.merge_logs;
+        app.exec_mode.is_cluster() && !app.is_wrapper_cluster() && instances > 1 && !app.merge_logs;
     if per_instance {
         (0..instances)
             .map(|instance| paths.log_paths(&app.app_name(), Some(instance)))

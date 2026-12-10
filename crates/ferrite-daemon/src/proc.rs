@@ -11,7 +11,7 @@ use std::os::unix::process::CommandExt;
 
 use ferrite_proto::config::{ExecMode, StartOptions};
 use ferrite_proto::paths::Paths;
-use ferrite_proto::util::{expand_tilde, resolve_path};
+use ferrite_proto::util::{expand_tilde, resolve_path, script_uses_bun};
 
 /// Suffixes tried on PATH. Windows tools installed by npm are `.cmd` shims,
 /// and CreateProcess alone never finds them.
@@ -128,6 +128,11 @@ pub fn detect_interpreter(opts: &StartOptions) -> Result<Option<String>, String>
             };
         }
     }
+    // A script that asks for Bun in its shebang runs under Bun, whatever its
+    // extension says.
+    if script_uses_bun(&resolve_script(opts, &resolve_cwd(opts))) && which("bun").is_some() {
+        return Ok(Some("bun".to_string()));
+    }
     let ext = Path::new(script)
         .extension()
         .and_then(|e| e.to_str())
@@ -164,12 +169,27 @@ pub fn detect_interpreter(opts: &StartOptions) -> Result<Option<String>, String>
     Ok(Some(interpreter_program(candidate)))
 }
 
-pub fn is_node_interpreter(interpreter: &str) -> bool {
+fn interpreter_name(interpreter: &str) -> Option<&str> {
     Path::new(interpreter)
         .file_name()
         .and_then(|n| n.to_str())
+}
+
+pub fn is_node_interpreter(interpreter: &str) -> bool {
+    interpreter_name(interpreter)
         .map(|n| n.eq_ignore_ascii_case("node") || n.eq_ignore_ascii_case("nodejs"))
         .unwrap_or(false)
+}
+
+pub fn is_bun_interpreter(interpreter: &str) -> bool {
+    interpreter_name(interpreter)
+        .map(|n| n.eq_ignore_ascii_case("bun"))
+        .unwrap_or(false)
+}
+
+/// True when the app's interpreter can run Ferrite's wrapper.
+pub fn has_wrapper(interpreter: &str) -> bool {
+    is_node_interpreter(interpreter) || is_bun_interpreter(interpreter)
 }
 
 /// How a process is launched.
@@ -183,13 +203,19 @@ pub enum Launch {
     Shell {
         line: String,
     },
-    NodeWrapper {
-        node: String,
+    Wrapper {
+        interpreter: String,
         wrapper: PathBuf,
         script: String,
         args: Vec<String>,
         config: serde_json::Value,
     },
+}
+
+impl Launch {
+    pub fn is_wrapper(&self) -> bool {
+        matches!(self, Launch::Wrapper { .. })
+    }
 }
 
 pub fn resolve_cwd(opts: &StartOptions) -> PathBuf {
@@ -253,10 +279,8 @@ pub fn plan_launch(
     let needs_wrapper = uses_ipc(opts);
 
     if let Some(interp) = interpreter {
-        // The Node wrapper is a Unix helper (`fe-runtime`).
-        if cfg!(unix) && is_node_interpreter(interp) && needs_wrapper {
-            let mut args = Vec::new();
-            args.extend(opts.interpreter_args.iter().cloned());
+        // The wrapper is a Unix helper (`fe-runtime`).
+        if cfg!(unix) && needs_wrapper && has_wrapper(interp) {
             let config = serde_json::json!({
                 "mode": if opts.exec_mode.is_cluster() { "cluster" } else { "fork" },
                 "instances": instances,
@@ -264,8 +288,8 @@ pub fn plan_launch(
                 "listenTimeout": opts.listen_timeout,
                 "shutdownWithMessage": opts.shutdown_with_message,
             });
-            return Launch::NodeWrapper {
-                node: interp.to_string(),
+            return Launch::Wrapper {
+                interpreter: interp.to_string(),
                 wrapper: wrapper.to_path_buf(),
                 script: resolve_script(opts, &resolve_cwd(opts))
                     .to_string_lossy()
@@ -399,14 +423,16 @@ pub fn build_command(
                 c
             }
         }
-        Launch::NodeWrapper {
-            node,
+        Launch::Wrapper {
+            interpreter,
             wrapper,
             script,
             args,
             config,
+            ..
         } => {
-            let mut c = Command::new(node);
+            let mut c = Command::new(interpreter);
+            // Node gets its own startup flags; Bun has no `--max-old-space-size`.
             c.arg(wrapper).arg(script).args(args);
             c.env(
                 "FE_WRAPPER_CONFIG",
@@ -666,20 +692,47 @@ mod tests {
     fn cluster_node_uses_wrapper() {
         let mut opts = StartOptions::new("server.js");
         opts.exec_mode = ExecMode::Cluster;
-        let launch = plan_launch(&opts, Some("node"), Path::new("/tmp/w.js"), 2);
+        let launch = plan_launch(&opts, Some("node"), Path::new("/tmp/wrapper.js"), 2);
         match launch {
-            Launch::NodeWrapper { config, .. } => {
+            Launch::Wrapper {
+                interpreter,
+                wrapper,
+                config,
+                ..
+            } => {
+                assert_eq!(interpreter, "node");
+                assert!(wrapper.ends_with("wrapper.js"));
                 assert_eq!(config["mode"], "cluster");
                 assert_eq!(config["instances"], 2);
             }
-            other => panic!("expected wrapper, got {other:?}"),
+            other => panic!("expected the wrapper, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn cluster_bun_uses_the_same_wrapper() {
+        let mut opts = StartOptions::new("server.ts");
+        opts.exec_mode = ExecMode::Cluster;
+        let launch = plan_launch(&opts, Some("bun"), Path::new("/tmp/wrapper.js"), 3);
+        match launch {
+            Launch::Wrapper {
+                interpreter,
+                wrapper,
+                config,
+                ..
+            } => {
+                assert_eq!(interpreter, "bun");
+                assert!(wrapper.ends_with("wrapper.js"));
+                assert_eq!(config["instances"], 3);
+            }
+            other => panic!("expected the wrapper, got {other:?}"),
         }
     }
 
     #[test]
     fn fork_node_runs_directly() {
         let opts = StartOptions::new("server.js");
-        let launch = plan_launch(&opts, Some("node"), Path::new("/tmp/w.js"), 1);
+        let launch = plan_launch(&opts, Some("node"), Path::new("/tmp/wrapper.js"), 1);
         match launch {
             Launch::Direct { program, args } => {
                 assert_eq!(program, "node");

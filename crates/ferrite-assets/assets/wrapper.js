@@ -1,24 +1,36 @@
 #!/usr/bin/env node
 /*
- * Ferrite node wrapper.
+ * Ferrite wrapper.
  *
- * Runs inside the ferrite daemon so Node apps get PM2-like behaviour without
- * any application changes:
+ * One file that runs under Node or Bun. Ferrite starts it with the app's own
+ * interpreter, so `node` apps and `bun` apps share this code. The wrapper has
+ * two roles:
  *
- *   mode=cluster  the wrapper is Node's cluster primary: `cluster.fork()`
- *                 workers share one listening port, rolling reloads and
- *                 runtime scaling are driven over stdin.
- *   mode=fork     the wrapper supervises a single child with a Node IPC
- *                 channel so `process.send({type:'ready'})`, custom triggers
- *                 and shutdown-with-message work.
+ *   mode=cluster  the wrapper is the cluster primary: `cluster.fork()` workers
+ *                 share one listening port, rolling reloads and runtime
+ *                 scaling are driven over stdin.
+ *   mode=fork     the wrapper supervises a single child with an IPC channel so
+ *                 `process.send({type:'ready'})`, custom triggers and
+ *                 shutdown-with-message work. Node children are forked;
+ *                 Bun children are spawned with `Bun.spawn`, so TypeScript apps
+ *                 run without a loader.
  *
- * Control messages from the app are written to stdout prefixed with the
- * FE: sentinel; the daemon strips those lines from the log.
+ * Control messages for the app are written to stdout prefixed with the FE:
+ * sentinel; the daemon strips those lines from the log.
+ *
+ * Bun differences that matter here:
+ *   - `net` and `dgram` servers in workers are shared through the primary, as
+ *     in Node.js.
+ *   - `node:http`/`node:https` servers in workers each bind their own socket,
+ *     so a multi-worker HTTP app shares its port only where the operating
+ *     system supports port reuse (Linux).
  */
 'use strict';
 
 const path = require('path');
 
+const isBun = typeof Bun !== 'undefined' && typeof Bun.spawn === 'function';
+const runtime = isBun ? 'bun' : 'node';
 const SENTINEL = '\u001eFE:';
 const cfg = (() => {
   try {
@@ -77,14 +89,13 @@ if (cfg.mode === 'cluster') {
   let shuttingDown = false;
   let wanted = Math.max(1, Number(cfg.instances) || 1);
 
-  cluster.setupPrimary({
+  const settings = {
     exec: script,
     args: scriptArgs,
     silent: false,
-    stdio: 'inherit',
-  });
+  };
+  cluster.setupPrimary(settings);
 
-  const repliedTriggers = new Set();
   let replySeq = 0;
 
   function forkWorker() {
@@ -92,14 +103,11 @@ if (cfg.mode === 'cluster') {
     worker.on('message', (msg) => {
       if (msg && msg.type === 'trigger:reply' && msg.replyId != null) {
         // Every worker runs the action; the first reply answers the CLI.
-        if (!repliedTriggers.has(msg.replyId)) {
-          repliedTriggers.add(msg.replyId);
-          emit({
-            t: 'trigger-reply',
-            replyId: msg.replyId,
-            data: msg.data === undefined ? null : msg.data,
-          });
-        }
+        emit({
+          t: 'trigger-reply',
+          replyId: msg.replyId,
+          data: msg.data === undefined ? null : msg.data,
+        });
         return;
       }
       emit({ t: 'msg', pid: worker.process.pid, data: msg });
@@ -278,25 +286,63 @@ if (cfg.mode === 'cluster') {
     }
   });
 
-  emit({ t: 'wrapper', mode: 'cluster', instances: wanted });
+  emit({ t: 'wrapper', mode: 'cluster', runtime: runtime, instances: wanted });
 } else {
-  const { fork } = require('child_process');
   let closing = false;
-  let child;
+  let replySeq = 0;
 
   // The app gets its own stdin pipe: the wrapper's stdin carries the daemon's
   // JSON control lines and must never leak into the application.
-  child = fork(script, scriptArgs, {
-    cwd: process.cwd(),
-    env: process.env,
-    stdio: ['pipe', 'inherit', 'inherit', 'ipc'],
-  });
+  const child = isBun ? bunChild() : forkedChild();
 
-  emit({ t: 'wrapper', mode: 'fork', childPid: child.pid });
+  function bunChild() {
+    const proc = Bun.spawn({
+      cmd: [process.execPath, script, ...scriptArgs],
+      cwd: process.cwd(),
+      stdin: 'pipe',
+      stdout: 'inherit',
+      stderr: 'inherit',
+      ipc(message, subprocess) {
+        onMessage(message, subprocess.pid);
+      },
+    });
+    proc.exited.then((code) => {
+      const signal = proc.signalCode == null ? null : proc.signalCode;
+      onExit(code, signal);
+    });
+    return {
+      pid: proc.pid,
+      send: (msg) => proc.send(msg),
+      kill: (sig) => proc.kill(sig),
+      write: (line) => {
+        if (!proc.stdin) return;
+        proc.stdin.write(line + '\n');
+        proc.stdin.flush();
+      },
+    };
+  }
 
-  let replySeq = 0;
+  function forkedChild() {
+    const { fork } = require('child_process');
+    const proc = fork(script, scriptArgs, {
+      cwd: process.cwd(),
+      env: process.env,
+      stdio: ['pipe', 'inherit', 'inherit', 'ipc'],
+    });
+    proc.on('message', (msg) => onMessage(msg, proc.pid));
+    proc.on('error', (err) => emit({ t: 'error', message: String((err && err.message) || err) }));
+    proc.on('exit', (code, signal) => onExit(code, signal));
+    return {
+      pid: proc.pid,
+      send: (msg) => proc.send(msg),
+      kill: (sig) => proc.kill(sig),
+      write: (line) => {
+        if (proc.stdin) proc.stdin.write(line + '\n');
+      },
+    };
+  }
 
-  child.on('message', (msg) => {
+  function onMessage(msg, pid) {
     if (msg && msg.type === 'trigger:reply' && msg.replyId != null) {
       emit({
         t: 'trigger-reply',
@@ -305,16 +351,16 @@ if (cfg.mode === 'cluster') {
       });
       return;
     }
-    emit({ t: 'msg', pid: child.pid, data: msg });
-  });
+    emit({ t: 'msg', pid: pid, data: msg });
+  }
 
-  child.on('error', (err) => emit({ t: 'error', message: String((err && err.message) || err) }));
-
-  child.on('exit', (code, signal) => {
+  function onExit(code, signal) {
     emit({ t: 'exit', code: code, signal: signal });
-    if (code === null) process.exit(signal ? 1 : 0);
-    process.exit(code);
-  });
+    if (signal) process.exit(1);
+    process.exit(code == null ? 0 : code);
+  }
+
+  emit({ t: 'wrapper', mode: 'fork', runtime: runtime, childPid: child.pid });
 
   const forwardSignal = (sig) => {
     closing = true;
@@ -328,7 +374,6 @@ if (cfg.mode === 'cluster') {
   process.on('SIGINT', () => forwardSignal('SIGINT'));
   process.on('SIGTERM', () => forwardSignal('SIGTERM'));
 
-  let shutdownTimer = null;
   function shutdown(graceful) {
     if (closing) return;
     closing = true;
@@ -338,25 +383,24 @@ if (cfg.mode === 'cluster') {
     } catch (_) {
       /* already gone */
     }
-    shutdownTimer = setTimeout(() => {
+    const timer = setTimeout(() => {
       try {
         child.kill('SIGKILL');
       } catch (_) {
         /* already gone */
       }
     }, killTimeout);
-    shutdownTimer.unref && shutdownTimer.unref();
+    if (timer && typeof timer.unref === 'function') timer.unref();
   }
 
   onCommand((cmd) => {
     if (cmd.cmd === 'shutdown') return shutdown(Boolean(cmd.graceful));
     if (cmd.cmd === 'trigger') {
       const replyId = ++replySeq;
-      const payload = Object.assign({ type: 'trigger', action: cmd.action, replyId: replyId }, cmd.params || {});
-      if (!child.connected) {
-        emit({ t: 'trigger-reply', replyId: replyId, data: null, error: 'app has no IPC channel' });
-        return;
-      }
+      const payload = Object.assign(
+        { type: 'trigger', action: cmd.action, replyId: replyId },
+        cmd.params || {}
+      );
       try {
         child.send(payload);
       } catch (err) {
@@ -367,7 +411,7 @@ if (cfg.mode === 'cluster') {
     }
     if (cmd.cmd === 'send') {
       try {
-        child.stdin && child.stdin.write(String(cmd.message) + '\n');
+        child.write(String(cmd.message));
       } catch (_) {
         /* ignore */
       }

@@ -1,6 +1,6 @@
-//! Embedded text assets: the Node cluster/IPC wrapper and file templates.
+//! Embedded text assets: the cluster/IPC wrapper and file templates.
 
-pub const NODE_WRAPPER: &str = include_str!("../assets/node_wrapper.js");
+pub const WRAPPER: &str = include_str!("../assets/wrapper.js");
 pub const ECOSYSTEM_JS: &str = include_str!("../assets/ecosystem.config.js");
 pub const ECOSYSTEM_JSON: &str = include_str!("../assets/ecosystem.config.json");
 pub const MODULE_INDEX_JS: &str = include_str!("../assets/module_index.js");
@@ -32,9 +32,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn wrapper_mentions_cluster_and_sentinel() {
-        assert!(NODE_WRAPPER.contains("cluster"));
-        assert!(NODE_WRAPPER.contains("\\u001eFE:") || NODE_WRAPPER.contains("SENTINEL"));
+    fn wrapper_handles_node_and_bun() {
+        assert!(WRAPPER.contains("cluster"));
+        assert!(WRAPPER.contains("Bun.spawn"), "fork mode needs the Bun path");
+        assert!(WRAPPER.contains("child_process"), "fork mode needs the Node path");
+        assert!(WRAPPER.contains("\\u001eFE:") || WRAPPER.contains("SENTINEL"));
     }
 
     #[test]

@@ -126,7 +126,7 @@ impl Daemon {
         let (shutdown, _) = broadcast::channel(16);
         let config = GlobalConfig::load(&paths.config_file());
         let rotation = config.rotation();
-        let wrapper_path = paths.home().join("lib").join("node_wrapper.js");
+        let wrapper_path = paths.home().join("lib").join("wrapper.js");
         write_wrapper(&wrapper_path);
         Arc::new(Daemon {
             paths,
@@ -254,7 +254,7 @@ impl Daemon {
         let node_cluster = opts.exec_mode.is_cluster()
             && interpreter
                 .as_deref()
-                .map(proc::is_node_interpreter)
+                .map(proc::has_wrapper)
                 .unwrap_or(false);
         let instances = opts.resolved_instances();
         let (out_log, err_log) = if let Some(combined) = opts.log_file.as_deref() {
@@ -799,10 +799,15 @@ impl Daemon {
 }
 
 fn write_wrapper(path: &Path) {
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    let _ = std::fs::create_dir_all(parent);
+    // Homes from older versions hold one wrapper per runtime; drop them.
+    for legacy in ["node_wrapper.js", "bun_wrapper.js"] {
+        let _ = std::fs::remove_file(parent.join(legacy));
     }
-    let _ = std::fs::write(path, ferrite_assets::NODE_WRAPPER);
+    let _ = std::fs::write(path, ferrite_assets::WRAPPER);
 }
 
 async fn apply_sample(app: &App, cpu: f64, mem: u64) {

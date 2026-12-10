@@ -147,6 +147,34 @@ pub fn resolve_path(base: &Path, path: &str) -> PathBuf {
     }
 }
 
+/// True when a script's shebang line asks for Bun (`#!/usr/bin/env bun`).
+pub fn script_uses_bun(script: &Path) -> bool {
+    use std::io::Read;
+    let mut file = match std::fs::File::open(script) {
+        Ok(file) => file,
+        Err(_) => return false,
+    };
+    let mut buf = [0u8; 256];
+    let read = match file.read(&mut buf) {
+        Ok(read) => read,
+        Err(_) => return false,
+    };
+    let head = &buf[..read];
+    if !head.starts_with(b"#!") {
+        return false;
+    }
+    let line = head.split(|byte| *byte == b'\n').next().unwrap_or(head);
+    let line = String::from_utf8_lossy(line);
+    // `#!/usr/bin/env bun`, `#!/usr/bin/env -S bun run`, `#!/home/me/.bun/bin/bun`
+    line.split_whitespace().any(|token| {
+        Path::new(token.trim_start_matches("#!"))
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(|name| name.eq_ignore_ascii_case("bun"))
+            .unwrap_or(false)
+    })
+}
+
 pub fn available_cpus() -> usize {
     std::thread::available_parallelism()
         .map(|n| n.get())
@@ -451,6 +479,26 @@ mod tests {
         assert_eq!(format_uptime(65_000), "1m");
         assert_eq!(format_uptime(3_700_000), "1h");
         assert_eq!(format_uptime(90_000_000), "1D");
+    }
+
+    #[test]
+    fn bun_shebang_detection() {
+        let dir = std::env::temp_dir().join(format!("ferrite-shebang-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bun_env = dir.join("bun-env.ts");
+        std::fs::write(&bun_env, "#!/usr/bin/env bun\nconsole.log(1)\n").unwrap();
+        assert!(script_uses_bun(&bun_env));
+        let bun_path = dir.join("bun-path.js");
+        std::fs::write(&bun_path, "#!/home/me/.bun/bin/bun\nconsole.log(1)\n").unwrap();
+        assert!(script_uses_bun(&bun_path));
+        let node = dir.join("node.js");
+        std::fs::write(&node, "#!/usr/bin/env node\nconsole.log(1)\n").unwrap();
+        assert!(!script_uses_bun(&node));
+        let plain = dir.join("plain.js");
+        std::fs::write(&plain, "console.log(1)\n").unwrap();
+        assert!(!script_uses_bun(&plain));
+        assert!(!script_uses_bun(&dir.join("missing.ts")));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

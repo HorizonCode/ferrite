@@ -20,7 +20,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, Mutex, RwLock};
 use crate::container;
 use crate::logs::LogRegistry;
 pub use crate::proc::uses_ipc;
-use crate::proc::{self, Launch};
+use crate::proc;
 use crate::watch::{self, WatchConfig};
 
 /// A task must finish within this time, so a hung build cannot block stop and
@@ -1308,7 +1308,7 @@ impl Supervisor {
                 &self.wrapper_path,
                 self.opts.resolved_instances(),
             );
-            is_wrapper = matches!(launch, Launch::NodeWrapper { .. });
+            is_wrapper = launch.is_wrapper();
             let env = proc::injected_env(
                 &self.paths,
                 &self.opts,
