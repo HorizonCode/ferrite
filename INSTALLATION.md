@@ -57,7 +57,10 @@ profile of your shell (`~/.zshrc`, `~/.bashrc` and `~/.bash_profile`, the fish
 `config.fish` or `~/.profile`), unless you pass `--no-path`, and prints the
 `source` command that reloads the current shell. It installs `fe`,
 `fe-daemon`, `fe-runtime` and the logo and icon assets under
-`share/ferrite/assets`.
+`share/ferrite/assets`. When fish is in use (`SHELL` ends with `fish`, or
+`~/.config/fish` exists), it also writes the completions to
+`~/.config/fish/completions/fe.fish`; `--no-completions` skips that. To write
+them by hand, run `fe completion fish > ~/.config/fish/completions/fe.fish`.
 
 Open a new terminal, or run the printed `source` command, before you call `fe`.
 
@@ -147,6 +150,9 @@ Unix:
 ./uninstall.sh --service    # also remove the init service
 ./uninstall.sh --purge      # also delete ~/.ferrite
 ```
+
+It also removes `~/.config/fish/completions/fe.fish` when the installer wrote
+that file.
 
 Windows:
 

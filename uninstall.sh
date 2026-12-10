@@ -13,9 +13,9 @@ Uninstall Ferrite.
 
 Usage: ./uninstall.sh [options]
 
-This removes the binaries and assets for the prefix, and the PATH block that
-install.sh added for it. PATH entries for other prefixes and unrelated profile
-content are left alone.
+This removes the binaries and assets for the prefix, the PATH block that
+install.sh added for it, and the fish completions it wrote. PATH entries for
+other prefixes and unrelated profile content are left alone.
 
 Options:
   --prefix DIR       installation prefix (default: /usr/local)
@@ -54,6 +54,20 @@ tilde_path() {
 
 # Drop the managed PATH block that install.sh wrote for DIR, leaving blocks for
 # other prefixes and all unrelated profile content untouched.
+# Remove the fish completion file that install.sh wrote, and nothing else.
+remove_fish_completions() {
+    _file="${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/fe.fish"
+    [ -f "$_file" ] || return 0
+    if ! sed -n '1p' "$_file" 2>/dev/null | grep -Fq '# Ferrite shell completions'; then
+        return 0
+    fi
+    if rm -f "$_file"; then
+        printf 'removed fish completions %s\n' "$(tilde_path "$_file")"
+    else
+        echo "uninstall: cannot remove $_file; run with sudo" >&2
+    fi
+}
+
 remove_path_block() {
     _dir=$1
     _posix_line="    *) PATH=\"$_dir:\$PATH\" ;;"
@@ -179,6 +193,7 @@ done
 rmdir "$ASSET_DIR" 2>/dev/null || true
 
 remove_path_block "$BINDIR"
+remove_fish_completions
 
 if [ "$PURGE" -eq 1 ]; then
     purge_target=${FER_HOME%/}

@@ -14,6 +14,7 @@ PURGE=0
 ASSUME_YES=0
 NO_RUST=0
 NO_PATH=0
+NO_COMPLETIONS=0
 PREFIX_EXPLICIT=0
 BUILD_EXPLICIT=0
 PATH_MODIFIED_FILES=
@@ -126,6 +127,7 @@ Options:
   -y, --yes          accept defaults and do not prompt
   --no-rust          never install Rust automatically; fail if it is missing
   --no-path          do not add the binary directory to your shell profile
+  --no-completions   do not write fish completions
   -h, --help         show this help
 
 Environment:
@@ -307,6 +309,41 @@ EOF
     return 0
 }
 
+# Fish reads ~/.config/fish/completions itself, so the installer writes the
+# generated completions there when fish is in use. `--no-completions` skips it.
+install_fish_completions() {
+    if [ "$NO_COMPLETIONS" -eq 1 ]; then
+        return 0
+    fi
+    _fish_dir=${XDG_CONFIG_HOME:-$HOME/.config}/fish
+    case "${SHELL:-}" in
+        *fish) ;;
+        *) [ -d "$_fish_dir" ] || return 0 ;;
+    esac
+    _dir=$_fish_dir/completions
+    _file=$_dir/fe.fish
+    if ! mkdir -p "$_dir" 2>/dev/null; then
+        printf 'install: cannot create %s; fish completions skipped.\n' "$_dir" >&2
+        return 0
+    fi
+    _tmp=$(mktemp "${TMPDIR:-/tmp}/ferrite-fish.XXXXXX") || return 0
+    if ! {
+        printf '# Ferrite shell completions, written by the Ferrite installer.\n'
+        "$BINDIR/fe" completion fish
+    } >"$_tmp" 2>/dev/null; then
+        rm -f "$_tmp"
+        printf 'install: could not generate fish completions.\n' >&2
+        return 0
+    fi
+    if ! cp "$_tmp" "$_file" 2>/dev/null; then
+        rm -f "$_tmp"
+        printf 'install: cannot write %s; fish completions skipped.\n' "$_file" >&2
+        return 0
+    fi
+    rm -f "$_tmp"
+    printf 'Installed fish completions: %s\n' "$(tilde_path "$_file")"
+}
+
 ensure_rust() {
     _cargo_home=${CARGO_HOME:-$HOME/.cargo}
     _rust_bootstrapped=0
@@ -413,6 +450,7 @@ while [ $# -gt 0 ]; do
         -y|--yes) ASSUME_YES=1; shift ;;
         --no-rust) NO_RUST=1; shift ;;
         --no-path) NO_PATH=1; shift ;;
+        --no-completions) NO_COMPLETIONS=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) printf 'install: unknown option %s\n' "$1" >&2; usage >&2; exit 2 ;;
     esac
@@ -616,6 +654,8 @@ if [ -n "$PATH_MODIFIED_FILES" ]; then
 elif ! path_in_list "$BINDIR"; then
     printf '\nAdd %s to PATH to run `fe` directly.\n' "$BINDIR"
 fi
+
+install_fish_completions
 
 printf '\nnext:\n'
 printf '  %s/fe web                     # dashboard URL + token\n' "$BINDIR"
