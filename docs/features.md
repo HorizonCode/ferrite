@@ -56,7 +56,8 @@ See [Commands](commands.md) for every command and flag.
   long `SIGINT` may take before `SIGKILL`.
 - `save` and `resurrect` keep the app list across a daemon restart.
 - `startup` and `unstartup` write a boot entry for systemd, launchd, upstart,
-  openrc, rcd, systemv or the Windows Task Scheduler.
+  openrc, rcd, systemv or the Windows Task Scheduler (logon task by default,
+  `--boot` for a boot task that runs as LocalSystem).
 - `autostart` controls whether an app starts with the daemon.
 
 ## Tasks

@@ -97,6 +97,8 @@ pub struct StartupOptions {
     pub home: PathBuf,
     pub service_name: String,
     pub bin_dir: PathBuf,
+    /// Windows: start at boot as LocalSystem instead of at user logon.
+    pub boot: bool,
 }
 
 impl StartupOptions {
@@ -114,6 +116,29 @@ impl StartupOptions {
             home: ferrite_proto_paths_home(),
             service_name: "ferrite".to_string(),
             bin_dir,
+            boot: false,
+        }
+    }
+
+    /// Who runs the boot entry, and what rights it takes to create it.
+    pub fn privilege_note(&self) -> String {
+        if self.system != InitSystem::Windows {
+            return String::new();
+        }
+        if self.boot {
+            "A boot task runs as LocalSystem (S-1-5-18) before anyone logs \
+             on, so it needs no stored password. Creating it needs an \
+             administrator prompt, and the apps see the SYSTEM environment \
+             (for example USERPROFILE points into the system profile)."
+                .to_string()
+        } else {
+            format!(
+                "A logon task runs as {user} with an interactive token and no \
+                 stored password. Creating it usually needs no administrator \
+                 rights, but schtasks may ask for an elevated prompt. It starts \
+                 only after {user} logs on.",
+                user = self.user
+            )
         }
     }
 
@@ -428,8 +453,20 @@ impl StartupOptions {
         )
     }
 
-    /// Task Scheduler task: start the daemon at logon, then restore the apps.
+    /// Task Scheduler task: start the daemon at boot or at logon, then restore
+    /// the apps.
     fn windows(&self) -> String {
+        let trigger = if self.boot {
+            "  <Triggers>\n    <BootTrigger>\n      <Enabled>true</Enabled>\n      <Delay>PT15S</Delay>\n    </BootTrigger>\n  </Triggers>\n"
+        } else {
+            "  <Triggers>\n    <LogonTrigger>\n      <Enabled>true</Enabled>\n    </LogonTrigger>\n  </Triggers>\n"
+        };
+        // A boot trigger needs an account that exists without a logon.
+        let principals = if self.boot {
+            "  <Principals>\n    <Principal id=\"Author\">\n      <UserId>S-1-5-18</UserId>\n      <RunLevel>HighestAvailable</RunLevel>\n    </Principal>\n  </Principals>\n"
+        } else {
+            ""
+        };
         format!(
             "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n\
              <Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n\
@@ -437,11 +474,8 @@ impl StartupOptions {
              \x20   <Description>Ferrite process manager</Description>\n\
              \x20   <URI>\\{service}</URI>\n\
              \x20 </RegistrationInfo>\n\
-             \x20 <Triggers>\n\
-             \x20   <LogonTrigger>\n\
-             \x20     <Enabled>true</Enabled>\n\
-             \x20   </LogonTrigger>\n\
-             \x20 </Triggers>\n\
+             {indented_trigger}\
+             {indented_principals}\
              \x20 <Settings>\n\
              \x20   <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n\
              \x20   <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n\
@@ -469,6 +503,8 @@ impl StartupOptions {
             home = self.home_str(),
             daemon = self.daemon(),
             cli = self.cli(),
+            indented_trigger = trigger,
+            indented_principals = principals,
         )
     }
 }
@@ -542,7 +578,14 @@ mod tests {
             home: PathBuf::from("/var/lib/ferrite"),
             service_name: "ferrite".into(),
             bin_dir: PathBuf::from("/usr/local/bin"),
+            boot: false,
         }
+    }
+
+    fn boot_opts() -> StartupOptions {
+        let mut options = opts(InitSystem::Windows);
+        options.boot = true;
+        options
     }
 
     #[test]
@@ -624,6 +667,35 @@ mod tests {
         assert!(xml.contains("&amp;&amp;"));
         assert!(xml.trim_end().ends_with("</Task>"));
         assert!(!xml.contains("not implemented"));
+    }
+
+    #[test]
+    fn windows_boot_task_runs_as_system() {
+        let xml = boot_opts().generate();
+        assert!(xml.contains("<BootTrigger>"));
+        assert!(!xml.contains("<LogonTrigger>"));
+        assert!(xml.contains("<UserId>S-1-5-18</UserId>"));
+        assert!(xml.contains("<RunLevel>HighestAvailable</RunLevel>"));
+        assert!(xml.contains("<Delay>PT15S</Delay>"));
+    }
+
+    #[test]
+    fn windows_logon_task_stays_interactive() {
+        let xml = opts(InitSystem::Windows).generate();
+        assert!(xml.contains("<LogonTrigger>"));
+        assert!(!xml.contains("<BootTrigger>"));
+        assert!(!xml.contains("S-1-5-18"));
+    }
+
+    #[test]
+    fn privilege_notes_name_the_rights() {
+        let logon = opts(InitSystem::Windows).privilege_note();
+        assert!(logon.contains("deploy"));
+        assert!(logon.contains("administrator"));
+        let boot = boot_opts().privilege_note();
+        assert!(boot.contains("LocalSystem"));
+        assert!(boot.contains("administrator"));
+        assert!(opts(InitSystem::Systemd).privilege_note().is_empty());
     }
 
     #[test]

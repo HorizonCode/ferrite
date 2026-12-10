@@ -847,6 +847,7 @@ Options:
       --no-daemon                    Run the daemon in the foreground for debugging
       --service-name <SERVICE_NAME>  
       --install                      
+      --boot                         Windows: start at boot as LocalSystem instead of at logon
       --namespace <NAMESPACE>        Namespace used when starting apps
   -h, --help                         Print help
 ```

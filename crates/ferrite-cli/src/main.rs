@@ -397,6 +397,9 @@ pub enum Cmd {
         service_name: Option<String>,
         #[arg(long)]
         install: bool,
+        /// Windows: start at boot as LocalSystem instead of at logon
+        #[arg(long)]
+        boot: bool,
     },
     /// Remove the generated init service
     Unstartup {
@@ -748,7 +751,8 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
             home,
             service_name,
             install,
-        } => c::startup(system, user, home, service_name, install),
+            boot,
+        } => c::startup(system, user, home, service_name, install, boot),
         Cmd::Unstartup {
             system,
             service_name,

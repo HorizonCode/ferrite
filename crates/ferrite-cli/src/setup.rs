@@ -164,7 +164,7 @@ pub async fn run(options: Options, global: &Global) -> Result<()> {
     }
 
     if ask("Install the boot entry now (runs at startup)?", false)? {
-        if let Err(error) = startup(None, None, None, None, true) {
+        if let Err(error) = startup(None, None, None, None, true, false) {
             render::warn(format!("boot entry: {error:#}"), color);
         }
     }

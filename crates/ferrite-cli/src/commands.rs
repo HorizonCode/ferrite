@@ -2099,12 +2099,17 @@ pub fn startup(
     home: Option<String>,
     service_name: Option<String>,
     install: bool,
+    boot: bool,
 ) -> Result<()> {
     let system = match system {
         Some(name) => name.parse::<InitSystem>()?,
         None => detect_init(),
     };
+    if boot && system != InitSystem::Windows {
+        bail!("--boot is for the Windows task only");
+    }
     let mut options = StartupOptions::new(system);
+    options.boot = boot;
     if let Some(user) = user {
         options.user = user;
     }
@@ -2119,6 +2124,10 @@ pub fn startup(
     println!("# detected init system: {system}");
     println!("# install with:");
     println!("#   {}", options.install_command());
+    let note = options.privilege_note();
+    if !note.is_empty() {
+        println!("# note: {note}");
+    }
     if install {
         install_startup(&options, true)?;
         println!("installed {}", options.unit_path().display());
