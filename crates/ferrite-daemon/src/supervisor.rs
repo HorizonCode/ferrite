@@ -1,13 +1,13 @@
 //! The per-app supervisor: launch, restart policy, log pumping, watching,
 //! cron restarts, scaling and graceful stop.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ferrite_assets::CONTROL_SENTINEL;
-use ferrite_proto::config::StartOptions;
+use ferrite_proto::config::{StartOptions, Task};
 use ferrite_proto::cron::CronExpr;
 use ferrite_proto::events::Event;
 use ferrite_proto::paths::Paths;
@@ -15,13 +15,17 @@ use ferrite_proto::record::{HistorySample, ProcStatus};
 use ferrite_proto::util::{format_date, now_ms};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{broadcast, mpsc, oneshot, RwLock};
+use tokio::sync::{broadcast, mpsc, oneshot, Mutex, RwLock};
 
 use crate::container;
 use crate::logs::LogRegistry;
 pub use crate::proc::uses_ipc;
 use crate::proc::{self, Launch};
 use crate::watch::{self, WatchConfig};
+
+/// A task must finish within this time, so a hung build cannot block stop and
+/// restart messages forever.
+const TASK_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 #[derive(Debug, Clone, Copy)]
 pub struct Exit {
@@ -76,6 +80,8 @@ pub enum Internal {
     FileChanged,
     MemoryLimit,
     CronRestart,
+    /// The cron task at this index of `cron_tasks` is due.
+    CronTask(usize),
     Wrapper(Value),
     /// A container engine reported a startup phase.
     Phase(Phase),
@@ -87,6 +93,26 @@ pub enum Phase {
     Building,
     Pulling,
     Starting,
+}
+
+/// The key used for the background run of `post_tasks` in [`TaskRuns`].
+const POST_TASKS_KEY: usize = usize::MAX;
+
+/// The key of every task list with a run in progress, so one task never runs
+/// twice at the same time. Cron tasks use their index; post-start tasks use
+/// [`POST_TASKS_KEY`].
+#[derive(Clone, Default)]
+pub struct TaskRuns(Arc<Mutex<HashSet<usize>>>);
+
+impl TaskRuns {
+    /// Mark a run of `key` as started. `false` means a run is still going.
+    async fn begin(&self, key: usize) -> bool {
+        self.0.lock().await.insert(key)
+    }
+
+    async fn end(&self, key: usize) {
+        self.0.lock().await.remove(&key);
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -115,6 +141,8 @@ pub struct Snapshot {
     pub containers: Vec<container::Runtime>,
     /// Running Compose project, when the app is a compose file.
     pub compose: Option<container::ComposeRuntime>,
+    /// Label of the pre-start task that is running now.
+    pub current_task: Option<String>,
 }
 
 impl Default for Snapshot {
@@ -140,6 +168,7 @@ impl Default for Snapshot {
             instances: None,
             containers: Vec::new(),
             compose: None,
+            current_task: None,
         }
     }
 }
@@ -167,6 +196,8 @@ pub struct Supervisor {
     pub node_cluster: bool,
     /// Set by `run` so spawned log pumps can forward wrapper control lines.
     pub int_tx: Option<mpsc::Sender<Internal>>,
+    /// Task lists that have a background run in progress.
+    pub task_runs: TaskRuns,
 }
 
 enum Action {
@@ -213,6 +244,7 @@ impl Supervisor {
         {
             let mut snap = self.snap.write().await;
             snap.status = status;
+            snap.current_task = None;
             match status {
                 ProcStatus::Stopped | ProcStatus::Errored => {
                     snap.pid = None;
@@ -248,20 +280,75 @@ impl Supervisor {
 
     /// Write a supervisor message into the app's error log.
     async fn log_internal(&self, message: &str) {
-        let snap = self.snap.read().await;
-        let path = if snap.err_log.as_os_str().is_empty() {
-            self.paths
-                .logs_dir()
-                .join(format!("{}-error.log", self.name()))
-        } else {
-            snap.err_log.clone()
-        };
-        drop(snap);
-        let line = format!(
-            "{} ferrite: {message}\n",
-            format_date("%Y-%m-%dT%H:%M:%S", &jiff::ZonedDateTime::now())
-        );
-        self.logs.write(&path, line.as_bytes()).await;
+        log_internal_line(&self.paths, &self.snap, &self.logs, &self.name(), message).await;
+    }
+
+    /// App environment plus the keys of `--reload-env`, for the tasks.
+    fn task_env(&self, env_extra: Option<&BTreeMap<String, String>>) -> BTreeMap<String, String> {
+        let mut env = self.opts.merge_env(self.selected_env.as_deref());
+        if let Some(extra) = env_extra {
+            env.extend(
+                extra
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            );
+        }
+        env
+    }
+
+    async fn run_tasks(
+        &self,
+        label: &str,
+        tasks: &[Task],
+        env: &BTreeMap<String, String>,
+    ) -> Result<(), String> {
+        run_task_list(
+            &self.opts,
+            &self.paths,
+            &self.snap,
+            &self.logs,
+            label,
+            tasks,
+            env,
+        )
+        .await
+    }
+
+    /// Run a task list off the supervisor loop, so a slow task never delays a
+    /// stop or restart. A failure goes to the error log and the event stream;
+    /// the app keeps running.
+    fn spawn_tasks(
+        &self,
+        key: usize,
+        label: &'static str,
+        tasks: Vec<Task>,
+        env: BTreeMap<String, String>,
+    ) {
+        let app = self.name();
+        let id = self.id;
+        let opts = self.opts.clone();
+        let paths = self.paths.clone();
+        let snap = self.snap.clone();
+        let logs = self.logs.clone();
+        let events = self.events.clone();
+        let runs = self.task_runs.clone();
+        tokio::spawn(async move {
+            if let Err(error) =
+                run_task_list(&opts, &paths, &snap, &logs, label, &tasks, &env).await
+            {
+                log_internal_line(&paths, &snap, &logs, &app, &error).await;
+                let _ = events.send(Event::Process {
+                    id,
+                    name: app,
+                    event: "error".to_string(),
+                    pid: None,
+                    code: None,
+                    signal: None,
+                    message: Some(error),
+                });
+            }
+            runs.end(key).await;
+        });
     }
 
     fn log_prefix(&self) -> Option<String> {
@@ -347,6 +434,13 @@ impl Supervisor {
             tokio::spawn(cron_loop(expr, int_tx.clone()));
         }
 
+        // Cron tasks: each one keeps its own timer.
+        for (index, task) in self.opts.cron_tasks.iter().enumerate() {
+            if let Some(schedule) = task.schedule.clone() {
+                tokio::spawn(cron_task_loop(schedule, index, int_tx.clone()));
+            }
+        }
+
         self.start_all(&mut running, &exit_tx, &mut int_rx, None)
             .await;
 
@@ -399,6 +493,25 @@ impl Supervisor {
                         self.log_internal("cron restart triggered").await;
                         self.restart(&mut running, &mut exit_rx, &exit_tx, &mut int_rx, None)
                             .await;
+                    }
+                    Internal::CronTask(index) => {
+                        // Tasks belong to a running app: a stopped app runs none.
+                        if running.is_empty() {
+                            continue;
+                        }
+                        let Some(task) = self.opts.cron_tasks.get(index).cloned() else {
+                            continue;
+                        };
+                        if !self.task_runs.begin(index).await {
+                            let label = task.label().unwrap_or_default();
+                            self.log_internal(&format!(
+                                "cron task `{label}` is still running; this run is skipped"
+                            ))
+                            .await;
+                            continue;
+                        }
+                        let env = self.task_env(None);
+                        self.spawn_tasks(index, "cron", vec![task], env);
                     }
                     Internal::Wrapper(value) => {
                         let kind = value.get("t").and_then(|v| v.as_str()).unwrap_or("");
@@ -965,6 +1078,20 @@ impl Supervisor {
         Ok(target as usize)
     }
 
+    /// Run the configured pre-start tasks in order. Their output goes to
+    /// the app's error log, so a failed build is visible in `fe logs`.
+    async fn run_pre_start(
+        &self,
+        env_extra: Option<&BTreeMap<String, String>>,
+    ) -> Result<(), String> {
+        if self.opts.pre_start_tasks.is_empty() {
+            return Ok(());
+        }
+        let env = self.task_env(env_extra);
+        self.run_tasks("pre-start", &self.opts.pre_start_tasks, &env)
+            .await
+    }
+
     async fn start_all(
         &mut self,
         running: &mut Vec<Running>,
@@ -998,6 +1125,12 @@ impl Supervisor {
             (0..instances).collect()
         };
         self.set_status(ProcStatus::Launching, None).await;
+        if let Err(error) = self.run_pre_start(env_extra.as_ref()).await {
+            self.log_internal(&error).await;
+            self.set_status(ProcStatus::Errored, None).await;
+            self.event("error", None, None, None, Some(error));
+            return;
+        }
         {
             let mut snap = self.snap.write().await;
             snap.containers.clear();
@@ -1042,8 +1175,26 @@ impl Supervisor {
             } else {
                 ProcStatus::Online
             };
+            snap.current_task = None;
         }
         *running = spawned;
+        // Post-start tasks run in the background, so a slow task never delays
+        // a stop or restart. One batch at a time, and the app stays online
+        // when a task fails.
+        if !self.opts.post_tasks.is_empty() {
+            if self.task_runs.begin(POST_TASKS_KEY).await {
+                let env = self.task_env(env_extra.as_ref());
+                self.spawn_tasks(
+                    POST_TASKS_KEY,
+                    "post-start",
+                    self.opts.post_tasks.clone(),
+                    env,
+                );
+            } else {
+                self.log_internal("post-start tasks are still running; this run is skipped")
+                    .await;
+            }
+        }
         if container_app {
             self.event("launching", first_pid, None, None, None);
             let (containers, compose) = {
@@ -1618,7 +1769,120 @@ fn spawn_log_pump<R>(
     });
 }
 
+/// Run tasks in order. Output goes to the app's error log, and the process
+/// status shows the task that runs now.
+async fn run_task_list(
+    opts: &StartOptions,
+    paths: &Paths,
+    snap: &RwLock<Snapshot>,
+    logs: &LogRegistry,
+    label: &str,
+    tasks: &[Task],
+    env: &BTreeMap<String, String>,
+) -> Result<(), String> {
+    let app = opts.app_name();
+    let cwd = proc::resolve_cwd(opts);
+    // The label this list put in the status, so a concurrent list that finishes
+    // does not clear another task's label.
+    let mut shown: Option<String> = None;
+    for task in tasks {
+        if task.is_empty() {
+            continue;
+        }
+        let name = task
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty());
+        if let Some(name) = name {
+            let name = name.to_string();
+            snap.write().await.current_task = Some(name.clone());
+            shown = Some(name);
+        }
+        let prefix = match name {
+            Some(name) => format!("{label} task {name}"),
+            None => label.to_string(),
+        };
+        for command_line in &task.commands {
+            let line = command_line.trim();
+            if line.is_empty() {
+                continue;
+            }
+            log_internal_line(paths, snap, logs, &app, &format!("{prefix}: {line}")).await;
+            let mut command = proc::shell_command(line);
+            command
+                .current_dir(&cwd)
+                .envs(env)
+                .stdin(std::process::Stdio::null())
+                .kill_on_drop(true);
+            let output = match tokio::time::timeout(TASK_TIMEOUT, command.output()).await {
+                Ok(Ok(output)) => output,
+                Ok(Err(error)) => return Err(format!("cannot run {label} task `{line}`: {error}")),
+                Err(_) => {
+                    return Err(format!(
+                        "{label} task timed out after {}s: {line}",
+                        TASK_TIMEOUT.as_secs()
+                    ))
+                }
+            };
+            for stream in [&output.stdout, &output.stderr] {
+                for row in String::from_utf8_lossy(stream).lines() {
+                    if !row.trim().is_empty() {
+                        log_internal_line(paths, snap, logs, &app, &format!("{prefix}: {row}"))
+                            .await;
+                    }
+                }
+            }
+            if !output.status.success() {
+                return Err(match output.status.code() {
+                    Some(code) => format!("{label} task exited with code {code}: {line}"),
+                    None => format!("{label} task was killed: {line}"),
+                });
+            }
+        }
+    }
+    if let Some(shown) = shown {
+        let mut snap = snap.write().await;
+        if snap.current_task.as_deref() == Some(shown.as_str()) {
+            snap.current_task = None;
+        }
+    }
+    Ok(())
+}
+
+/// Write one `ferrite:` line into the app's error log.
+async fn log_internal_line(
+    paths: &Paths,
+    snap: &RwLock<Snapshot>,
+    logs: &LogRegistry,
+    app: &str,
+    message: &str,
+) {
+    let path = {
+        let snap = snap.read().await;
+        if snap.err_log.as_os_str().is_empty() {
+            paths.logs_dir().join(format!("{app}-error.log"))
+        } else {
+            snap.err_log.clone()
+        }
+    };
+    let line = format!(
+        "{} ferrite: {message}\n",
+        format_date("%Y-%m-%dT%H:%M:%S", &jiff::ZonedDateTime::now())
+    );
+    logs.write(&path, line.as_bytes()).await;
+}
+
 async fn cron_loop(expr: String, tx: mpsc::Sender<Internal>) {
+    cron_ticks(expr, tx, || Internal::CronRestart).await;
+}
+
+async fn cron_task_loop(expr: String, index: usize, tx: mpsc::Sender<Internal>) {
+    cron_ticks(expr, tx, move || Internal::CronTask(index)).await;
+}
+
+/// Sleep until the next match of `expr`, then send one message, forever.
+async fn cron_ticks(expr: String, tx: mpsc::Sender<Internal>, message: impl Fn() -> Internal) {
     let parsed = match CronExpr::parse(&expr) {
         Ok(parsed) => parsed,
         Err(_) => return,
@@ -1632,7 +1896,7 @@ async fn cron_loop(expr: String, tx: mpsc::Sender<Internal>) {
         let wait_ms = (next.timestamp().as_millisecond() - jiff::Timestamp::now().as_millisecond())
             .max(0) as u64;
         tokio::time::sleep(Duration::from_millis(wait_ms)).await;
-        if tx.send(Internal::CronRestart).await.is_err() {
+        if tx.send(message()).await.is_err() {
             return;
         }
     }
@@ -1641,6 +1905,16 @@ async fn cron_loop(expr: String, tx: mpsc::Sender<Internal>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_cron_task_runs_once_at_a_time() {
+        let runs = TaskRuns::default();
+        assert!(runs.begin(1).await);
+        assert!(!runs.begin(1).await, "a second run must wait its turn");
+        assert!(runs.begin(2).await, "other tasks are independent");
+        runs.end(1).await;
+        assert!(runs.begin(1).await, "the next run may start when one ends");
+    }
 
     #[test]
     fn engine_lines_map_to_startup_phases() {

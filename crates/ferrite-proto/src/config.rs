@@ -139,6 +139,105 @@ fn de_args<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
     }
 }
 
+/// A string is one command line; an array holds one command line per entry.
+/// Unlike `de_args`, a string is not split, so `bun run build` stays together.
+fn commands_from_value(v: Value) -> Vec<String> {
+    match v {
+        Value::Null => Vec::new(),
+        Value::String(s) => {
+            if s.trim().is_empty() {
+                Vec::new()
+            } else {
+                vec![s]
+            }
+        }
+        Value::Array(items) => items.into_iter().map(value_to_string).collect(),
+        other => vec![value_to_string(other)],
+    }
+}
+
+fn de_commands<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error> {
+    Ok(commands_from_value(Value::deserialize(d)?))
+}
+
+fn clean_text(value: Value) -> Option<String> {
+    let text = value_to_string(value).trim().to_string();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text)
+    }
+}
+
+/// One task: a name shown in the status, an optional cron schedule and the
+/// commands to run in order.
+fn task_from_value(value: Value, cron: bool) -> Result<Task, String> {
+    match value {
+        Value::Null => Ok(Task::default()),
+        Value::String(_) | Value::Number(_) | Value::Bool(_) => Ok(Task {
+            name: None,
+            schedule: None,
+            commands: commands_from_value(value),
+        }),
+        Value::Object(mut map) => {
+            let name = map.remove("name").and_then(clean_text);
+            let schedule = map.remove("schedule").and_then(clean_text);
+            if schedule.is_some() && !cron {
+                return Err("only `cron_tasks` accept a `schedule`".into());
+            }
+            let mut commands = Vec::new();
+            if let Some(commands_value) = map.remove("commands") {
+                commands = commands_from_value(commands_value);
+            }
+            if let Some(command_value) = map.remove("command") {
+                commands.extend(commands_from_value(command_value));
+            }
+            if let Some(key) = map.keys().next() {
+                return Err(format!(
+                    "task has an unknown key `{key}`; use `name`, `schedule`, `command` or `commands`"
+                ));
+            }
+            Ok(Task {
+                name,
+                schedule,
+                commands,
+            })
+        }
+        Value::Array(_) => Err("a task must be a string or an object".into()),
+    }
+}
+
+/// Accept one task (a string or an object), or a list of tasks. A plain
+/// string is one unnamed task with one command.
+fn tasks_from_value(value: Value, cron: bool) -> Result<Vec<Task>, String> {
+    let tasks = match value {
+        Value::Null => Vec::new(),
+        Value::Array(items) => items
+            .into_iter()
+            .map(|item| task_from_value(item, cron))
+            .collect::<Result<Vec<_>, _>>()?,
+        other => vec![task_from_value(other, cron)?],
+    };
+    if cron {
+        for task in &tasks {
+            let schedule = task.schedule.as_deref().unwrap_or_default();
+            if schedule.is_empty() {
+                return Err("a cron task needs a `schedule`, for example `*/5 * * * *`".into());
+            }
+            crate::cron::CronExpr::parse(schedule)?;
+        }
+    }
+    Ok(tasks)
+}
+
+fn de_tasks<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Task>, D::Error> {
+    tasks_from_value(Value::deserialize(d)?, false).map_err(serde::de::Error::custom)
+}
+
+fn de_cron_tasks<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Task>, D::Error> {
+    tasks_from_value(Value::deserialize(d)?, true).map_err(serde::de::Error::custom)
+}
+
 fn de_env<'de, D: Deserializer<'de>>(d: D) -> Result<BTreeMap<String, String>, D::Error> {
     let raw = BTreeMap::<String, Value>::deserialize(d)?;
     Ok(raw
@@ -298,6 +397,40 @@ pub struct ComposeSpec {
     pub down_args: Vec<String>,
 }
 
+/// One task: pre-start, post-start or cron. `name` is shown in the process
+/// status while the task runs; `schedule` is the cron expression of a
+/// `cron_tasks` entry; `commands` run in order.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Task {
+    pub name: Option<String>,
+    pub schedule: Option<String>,
+    #[serde(deserialize_with = "de_commands")]
+    pub commands: Vec<String>,
+}
+
+impl Task {
+    /// The name to show, or the first command when the task has no name.
+    pub fn label(&self) -> Option<&str> {
+        self.name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .or_else(|| {
+                self.commands
+                    .iter()
+                    .map(String::as_str)
+                    .find(|command| !command.trim().is_empty())
+            })
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.commands
+            .iter()
+            .all(|command| command.trim().is_empty())
+    }
+}
+
 /// Everything needed to launch and supervise an app. Every field is accepted
 /// both as a CLI flag and as an ecosystem key.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -347,6 +480,32 @@ pub struct StartOptions {
     #[serde(deserialize_with = "de_duration")]
     pub listen_timeout: u64,
     pub shutdown_with_message: bool,
+
+    /// Shell tasks run in `cwd` before each start attempt. `pre_start` and
+    /// `preStart` stay as aliases so older files keep working.
+    #[serde(
+        alias = "pre_start",
+        alias = "pre_start_task",
+        alias = "preStart",
+        alias = "preStartTasks",
+        deserialize_with = "de_tasks"
+    )]
+    pub pre_start_tasks: Vec<Task>,
+    /// Tasks run after each start attempt.
+    #[serde(
+        alias = "post_start_tasks",
+        alias = "post_start_task",
+        alias = "postStartTasks",
+        deserialize_with = "de_tasks"
+    )]
+    pub post_tasks: Vec<Task>,
+    /// Tasks run on a cron schedule while the app is managed.
+    #[serde(
+        alias = "cron_task",
+        alias = "cronTasks",
+        deserialize_with = "de_cron_tasks"
+    )]
+    pub cron_tasks: Vec<Task>,
 
     pub watch: Watch,
     #[serde(deserialize_with = "de_args")]
@@ -427,6 +586,9 @@ impl Default for StartOptions {
             wait_ready: false,
             listen_timeout: DEFAULT_LISTEN_TIMEOUT_MS,
             shutdown_with_message: false,
+            pre_start_tasks: Vec::new(),
+            post_tasks: Vec::new(),
+            cron_tasks: Vec::new(),
             watch: Watch::Off,
             ignore_watch: Vec::new(),
             watch_delay: 1000,
@@ -1010,6 +1172,125 @@ mod tests {
         .unwrap();
         assert_eq!(opts.min_uptime, 2000);
         assert_eq!(opts.kill_timeout, 500);
+    }
+
+    #[test]
+    fn pre_start_tasks_accept_names_and_many_commands() {
+        let opts: StartOptions = serde_json::from_value(json!({
+            "script": "a.js",
+            "pre_start_tasks": [
+                "bun install",
+                { "name": "build", "commands": ["bun run lint", "bun run build"] },
+                { "name": "test", "command": "bun test" }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(opts.pre_start_tasks.len(), 3);
+        assert_eq!(opts.pre_start_tasks[0].name, None);
+        assert_eq!(opts.pre_start_tasks[0].commands, vec!["bun install"]);
+        assert_eq!(opts.pre_start_tasks[1].name.as_deref(), Some("build"));
+        assert_eq!(
+            opts.pre_start_tasks[1].commands,
+            vec!["bun run lint", "bun run build"]
+        );
+        assert_eq!(opts.pre_start_tasks[2].label(), Some("test"));
+        assert_eq!(opts.pre_start_tasks[2].commands, vec!["bun test"]);
+
+        let opts: StartOptions = serde_json::from_value(json!({
+            "script": "a.js",
+            "pre_start_tasks": "bun run build"
+        }))
+        .unwrap();
+        assert_eq!(opts.pre_start_tasks[0].commands, vec!["bun run build"]);
+        assert_eq!(opts.pre_start_tasks[0].label(), Some("bun run build"));
+
+        let opts: StartOptions = serde_json::from_value(json!({
+            "script": "a.js",
+            "pre_start_tasks": { "name": "build", "commands": "bun run build" }
+        }))
+        .unwrap();
+        assert_eq!(opts.pre_start_tasks[0].label(), Some("build"));
+        assert!(StartOptions::default().pre_start_tasks.is_empty());
+    }
+
+    #[test]
+    fn a_task_with_an_unknown_key_is_rejected() {
+        let result = serde_json::from_value::<StartOptions>(json!({
+            "script": "a.js",
+            "pre_start_tasks": [{ "name": "build", "run": "bun run build" }]
+        }));
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("unknown key `run`"), "{error}");
+    }
+
+    #[test]
+    fn older_pre_start_keys_still_work() {
+        for key in ["pre_start", "pre_start_task", "preStart", "preStartTasks"] {
+            let opts: StartOptions = serde_json::from_value(json!({
+                "script": "a.js",
+                key: ["bun run build"]
+            }))
+            .unwrap();
+            assert_eq!(
+                opts.pre_start_tasks[0].commands,
+                vec!["bun run build"],
+                "{key}"
+            );
+        }
+    }
+
+    #[test]
+    fn post_tasks_share_the_task_shapes() {
+        let opts: StartOptions = serde_json::from_value(json!({
+            "script": "a.js",
+            "post_tasks": [
+                { "name": "notify", "commands": ["echo done", "echo bye"] },
+                "echo bye"
+            ]
+        }))
+        .unwrap();
+        assert_eq!(opts.post_tasks.len(), 2);
+        assert_eq!(opts.post_tasks[0].label(), Some("notify"));
+        assert_eq!(opts.post_tasks[0].commands.len(), 2);
+        assert_eq!(opts.post_tasks[1].commands, vec!["echo bye"]);
+
+        let error = serde_json::from_value::<StartOptions>(json!({
+            "script": "a.js",
+            "post_tasks": [{ "schedule": "* * * * *", "commands": "echo" }]
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("only `cron_tasks`"), "{error}");
+    }
+
+    #[test]
+    fn cron_tasks_need_a_valid_schedule() {
+        let opts: StartOptions = serde_json::from_value(json!({
+            "script": "a.js",
+            "cron_tasks": [
+                { "name": "backup", "schedule": "*/5 * * * *", "commands": "bun run backup" }
+            ]
+        }))
+        .unwrap();
+        assert_eq!(opts.cron_tasks[0].schedule.as_deref(), Some("*/5 * * * *"));
+        assert_eq!(opts.cron_tasks[0].label(), Some("backup"));
+
+        let error = serde_json::from_value::<StartOptions>(json!({
+            "script": "a.js",
+            "cron_tasks": ["bun run backup"]
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("needs a `schedule`"), "{error}");
+
+        let error = serde_json::from_value::<StartOptions>(json!({
+            "script": "a.js",
+            "cron_tasks": [{ "schedule": "every 5", "commands": "bun run backup" }]
+        }))
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("cron expression"), "{error}");
+        assert!(StartOptions::default().cron_tasks.is_empty());
     }
 
     #[test]

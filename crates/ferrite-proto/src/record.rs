@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{ComposeSpec, ContainerSpec, ExecMode};
+use crate::config::{ComposeSpec, ContainerSpec, ExecMode, Task};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProcStatus {
@@ -122,6 +122,11 @@ pub struct ProcessRecord {
     pub listen_timeout: u64,
     pub wait_ready: bool,
     pub shutdown_with_message: bool,
+    pub pre_start_tasks: Vec<Task>,
+    pub post_tasks: Vec<Task>,
+    pub cron_tasks: Vec<Task>,
+    /// Label of the task that is running now, when one is.
+    pub current_task: Option<String>,
     pub user: Option<String>,
 
     pub exit_code: Option<i32>,

@@ -94,6 +94,10 @@ impl App {
             listen_timeout: opts.listen_timeout,
             wait_ready: opts.wait_ready,
             shutdown_with_message: opts.shutdown_with_message,
+            pre_start_tasks: opts.pre_start_tasks.clone(),
+            post_tasks: opts.post_tasks.clone(),
+            cron_tasks: opts.cron_tasks.clone(),
+            current_task: snap.current_task.clone(),
             user: opts.user.clone(),
             exit_code: snap.exit_code,
             exit_signal: snap.exit_signal.clone(),
@@ -329,6 +333,7 @@ impl Daemon {
             env_display: env.clone(),
             node_cluster,
             int_tx: None,
+            task_runs: Default::default(),
         };
         tokio::spawn(supervisor.run(ctl_rx, internal_tx.clone(), internal_rx));
 

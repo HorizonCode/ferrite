@@ -126,6 +126,22 @@ pub fn resolve_script(opts: &StartOptions, cwd: &Path) -> PathBuf {
     resolve_path(cwd, &opts.script)
 }
 
+/// Build a shell command for one pre-start task line.
+pub fn shell_command(line: &str) -> tokio::process::Command {
+    #[cfg(windows)]
+    {
+        let mut command = tokio::process::Command::new("cmd");
+        command.arg("/C").arg(line);
+        command
+    }
+    #[cfg(not(windows))]
+    {
+        let mut command = tokio::process::Command::new("/bin/sh");
+        command.arg("-c").arg(line);
+        command
+    }
+}
+
 /// True when the app needs the embedded Node wrapper for IPC.
 pub fn uses_ipc(opts: &StartOptions) -> bool {
     opts.exec_mode == ExecMode::Cluster || opts.wait_ready || opts.shutdown_with_message
