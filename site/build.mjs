@@ -230,7 +230,7 @@ function shell({ page, title, body, toc }) {
 <body>
   <header class="topbar">
     <a class="brand" href="index.html">
-      <img src="assets/ferrite-icon-light.svg" alt="" width="24" height="24">
+      <img class="logo-light" src="assets/ferrite-icon-light.svg" alt="" width="24" height="24"><img class="logo-dark" src="assets/ferrite-icon-dark.svg" alt="" width="24" height="24">
       <span>Ferrite docs</span>
     </a>
     <div class="topbar-actions">
