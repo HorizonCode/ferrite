@@ -59,9 +59,7 @@ irm https://raw.githubusercontent.com/HorizonCode/ferrite/refs/heads/main/instal
 Pass options to the Unix script after `sh -s --`, for example
 `curl -fsSL .../install.sh | sh -s -- --yes --prefix "$HOME/.local"`.
 
-Update an installed copy later with `fe upgrade`. It runs the same installer
-against the prefix of the running `fe`; `--check` and `--dry-run` show the
-source and the command first.
+Update an installed copy later with `fe upgrade`; see [Updating](#updating).
 
 ### Unix
 
@@ -89,9 +87,11 @@ for other prefixes alone; add `--service` to remove the init service and
 
 ### Windows
 
-Windows uses PowerShell for the source install (the daemon still needs Unix
-domain sockets, so only the CLI is usable there). It installs the binaries and
+Windows uses PowerShell for the source install. It installs the binaries and
 the logo/icon assets under the Ferrite prefix:
+
+The daemon is not verified on Windows yet; see
+[COMPATIBILITY.md](COMPATIBILITY.md).
 
 ```powershell
 .\install.ps1                         # %LOCALAPPDATA%\Ferrite
@@ -114,6 +114,34 @@ binaries can remove themselves with:
 ```sh
 fe uninstall --self
 fe uninstall --self --purge           # also remove ~/.ferrite
+```
+
+### Updating
+
+`fe upgrade` runs the Unix installer against the prefix of the running `fe`.
+It needs `sh` and network access, and it installs the latest `main` by default:
+
+```sh
+fe upgrade                     # infer the prefix from <prefix>/bin/fe
+fe upgrade --check             # print the version and the source, then stop
+fe upgrade --dry-run           # print the download and the installer command
+fe upgrade --prefix "$HOME/.local"
+fe upgrade --ref v0.4.0        # a branch name, not a tag
+fe upgrade --repo you/ferrite  # a fork
+```
+
+The command downloads `install.sh` from the repository, then runs it with
+`--yes`, `--prefix` and `--no-path`, so your shell profiles stay unchanged.
+The prefix comes from the directory of the running `fe`; run it from elsewhere
+and pass `--prefix`.
+
+The running daemon keeps the old build until it restarts. `fe update` restarts
+it and keeps the process list.
+
+On Windows, `fe upgrade` stops and prints the command to run instead:
+
+```powershell
+irm https://raw.githubusercontent.com/HorizonCode/ferrite/refs/heads/main/install.ps1 | iex
 ```
 
 ## Quick start
@@ -228,7 +256,7 @@ reference. The groups are:
 | Signals & messaging | `sendSignal`, `send`, `attach`, `trigger` |
 | Config | `set`, `get`, `conf`, `unset`, `multiset`, `env` |
 | Ecosystem | `ecosystem` / `init` |
-| Modules / self | `install`, `uninstall` (module or `--self`), `module:generate`, `publish`, `package` |
+| Modules / self | `install`, `uninstall` (module or `--self`), `module:generate`, `publish`, `package`, `upgrade` |
 | Extras | `web`, `serve`, `deploy`, `update`, `completion` |
 
 ## Migrating from PM2

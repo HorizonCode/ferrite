@@ -224,13 +224,16 @@ See [Deploy](deploy.md).
 
 ## Updates
 
-- `fe upgrade` downloads the install script from the repository and runs it
-  against the prefix of the running `fe`.
+- `fe upgrade` downloads `install.sh` from the repository and runs it with
+  `--yes --prefix <prefix> --no-path` against the prefix of the running `fe`.
 - `fe upgrade --check` prints the version and the source, and `--dry-run`
   prints the installer command without running it.
-- `--ref` picks a branch or tag. `--prefix` overrides the install prefix.
+- `--ref` picks a branch (the script comes from `refs/heads/<ref>`). `--prefix`
+  overrides the install prefix, and `--repo` another repository.
+- On Windows, `fe upgrade` stops and prints the `install.ps1` command instead.
 
-The running daemon keeps the old build until it restarts.
+The running daemon keeps the old build until it restarts; `fe update` restarts
+it and keeps the process list.
 
 ## Modules
 

@@ -1199,6 +1199,21 @@ Options:
   -h, --help                   Print help
 ```
 
+`fe upgrade` downloads `install.sh` from the repository and runs it with
+`--yes --prefix <prefix> --no-path`, so shell profiles are left alone. The
+prefix is the parent of the `bin` directory that holds the running `fe`; when
+`fe` sits anywhere else, pass `--prefix`. It needs `sh` and network access.
+
+`--check` prints the current version and the source page, `--dry-run` prints
+the download URL and the installer command. `--ref` selects a branch: the
+script comes from `refs/heads/<ref>`, so tags do not work. `--repo` installs
+from a fork.
+
+After the install the command prints the new `fe --version`. A running daemon
+keeps the old build until it restarts; `fe update` restarts it and keeps the
+process list. On Windows, `fe upgrade` stops and prints the `install.ps1`
+command to run instead.
+
 ## fe completion
 
 ```
