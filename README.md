@@ -38,9 +38,30 @@ reboots and speaks PM2's ecosystem-file format.
 Source builds need Rust 1.89+ and Cargo. The daemon runs on macOS, Linux and
 FreeBSD; Windows supports the CLI only.
 
+### One line from the repository
+
+The installer downloads the repository, builds it, and puts `fe` on PATH. It
+installs Rust with rustup when Cargo is missing, and builds the dashboard when
+npm is present.
+
+macOS, Linux and FreeBSD:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/HorizonCode/ferrite/refs/heads/main/install.sh | sh
+```
+
+Windows PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/HorizonCode/ferrite/refs/heads/main/install.ps1 | iex
+```
+
+Pass options to the Unix script after `sh -s --`, for example
+`curl -fsSL .../install.sh | sh -s -- --yes --prefix "$HOME/.local"`.
+
 ### Unix
 
-From source (the web UI bundle is committed, so npm is not required):
+From a checkout:
 
 ```sh
 ./install.sh                         # interactive install
