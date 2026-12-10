@@ -122,10 +122,12 @@ jobs:
             echo "no assets were collected" >&2
             exit 1
           fi
-          if gh release upload "$tag" "${files[@]}" --clobber; then
+          # This job has no checkout, so name the repository explicitly.
+          repo="${GITHUB_REPOSITORY:?GITHUB_REPOSITORY is not set}"
+          if gh release upload "$tag" "${files[@]}" --repo "$repo" --clobber; then
             echo "uploaded ${#files[@]} asset(s) to release $tag"
           else
             echo "no release for $tag yet; creating it with the assets"
             gh release create "$tag" "${files[@]}" \
-              --title "$tag" --generate-notes --verify-tag
+              --repo "$repo" --title "$tag" --generate-notes --verify-tag
           fi
