@@ -12,9 +12,9 @@ use ferrite_proto::events::Subscription;
 use ferrite_proto::framing::{read_frame, write_frame};
 use ferrite_proto::lock::FileLock;
 use ferrite_proto::paths::Paths;
-use ferrite_proto::rpc::{Request, Response};
 #[cfg(not(unix))]
 use ferrite_proto::rpc::Reply;
+use ferrite_proto::rpc::{Request, Response};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 #[cfg(unix)]
@@ -143,7 +143,9 @@ where
         let _ = write_frame(stream, &Response::err(0, "invalid daemon token")).await;
         return false;
     }
-    write_frame(stream, &Response::ok(0, Reply::Ok)).await.is_ok()
+    write_frame(stream, &Response::ok(0, Reply::Ok))
+        .await
+        .is_ok()
 }
 
 pub async fn run() -> Result<()> {

@@ -18,11 +18,7 @@ impl FileLock {
             std::fs::create_dir_all(parent)?;
         }
         let mut options = OpenOptions::new();
-        options
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true);
+        options.create(true).truncate(false).read(true).write(true);
         #[cfg(not(unix))]
         {
             use std::os::windows::fs::OpenOptionsExt;

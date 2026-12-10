@@ -12,10 +12,10 @@ use ferrite_proto::framing::{read_frame, write_frame};
 use ferrite_proto::paths::Paths;
 use ferrite_proto::rpc::{Command, Reply, Request, Response};
 use ferrite_proto::{ProcessRecord, StartOptions, VERSION};
-#[cfg(unix)]
-use tokio::net::UnixStream;
 #[cfg(not(unix))]
 use tokio::net::TcpStream;
+#[cfg(unix)]
+use tokio::net::UnixStream;
 
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
@@ -366,9 +366,9 @@ async fn open(paths: &Paths, events: bool) -> Result<Conn> {
             .await?
             .ok_or_else(|| anyhow!("the ferrite daemon closed the connection"))?;
         if !reply.ok {
-            return Err(anyhow!(reply
-                .error
-                .unwrap_or_else(|| "the ferrite daemon refused the connection".into())));
+            return Err(anyhow!(reply.error.unwrap_or_else(|| {
+                "the ferrite daemon refused the connection".into()
+            })));
         }
         Ok(stream)
     }
@@ -383,7 +383,9 @@ async fn probe_rpc(paths: &Paths) -> bool {
     #[cfg(not(unix))]
     {
         match Endpoint::load(&paths.endpoint_file()) {
-            Ok(endpoint) => TcpStream::connect((LOOPBACK, endpoint.rpc_port)).await.is_ok(),
+            Ok(endpoint) => TcpStream::connect((LOOPBACK, endpoint.rpc_port))
+                .await
+                .is_ok(),
             Err(_) => false,
         }
     }
