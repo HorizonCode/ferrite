@@ -1,6 +1,9 @@
 //! Embedded text assets: the cluster/IPC wrapper and file templates.
 
 pub const WRAPPER: &str = include_str!("../assets/wrapper.js");
+/// Bun cluster preload that routes `http.Server.listen()` through a shared
+/// `net` server, so every worker serves the same HTTP port.
+pub const HTTP_SHARE: &str = include_str!("../assets/http_share.js");
 pub const ECOSYSTEM_JS: &str = include_str!("../assets/ecosystem.config.js");
 pub const ECOSYSTEM_JSON: &str = include_str!("../assets/ecosystem.config.json");
 pub const MODULE_INDEX_JS: &str = include_str!("../assets/module_index.js");
@@ -50,6 +53,22 @@ mod tests {
             .iter()
             .any(|(name, _, _)| { name.starts_with("assets/") && name.ends_with(".css") }));
         assert!(web_asset("missing-file.js").is_none());
+    }
+
+    #[test]
+    fn http_share_patches_bun_http_only() {
+        assert!(HTTP_SHARE.contains("http.createServer"));
+        assert!(HTTP_SHARE.contains("net.createServer"));
+        assert!(HTTP_SHARE.contains("emit('connection'"));
+        assert!(
+            !HTTP_SHARE.contains("is_tls"),
+            "the preload must not depend on Bun's private TLS marker"
+        );
+        assert!(
+            HTTP_SHARE.contains("uninstall"),
+            "https servers must get the real listen back"
+        );
+        assert!(!HTTP_SHARE.contains("Server.prototype.listen ="));
     }
 
     #[test]

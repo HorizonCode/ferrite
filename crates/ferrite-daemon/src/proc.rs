@@ -281,13 +281,23 @@ pub fn plan_launch(
     if let Some(interp) = interpreter {
         // The wrapper is a Unix helper (`fe-runtime`).
         if cfg!(unix) && needs_wrapper && has_wrapper(interp) {
-            let config = serde_json::json!({
+            let mut config = serde_json::json!({
                 "mode": if opts.exec_mode.is_cluster() { "cluster" } else { "fork" },
                 "instances": instances,
                 "killTimeout": opts.kill_timeout,
                 "listenTimeout": opts.listen_timeout,
                 "shutdownWithMessage": opts.shutdown_with_message,
             });
+            // Bun cluster workers get the HTTP port-sharing preload. It only
+            // changes apps that listen with node:http.
+            if is_bun_interpreter(interp) && opts.exec_mode.is_cluster() {
+                let preload = wrapper
+                    .parent()
+                    .unwrap_or_else(|| Path::new("."))
+                    .join("http_share.js");
+                config["preload"] =
+                    serde_json::Value::String(preload.to_string_lossy().to_string());
+            }
             return Launch::Wrapper {
                 interpreter: interp.to_string(),
                 wrapper: wrapper.to_path_buf(),
@@ -704,6 +714,10 @@ mod tests {
                 assert!(wrapper.ends_with("wrapper.js"));
                 assert_eq!(config["mode"], "cluster");
                 assert_eq!(config["instances"], 2);
+                assert!(
+                    config.get("preload").is_none(),
+                    "the HTTP port-sharing preload is Bun only"
+                );
             }
             other => panic!("expected the wrapper, got {other:?}"),
         }
@@ -724,6 +738,23 @@ mod tests {
                 assert_eq!(interpreter, "bun");
                 assert!(wrapper.ends_with("wrapper.js"));
                 assert_eq!(config["instances"], 3);
+                let preload = config["preload"].as_str().expect("bun cluster sets a preload");
+                assert!(preload.ends_with("http_share.js"));
+                assert!(preload.starts_with("/tmp/"), "the preload sits beside the wrapper");
+            }
+            other => panic!("expected the wrapper, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bun_fork_has_no_http_preload() {
+        let mut opts = StartOptions::new("app.ts");
+        opts.wait_ready = true;
+        let launch = plan_launch(&opts, Some("bun"), Path::new("/tmp/wrapper.js"), 1);
+        match launch {
+            Launch::Wrapper { config, .. } => {
+                assert_eq!(config["mode"], "fork");
+                assert!(config.get("preload").is_none());
             }
             other => panic!("expected the wrapper, got {other:?}"),
         }

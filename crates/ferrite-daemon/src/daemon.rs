@@ -808,6 +808,8 @@ fn write_wrapper(path: &Path) {
         let _ = std::fs::remove_file(parent.join(legacy));
     }
     let _ = std::fs::write(path, ferrite_assets::WRAPPER);
+    // The preload sits beside the wrapper; Bun cluster apps load it by path.
+    let _ = std::fs::write(parent.join("http_share.js"), ferrite_assets::HTTP_SHARE);
 }
 
 async fn apply_sample(app: &App, cpu: f64, mem: u64) {

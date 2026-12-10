@@ -94,6 +94,11 @@ if (cfg.mode === 'cluster') {
     args: scriptArgs,
     silent: false,
   };
+  // Bun can share one HTTP port between workers through a shared net server.
+  // The preload is a Bun-only flag; Ferrite only sets it for Bun cluster apps.
+  if (isBun && typeof cfg.preload === 'string' && cfg.preload) {
+    settings.execArgv = ['--preload', cfg.preload];
+  }
   cluster.setupPrimary(settings);
 
   let replySeq = 0;
