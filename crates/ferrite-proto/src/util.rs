@@ -350,6 +350,17 @@ pub fn package_version(script: &Path, cwd: &Path) -> Option<String> {
     None
 }
 
+/// Local clock time for an epoch-millisecond instant, e.g. `12:03:45`.
+pub fn format_clock(ms: i64) -> String {
+    match jiff::Timestamp::from_millisecond(ms) {
+        Ok(timestamp) => format_date(
+            "HH:mm:ss",
+            &timestamp.to_zoned_datetime(jiff::tz::TimeZone::system()),
+        ),
+        Err(_) => String::new(),
+    }
+}
+
 /// Format a date using PM2's `log_date_format` tokens.
 ///
 /// The PM2 tokens are translated to `strftime` directives, so a format that

@@ -153,6 +153,15 @@ fn wrap_value(value: &str, width: usize) -> Vec<String> {
     lines
 }
 
+/// Short wait until the next automatic restart, e.g. `800ms` or `2s`.
+fn format_countdown(ms: u64) -> String {
+    if ms < 1000 {
+        format!("{ms}ms")
+    } else {
+        format!("{}s", (ms + 500) / 1000)
+    }
+}
+
 pub(crate) fn format_uptime(ms: u64) -> String {
     if ms == 0 {
         return "—".to_string();
@@ -890,6 +899,17 @@ pub fn describe(records: &[ProcessRecord], color: bool) {
         }
         push!("restarts", record.restart_count.to_string());
         push!("unstable restarts", record.unstable_restarts.to_string());
+        if let Some(at) = record.next_restart_at {
+            let left = (at - ferrite_proto::util::now_ms()).max(0) as u64;
+            push!(
+                "next restart",
+                format!(
+                    "in {} ({})",
+                    format_countdown(left),
+                    ferrite_proto::util::format_clock(at)
+                ),
+            );
+        }
         push!("uptime", format_uptime(record.uptime));
         push!("cpu", format!("{:.1}%", record.cpu));
         push!("memory", format_memory(record.memory));

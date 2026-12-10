@@ -46,8 +46,10 @@ See [Commands](commands.md) for every command and flag.
 - `autorestart` starts the app again when it exits.
 - `max_restarts` and `min_uptime` stop a crash loop. An app that dies too often
   too fast is marked unstable.
-- `restart_delay` waits before the next start. `exp_backoff_restart_delay`
-  doubles the delay up to 15 seconds.
+- `restart_delay` waits before the next start. It defaults to 1000 ms, so a
+  crash loop cannot flood the logs; set `0` to restart at once.
+  `exp_backoff_restart_delay` doubles the delay up to 15 seconds. While a
+  restart waits, `fe describe` shows the next restart time and the countdown.
 - `stop_exit_codes` treats these exit codes as a clean stop.
 - `max_memory_restart` restarts the app when its memory passes the limit
   (`300M`, `1G`).

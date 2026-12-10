@@ -15,6 +15,9 @@ use crate::util::{available_cpus, default_log_name, parse_memory, shell_split};
 pub const DEFAULT_NAMESPACE: &str = "default";
 pub const DEFAULT_MAX_RESTARTS: u32 = 16;
 pub const DEFAULT_MIN_UPTIME_MS: u64 = 1000;
+/// Wait before an automatic restart. PM2 defaults to 0, which lets a crash
+/// loop flood the logs; Ferrite waits a second unless the user sets a value.
+pub const DEFAULT_RESTART_DELAY_MS: u64 = 1000;
 pub const DEFAULT_KILL_TIMEOUT_MS: u64 = 1600;
 pub const DEFAULT_LISTEN_TIMEOUT_MS: u64 = 3000;
 
@@ -573,7 +576,7 @@ impl Default for StartOptions {
             autorestart: true,
             max_restarts: DEFAULT_MAX_RESTARTS,
             min_uptime: DEFAULT_MIN_UPTIME_MS,
-            restart_delay: 0,
+            restart_delay: DEFAULT_RESTART_DELAY_MS,
             exp_backoff_restart_delay: None,
             stop_exit_codes: Vec::new(),
             max_memory_restart: None,
@@ -1303,6 +1306,21 @@ mod tests {
         .unwrap();
         let warnings = opts.normalize();
         assert_eq!(warnings, vec!["unknown option `totally_unknown` ignored"]);
+    }
+
+    #[test]
+    fn restart_delay_defaults_to_one_second() {
+        assert_eq!(
+            StartOptions::new("a.js").restart_delay,
+            DEFAULT_RESTART_DELAY_MS
+        );
+        // An ecosystem entry that does not name the key gets the default too.
+        let opts: StartOptions = serde_json::from_str(r#"{"script":"a.js"}"#).unwrap();
+        assert_eq!(opts.restart_delay, DEFAULT_RESTART_DELAY_MS);
+        // An explicit value wins; 0 means restart at once.
+        let opts: StartOptions =
+            serde_json::from_str(r#"{"script":"a.js","restart_delay":0}"#).unwrap();
+        assert_eq!(opts.restart_delay, 0);
     }
 
     #[test]

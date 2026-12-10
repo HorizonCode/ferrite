@@ -85,6 +85,8 @@ pub struct ProcessRecord {
     pub status: ProcStatus,
     pub restart_count: u32,
     pub unstable_restarts: u32,
+    /// Epoch milliseconds of the next automatic restart, while one is pending.
+    pub next_restart_at: Option<i64>,
     pub created_at: i64,
     pub uptime: u64,
     pub cpu: f64,
@@ -201,6 +203,7 @@ mod tests {
         for field in [
             "restart_count",
             "unstable_restarts",
+            "next_restart_at",
             "created_at",
             "uptime",
             "cpu",

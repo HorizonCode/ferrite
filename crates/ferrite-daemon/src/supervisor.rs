@@ -122,6 +122,8 @@ pub struct Snapshot {
     pub pids: Vec<u32>,
     pub restart_count: u32,
     pub unstable_restarts: u32,
+    /// Epoch milliseconds of the next automatic start, while one is pending.
+    pub next_restart_at: Option<i64>,
     pub created_at: i64,
     pub started_at: Option<Instant>,
     pub cpu: f64,
@@ -153,6 +155,7 @@ impl Default for Snapshot {
             pids: Vec::new(),
             restart_count: 0,
             unstable_restarts: 0,
+            next_restart_at: None,
             created_at: now_ms(),
             started_at: None,
             cpu: 0.0,
@@ -653,6 +656,7 @@ impl Supervisor {
                             let mut snap = self.snap.write().await;
                             snap.restart_count = 0;
                             snap.unstable_restarts = 0;
+                            snap.next_restart_at = None;
                             snap.created_at = now_ms();
                             snap.exit_code = None;
                             snap.exit_signal = None;
@@ -842,6 +846,7 @@ impl Supervisor {
         let uptime_ms = uptime.as_millis() as u64;
         let exit_code = code.unwrap_or(-1);
         if !self.opts.autorestart || self.opts.stop_exit_codes.contains(&exit_code) {
+            self.snap.write().await.next_restart_at = None;
             self.set_status(ProcStatus::Stopped, None).await;
             self.event(
                 "stop",
@@ -859,6 +864,7 @@ impl Supervisor {
         }
         let unstable_count = self.snap.read().await.unstable_restarts;
         if unstable_count > self.opts.max_restarts {
+            self.snap.write().await.next_restart_at = None;
             self.set_status(ProcStatus::Errored, None).await;
             self.log_internal(&format!(
                 "app exceeded max_restarts ({}), not restarting",
@@ -895,9 +901,14 @@ impl Supervisor {
             }
         };
 
-        self.snap.write().await.restart_count += 1;
+        let wait = delay.max(1);
+        {
+            let mut snap = self.snap.write().await;
+            snap.restart_count += 1;
+            snap.next_restart_at = Some(now_ms() + wait as i64);
+        }
         self.event("restart", None, code, None, None);
-        *next_start = Some(Instant::now() + Duration::from_millis(delay.max(1)));
+        *next_start = Some(Instant::now() + Duration::from_millis(wait));
         self.set_status(ProcStatus::Launching, None).await;
     }
 
@@ -1100,6 +1111,8 @@ impl Supervisor {
         if !running.is_empty() {
             return;
         }
+        // The wait for an automatic restart is over once a start begins.
+        self.snap.write().await.next_restart_at = None;
         // A Node cluster app is one wrapper primary that forks all workers.
         let instances = if self.opts.is_container() {
             self.opts.containers.len()

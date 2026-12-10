@@ -16,7 +16,7 @@ rejected with an error.
 | `list`, `jlist`, `prettylist`, `describe` | supported | The record contains every field from the specification, plus metrics history. |
 | Graceful stop (`SIGINT`, `kill_timeout`, then `SIGKILL`) | supported | Whole process group is signalled (`setsid` per app). |
 | `treekill` | supported | `--no-treekill` signals only the direct child. |
-| Restart policy (`autorestart`, `max_restarts`, `min_uptime`, `restart_delay`) | supported | Unstable restarts are counted; `max_restarts` is applied to them like PM2. |
+| Restart policy (`autorestart`, `max_restarts`, `min_uptime`, `restart_delay`) | supported | Unstable restarts are counted; `max_restarts` is applied to them like PM2. `restart_delay` defaults to 1000 ms (PM2 uses 0) so a crash loop cannot flood the logs; pass `0` for PM2's immediate restart. `fe describe` shows the pending restart time. |
 | `exp_backoff_restart_delay` | supported | Delay doubles, capped at 15 s, reset after 30 s of uptime. |
 | `stop_exit_codes` | supported | An exit code in the list means "stopped", not "crashed". |
 | `cron_restart` | supported | Five-field cron, local time. |

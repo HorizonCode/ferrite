@@ -56,6 +56,7 @@ impl App {
             status: snap.status,
             restart_count: snap.restart_count,
             unstable_restarts: snap.unstable_restarts,
+            next_restart_at: snap.next_restart_at,
             created_at: snap.created_at,
             uptime,
             cpu: snap.cpu,

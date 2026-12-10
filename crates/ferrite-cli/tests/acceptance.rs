@@ -503,6 +503,33 @@ fn crash_loop_ends_errored() {
 }
 
 #[test]
+fn describe_shows_the_next_restart_time() {
+    let sandbox = Sandbox::new("next-restart");
+    sandbox.write_script("crash.sh", "#!/bin/bash\nexit 3\n");
+    sandbox.fe_ok(&[
+        "start",
+        "crash.sh",
+        "--max-restarts",
+        "100",
+        "--min-uptime",
+        "5s",
+    ]);
+
+    // The default delay is one second, so a pending restart is easy to catch.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut output = String::new();
+    while Instant::now() < deadline {
+        output = sandbox.fe_ok(&["describe", "crash"]);
+        if output.contains("next restart") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(output.contains("next restart"), "{output}");
+    assert!(output.contains("in "), "{output}");
+}
+
+#[test]
 fn save_and_resurrect_across_daemon_restart() {
     let sandbox = Sandbox::new("resurrect");
     sandbox.write_script("worker.sh", "#!/bin/bash\nwhile true; do sleep 1; done\n");
