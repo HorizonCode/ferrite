@@ -516,8 +516,14 @@ if [ -z "$PREFIX" ]; then
         fi
         ask_value "Install prefix" "$_default_prefix"
         PREFIX=$(expand_path "$REPLY")
-    else
+    elif [ "$(id -u)" -eq 0 ] || { [ -d /usr/local/bin ] && [ -w /usr/local/bin ]; }; then
+        # Piped from the web there is no prompt. Use the system prefix only
+        # when this user can write it.
         PREFIX=/usr/local
+    else
+        PREFIX="$HOME/.local"
+        printf 'install: /usr/local/bin is not writable; installing for your user in %s.\n' "$PREFIX"
+        printf 'install: run with sudo, or pass --prefix /usr/local for a system install.\n'
     fi
 else
     PREFIX=$(expand_path "$PREFIX")

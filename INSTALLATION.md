@@ -35,8 +35,11 @@ The installer downloads the repository, builds the release binaries, copies
 them to a prefix and puts that prefix on PATH. It installs Rust with rustup when
 Cargo is missing, and builds the dashboard when npm is present.
 
-To pass options to the Unix installer, add `sh -s --`, for example
-`curl -fsSL .../install.sh | sh -s -- --yes --prefix "$HOME/.local"`.
+Piped from the web there is no prompt. A root user installs to `/usr/local`.
+Any other user installs to `~/.local` when `/usr/local/bin` is not writable, so
+the command needs no `sudo`. To force a system install, run
+`curl -fsSL .../install.sh | sudo sh`, or pass options after `sh -s --`, for
+example `curl -fsSL .../install.sh | sh -s -- --yes --prefix /usr/local`.
 
 ## Unix source install
 
