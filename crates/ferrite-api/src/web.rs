@@ -521,9 +521,10 @@ async fn run_setup_action(action: &str, only: &[String]) -> Result<()> {
 
 /// The `fe` binary next to `fe-daemon`, or the first one on PATH.
 fn cli_binary() -> Option<PathBuf> {
+    let name = if cfg!(windows) { "fe.exe" } else { "fe" };
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let candidate = dir.join("fe");
+            let candidate = dir.join(name);
             if candidate.is_file() {
                 return Some(candidate);
             }
@@ -531,7 +532,7 @@ fn cli_binary() -> Option<PathBuf> {
     }
     std::env::var_os("PATH").and_then(|path| {
         std::env::split_paths(&path)
-            .map(|dir| dir.join("fe"))
+            .map(|dir| dir.join(name))
             .find(|candidate| candidate.is_file())
     })
 }

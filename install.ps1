@@ -1,6 +1,6 @@
 # Install Ferrite (fe, fe-daemon, fe-runtime) on Windows.
-# The process-manager daemon currently requires Unix sockets, so Windows is
-# CLI-only; this script installs the binaries and adds them to PATH.
+# The daemon runs on Windows over loopback TCP; this script installs the
+# binaries, the uninstaller and the PATH entry.
 #
 # The script can also be piped from the web. When it does not sit inside a
 # checkout, it downloads the repository first:
@@ -98,14 +98,19 @@ try {
         }
     }
 
+    $uninstallSource = Join-Path $root "uninstall.ps1"
+    $uninstallPath = Join-Path $Prefix "uninstall.ps1"
+    if (Test-Path $uninstallSource) {
+        Copy-Item -Force $uninstallSource $uninstallPath
+    }
+
     & (Join-Path $BinDir "fe.exe") --version
-    Write-Warning "Ferrite's daemon requires Unix domain sockets; process management is not available on Windows yet."
     Write-Host ""
     Write-Host "Uninstall with:"
-    if (Test-Path (Join-Path $root "uninstall.ps1")) {
-        Write-Host "  .\uninstall.ps1 -Prefix `"$Prefix`"$(if ($System) { ' -System' })"
+    if (Test-Path $uninstallPath) {
+        Write-Host "  powershell -File `"$uninstallPath`"$(if ($System) { ' -System' })"
     } else {
-        Write-Host "  uninstall.ps1 from a checkout, or remove $Prefix by hand."
+        Write-Host "  remove $Prefix and its PATH entry by hand."
     }
 } finally {
     if ($temp) {

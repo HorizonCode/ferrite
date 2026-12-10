@@ -124,7 +124,8 @@ impl LogSink {
         if tokio::fs::rename(&self.path, &rotated).await.is_err() {
             return;
         }
-        if rot.compress {
+        // Windows has no gzip; rotated files stay as they are.
+        if rot.compress && crate::proc::which("gzip").is_some() {
             let path = rotated.clone();
             tokio::spawn(async move {
                 let mut cmd = tokio::process::Command::new("gzip");

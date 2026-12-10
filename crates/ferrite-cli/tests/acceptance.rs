@@ -159,6 +159,16 @@ impl Drop for Sandbox {
     }
 }
 
+/// Tests that need the Unix Node wrapper, or a POSIX-only fake binary, skip
+/// on Windows; COMPATIBILITY.md lists what Windows does not support.
+fn skip_on_windows(test: &str) -> bool {
+    if cfg!(windows) {
+        eprintln!("skip {test}: not available on Windows");
+        return true;
+    }
+    false
+}
+
 fn status_of(records: &[serde_json::Value], index: usize) -> String {
     records
         .get(index)
@@ -209,6 +219,16 @@ fn start_crash_restart_stop_delete() {
     #[cfg(unix)]
     unsafe {
         libc::kill(pid, libc::SIGKILL);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut command = Command::new("taskkill");
+        command.args(["/F", "/T", "/PID", &pid.to_string()]);
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+        let status = command.status().expect("taskkill");
+        assert!(status.success(), "taskkill {pid} failed");
     }
 
     let records = sandbox.wait_for("automatic restart", |r| {
@@ -316,8 +336,17 @@ fn post_start_tasks_run_after_the_app_starts() {
             .unwrap_or(false)
     });
     let order = std::fs::read_to_string(sandbox.work.join("order.txt")).unwrap_or_default();
-    let lines: Vec<&str> = order.lines().collect();
-    assert_eq!(lines, vec!["started", "post"], "{order}");
+    // `cmd` echoes the space before `>>`, so trim line ends.
+    let lines: Vec<&str> = order.lines().map(str::trim_end).collect();
+    if cfg!(windows) {
+        // Git bash takes a moment to start, so the post task can win the race
+        // with the app's first line; both lines must still be present once.
+        let mut sorted = lines.clone();
+        sorted.sort();
+        assert_eq!(sorted, vec!["post", "started"], "{order}");
+    } else {
+        assert_eq!(lines, vec!["started", "post"], "{order}");
+    }
     let records = sandbox.jlist();
     assert_eq!(status_of(&records, 0), "online");
     let err_log = records[0]["err_log_path"].as_str().unwrap_or_default();
@@ -494,7 +523,7 @@ fn save_and_resurrect_across_daemon_restart() {
 
 #[test]
 fn cluster_scale_trigger_and_save() {
-    if !node_available() {
+    if !node_available() || skip_on_windows("cluster mode") {
         eprintln!("skipping cluster test: node is not installed");
         return;
     }
@@ -547,7 +576,7 @@ fn cluster_scale_trigger_and_save() {
 
 #[test]
 fn attach_broadcasts_input_to_cluster_workers() {
-    if !node_available() {
+    if !node_available() || skip_on_windows("cluster attach") {
         eprintln!("skipping cluster attach test: node is not installed");
         return;
     }
@@ -610,7 +639,7 @@ fn attach_broadcasts_input_to_cluster_workers() {
 
 #[test]
 fn graceful_reload_uses_shutdown_message_protocol() {
-    if !node_available() {
+    if !node_available() || skip_on_windows("graceful reload") {
         eprintln!("skipping graceful reload test: node is not installed");
         return;
     }
@@ -672,7 +701,7 @@ fn graceful_reload_uses_shutdown_message_protocol() {
 
 #[test]
 fn graceful_reload_uses_shutdown_message_protocol_in_fork_mode() {
-    if !node_available() {
+    if !node_available() || skip_on_windows("graceful reload in fork mode") {
         eprintln!("skipping graceful reload test: node is not installed");
         return;
     }
@@ -731,7 +760,17 @@ fn graceful_reload_uses_shutdown_message_protocol_in_fork_mode() {
 #[test]
 fn imports_a_pm2_home_with_logs() {
     let sandbox = Sandbox::new("pm2-import");
-    let script = sandbox.write_script("saved.sh", "#!/bin/bash\nwhile true; do sleep 1; done\n");
+    // A directly executed `.sh` needs a POSIX kernel; Windows uses node.
+    let (script_name, script_body, interpreter) = if cfg!(windows) {
+        ("saved.js", "setInterval(() => {}, 1000);\n", "node")
+    } else {
+        (
+            "saved.sh",
+            "#!/bin/bash\nwhile true; do sleep 1; done\n",
+            "none",
+        )
+    };
+    let script = sandbox.write_script(script_name, script_body);
     let pm2_home = sandbox.work.join("pm2");
     let logs = pm2_home.join("logs");
     std::fs::create_dir_all(&logs).unwrap();
@@ -742,7 +781,7 @@ fn imports_a_pm2_home_with_logs() {
         "name": "saved",
         "pm_exec_path": script.to_string_lossy(),
         "pm_cwd": sandbox.work.to_string_lossy(),
-        "exec_interpreter": "none",
+        "exec_interpreter": interpreter,
         "exec_mode": "fork",
         "instances": 1,
         "env": {"FROM_PM2": "yes", "pm_id": 0, "PM2_HOME": "/tmp/pm2"},
@@ -859,6 +898,9 @@ fn pm2_import_dry_run_reports_without_starting() {
 
 #[test]
 fn pm2_import_maps_cluster_logs_per_instance() {
+    if skip_on_windows("PM2 cluster log import") {
+        return;
+    }
     let sandbox = Sandbox::new("pm2-cluster");
     let script = sandbox.write_script("cluster.sh", "#!/bin/bash\nwhile true; do sleep 1; done\n");
     let pm2_home = sandbox.work.join("pm2");
@@ -1021,6 +1063,9 @@ fn list_json_and_jlist_include_spec_fields() {
 
 #[test]
 fn import_containers_dry_run_reads_the_engine() {
+    if skip_on_windows("fake container engine") {
+        return;
+    }
     let sandbox = Sandbox::new("import-containers");
     let inspect = sandbox.work.join("inspect.json");
     std::fs::write(
@@ -1281,6 +1326,9 @@ fn takeover_failed_autostart_install_keeps_pm2_entry() {
 
 #[test]
 fn takeover_without_pm2_autostart_skips_unstartup() {
+    if skip_on_windows("fake pm2 shim") {
+        return;
+    }
     let sandbox = Sandbox::new("takeover-no-boot");
     let Some(fixture) = takeover_fixture(&sandbox, false) else {
         return;
@@ -1331,6 +1379,14 @@ fn upgrade_check_and_dry_run_name_the_source() {
         "{output}"
     );
 
+    if cfg!(windows) {
+        // Windows installs from install.ps1, so `fe upgrade` points there.
+        let output = sandbox.fe(&["upgrade", "--dry-run"]);
+        assert!(!output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("install.ps1"), "{stderr}");
+        return;
+    }
     let output = sandbox.fe_ok(&[
         "upgrade",
         "--dry-run",

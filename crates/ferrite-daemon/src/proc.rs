@@ -13,31 +13,85 @@ use ferrite_proto::config::{ExecMode, StartOptions};
 use ferrite_proto::paths::Paths;
 use ferrite_proto::util::{expand_tilde, resolve_path};
 
+/// Suffixes tried on PATH. Windows tools installed by npm are `.cmd` shims,
+/// and CreateProcess alone never finds them.
+fn path_extensions() -> &'static [&'static str] {
+    #[cfg(windows)]
+    {
+        &["", ".exe", ".cmd", ".bat", ".com"]
+    }
+    #[cfg(not(windows))]
+    {
+        &[""]
+    }
+}
+
 /// Locate a program on PATH (or an explicit relative/absolute path).
 pub fn which(program: &str) -> Option<PathBuf> {
     let p = Path::new(program);
-    if p.is_absolute() || program.contains('/') {
-        return if p.is_file() {
-            Some(p.to_path_buf())
-        } else {
-            None
-        };
+    let has_separator = program.contains('/') || (cfg!(windows) && program.contains('\\'));
+    if p.is_absolute() || has_separator {
+        if p.is_file() {
+            return Some(p.to_path_buf());
+        }
+        return None;
     }
     let path = std::env::var_os("PATH")?;
     for dir in std::env::split_paths(&path) {
-        let candidate = dir.join(program);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        #[cfg(windows)]
-        {
-            let exe = dir.join(format!("{program}.exe"));
-            if exe.is_file() {
-                return Some(exe);
+        for extension in path_extensions() {
+            let candidate = dir.join(format!("{program}{extension}"));
+            if candidate.is_file() {
+                return Some(candidate);
             }
         }
     }
     None
+}
+
+/// A POSIX shell that can run a Windows-path script. `C:\Windows\System32\bash.exe`
+/// is the WSL launcher and the WindowsApps `bash.exe` is a Store stub; both fail
+/// on a local script, so skip them and look for Git for Windows.
+#[cfg(windows)]
+fn posix_shell() -> Option<String> {
+    let git_bash = |root: &std::ffi::OsStr| Path::new(root).join("Git\\bin\\bash.exe");
+    for key in ["ProgramFiles", "ProgramW6432"] {
+        if let Some(root) = std::env::var_os(key) {
+            let candidate = git_bash(&root);
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().to_string());
+            }
+        }
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let candidate = Path::new(&local).join("Programs\\Git\\bin\\bash.exe");
+        if candidate.is_file() {
+            return Some(candidate.to_string_lossy().to_string());
+        }
+    }
+    which("bash")
+        .filter(|path| {
+            let text = path.to_string_lossy().to_ascii_lowercase();
+            !text.contains("\\windows\\system32\\") && !text.contains("\\windowsapps\\")
+        })
+        .map(|path| path.to_string_lossy().to_string())
+}
+
+/// The program string to run for an interpreter. On Windows a `.cmd` shim
+/// needs its full path, because `CreateProcess` does not try `.cmd`.
+fn interpreter_program(name: &str) -> String {
+    #[cfg(windows)]
+    {
+        if let Some(path) = which(name) {
+            let is_exe = path
+                .extension()
+                .map(|ext| ext.eq_ignore_ascii_case("exe"))
+                .unwrap_or(false);
+            if !is_exe {
+                return path.to_string_lossy().to_string();
+            }
+        }
+    }
+    name.to_string()
 }
 
 /// Interpreter inferred from the script extension, unless the user set one.
@@ -55,9 +109,25 @@ pub fn detect_interpreter(opts: &StartOptions) -> Result<Option<String>, String>
                 "interpreter `{trimmed}` was not found on PATH; install it or pass `--interpreter none`"
             ));
         }
-        return Ok(Some(trimmed.to_string()));
+        return Ok(Some(interpreter_program(trimmed)));
     }
     let script = opts.script.trim();
+    #[cfg(windows)]
+    {
+        let ext = Path::new(script)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if ext == "sh" || ext == "bash" {
+            return match posix_shell() {
+                Some(bash) => Ok(Some(bash)),
+                None => Err(format!(
+                    "cannot run {script}: no usable bash found (install Git for Windows) or pass `--interpreter`"
+                )),
+            };
+        }
+    }
     let ext = Path::new(script)
         .extension()
         .and_then(|e| e.to_str())
@@ -76,6 +146,9 @@ pub fn detect_interpreter(opts: &StartOptions) -> Result<Option<String>, String>
                 ));
             }
         }
+        // The Windows Store installs a `python3.exe` stub that opens the
+        // Store; prefer the real `python.exe` when it exists.
+        "py" if cfg!(windows) && which("python").is_some() => "python",
         "py" => "python3",
         "sh" | "bash" => "bash",
         "rb" => "ruby",
@@ -88,7 +161,7 @@ pub fn detect_interpreter(opts: &StartOptions) -> Result<Option<String>, String>
             "cannot run {script}: `{candidate}` was not found on PATH (set `--interpreter` to override)"
         ));
     }
-    Ok(Some(candidate.to_string()))
+    Ok(Some(interpreter_program(candidate)))
 }
 
 pub fn is_node_interpreter(interpreter: &str) -> bool {
@@ -105,6 +178,10 @@ pub enum Launch {
     Direct {
         program: String,
         args: Vec<String>,
+    },
+    /// A shell line, run by `cmd /d /s /c` or `/bin/sh -c`.
+    Shell {
+        line: String,
     },
     NodeWrapper {
         node: String,
@@ -126,12 +203,20 @@ pub fn resolve_script(opts: &StartOptions, cwd: &Path) -> PathBuf {
     resolve_path(cwd, &opts.script)
 }
 
+/// Quote one argument for `cmd /c`. Single quotes are literal there, and a
+/// doubled `"` survives because `/s` keeps the outer pair.
+#[cfg(windows)]
+pub fn cmd_line(line: &str) -> String {
+    // `/d` skips AutoRun commands, `/s` strips only the outer quotes.
+    format!("/d /s /c \"{line}\"")
+}
+
 /// Build a shell command for one pre-start task line.
 pub fn shell_command(line: &str) -> tokio::process::Command {
     #[cfg(windows)]
     {
         let mut command = tokio::process::Command::new("cmd");
-        command.arg("/C").arg(line);
+        command.raw_arg(cmd_line(line));
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
         command
@@ -215,10 +300,23 @@ pub fn plan_launch(
 }
 
 pub fn shell_quote(arg: &str) -> String {
-    if arg.is_empty() {
-        return "''".to_string();
-    }
-    if arg
+    // cmd.exe has no single quotes and treats `\\"` literally, so Windows
+    // needs double quotes and no inner escaping.
+    if cfg!(windows) {
+        if arg.is_empty() {
+            return "\"\"".to_string();
+        }
+        let safe = arg
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_./:=@,+\\".contains(c));
+        if safe {
+            arg.to_string()
+        } else {
+            format!("\"{arg}\"")
+        }
+    } else if arg.is_empty() {
+        "''".to_string()
+    } else if arg
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || "-_./:=@,+".contains(c))
     {
@@ -285,6 +383,21 @@ pub fn build_command(
             let mut c = Command::new(program);
             c.args(args);
             c
+        }
+        Launch::Shell { line } => {
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt;
+                let mut c = Command::new("cmd");
+                c.raw_arg(cmd_line(line));
+                c
+            }
+            #[cfg(not(windows))]
+            {
+                let mut c = Command::new("/bin/sh");
+                c.arg("-c").arg(line);
+                c
+            }
         }
         Launch::NodeWrapper {
             node,
@@ -381,17 +494,7 @@ pub fn shell_program() -> &'static str {
 }
 
 fn shell_launch(line: String) -> Launch {
-    if cfg!(windows) {
-        Launch::Direct {
-            program: "cmd".to_string(),
-            args: vec!["/C".to_string(), line],
-        }
-    } else {
-        Launch::Direct {
-            program: "/bin/sh".to_string(),
-            args: vec!["-c".to_string(), line],
-        }
-    }
+    Launch::Shell { line }
 }
 
 /// Ask an app and its children to stop cleanly.
@@ -470,6 +573,7 @@ pub fn current_env() -> BTreeMap<String, String> {
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     #[test]
     fn shell_quoting() {
         assert_eq!(shell_quote("plain"), "plain");
@@ -477,13 +581,37 @@ mod tests {
         assert_eq!(shell_quote("it's"), "'it'\\''s'");
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn shell_quoting() {
+        assert_eq!(shell_quote("plain"), "plain");
+        assert_eq!(shell_quote("a b"), "\"a b\"");
+        assert_eq!(
+            shell_quote("C:\\Program Files\\node.exe"),
+            "\"C:\\Program Files\\node.exe\""
+        );
+    }
+
     #[test]
     fn detected_interpreter_for_known_extensions() {
         let opts = StartOptions::new("app.py");
         match detect_interpreter(&opts) {
-            Ok(Some(i)) => assert_eq!(i, "python3"),
-            Ok(None) => panic!("expected python3"),
-            Err(_) => panic!("python3 should be present on this machine"),
+            Ok(Some(i)) => {
+                #[cfg(unix)]
+                assert_eq!(i, "python3");
+                #[cfg(windows)]
+                {
+                    // Windows prefers `python` over the Store `python3` stub.
+                    let name = Path::new(&i)
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .unwrap_or_default()
+                        .to_ascii_lowercase();
+                    assert!(name == "python" || name == "python3", "got {i}");
+                }
+            }
+            Ok(None) => panic!("expected a Python interpreter"),
+            Err(_) => panic!("a Python interpreter should be present on this machine"),
         }
         let opts = StartOptions::new("run");
         assert_eq!(detect_interpreter(&opts).unwrap(), None);

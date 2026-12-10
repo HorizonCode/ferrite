@@ -97,11 +97,7 @@ pub async fn run(global: &Global) -> Result<()> {
                         match key.code {
                             KeyCode::Char('q') | KeyCode::Esc => break,
                             KeyCode::Up => selected = selected.saturating_sub(1),
-                            KeyCode::Down => {
-                                if selected + 1 < records.len() {
-                                    selected += 1;
-                                }
-                            }
+                            KeyCode::Down if selected + 1 < records.len() => selected += 1,
                             KeyCode::Char('r') => {
                                 if let Some(record) = records.get(selected) {
                                     let _ = client.restart(vec![record.id.to_string()]).await;

@@ -287,9 +287,11 @@ it and keeps the process list.
 
 ## Limits
 
-- Windows builds, but no run is tested yet. The daemon uses loopback TCP
-  with a token file instead of Unix sockets, and `startup` writes a Task
-  Scheduler task. Neither has run on Windows.
+- Windows uses loopback TCP with a token file instead of Unix sockets, and
+  `startup` writes a Task Scheduler task. The daemon, apps, tasks, logs,
+  metrics, the web UI and save/resurrect work. The Node wrapper is Unix-only,
+  so cluster mode, `wait_ready`, `shutdown_with_message`, `trigger` and
+  `reload` are not available; log compression needs `gzip` on PATH.
 - PM2 Plus and Keymetrics are not supported.
 - The file watcher polls. Very large trees are slower than inotify.
 - Cluster apps show one row. Workers are reached through the Node wrapper.

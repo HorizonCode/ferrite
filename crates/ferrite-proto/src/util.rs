@@ -258,10 +258,40 @@ pub fn signal_from_str(input: &str) -> Option<i32> {
     Some(sig)
 }
 
-/// Windows has no POSIX signals; only a number is accepted.
+/// Windows has no POSIX signals. Names still parse to their usual numbers,
+/// so `fe sendSignal SIGKILL app` keeps working; the daemon stops the app.
 #[cfg(not(unix))]
 pub fn signal_from_str(input: &str) -> Option<i32> {
-    input.trim().parse::<i32>().ok()
+    let raw = input.trim();
+    if let Ok(n) = raw.parse::<i32>() {
+        return Some(n);
+    }
+    let upper = raw.to_ascii_uppercase();
+    let name = upper.strip_prefix("SIG").unwrap_or(&upper);
+    match name {
+        "HUP" => Some(1),
+        "INT" => Some(2),
+        "QUIT" => Some(3),
+        "ILL" => Some(4),
+        "TRAP" => Some(5),
+        "ABRT" => Some(6),
+        "BUS" => Some(7),
+        "FPE" => Some(8),
+        "KILL" => Some(9),
+        "USR1" => Some(10),
+        "SEGV" => Some(11),
+        "USR2" => Some(12),
+        "PIPE" => Some(13),
+        "ALRM" => Some(14),
+        "TERM" => Some(15),
+        "CHLD" => Some(17),
+        "CONT" => Some(18),
+        "STOP" => Some(19),
+        "TSTP" => Some(20),
+        "TTIN" => Some(21),
+        "TTOU" => Some(22),
+        _ => None,
+    }
 }
 
 /// `git describe`-style metadata for a directory.

@@ -84,7 +84,7 @@ rejected with an error.
 | Module system | partial | `install` supports npm specs, git URLs and local paths (npm required). `uninstall`, `module:generate`. `publish`/`package` shell out to npm. |
 | `completion` | supported | bash, zsh, fish. |
 | PM2 Plus / Keymetrics | unsupported (non-goal) | No SaaS integration. |
-| Windows | unverified | Builds for `x86_64-pc-windows-msvc`. The daemon uses loopback TCP with a token file instead of Unix sockets, apps stop through `taskkill`, and `startup` writes a Task Scheduler task that starts the daemon at logon. None of this has run on Windows yet. |
+| Windows | partial | Builds for `x86_64-pc-windows-msvc` and runs on Windows 11: daemon, `start` (script and `--shell`), `ls` with CPU/memory, `describe`, `logs`, `stop`, `delete`, `save`, `resurrect`, `kill`, `ping` and the web UI. The daemon uses two loopback TCP ports and a token file in `daemon.json` instead of Unix sockets; apps stop through `taskkill /T` (then `/F` after `kill_timeout`); tasks and `--shell` apps run through `cmd /d /s /c`; `startup` writes a Task Scheduler task that starts the daemon at logon (`--boot` for a boot trigger, both need an elevated prompt to create). Caveats: `fe-runtime` is Unix-only, so apps run directly and `cluster`, `wait_ready`, `shutdown_with_message`, `trigger`, `reload` and `attach` have no Node wrapper; log `compress` needs `gzip` on PATH; `fe upgrade` and `fe uninstall --self` point to the Windows installer instead of the Unix scripts. |
 | Redis/process-file `pm2 install` of arbitrary PM2 modules | unsupported | Only Ferrite modules are installed; PM2's own module format is not emulated. |
 
 ## Deliberate decisions

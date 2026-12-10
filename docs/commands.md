@@ -577,9 +577,9 @@ Options:
 `--purge` to delete `~/.ferrite` as well; without it, logs, tokens, modules and
 saved processes are kept.
 
-On Windows, `--self` is a no-op: uninstall Ferrite from **Settings > Apps >
-Installed apps** (or **Control Panel > Programs and Features**) so the
-installer removes its files and app-management entry together.
+On Windows, `--self` deletes nothing: `install.ps1` copies `uninstall.ps1`
+into the prefix, and this command prints the `powershell -File` command that
+runs it. Prebuilt `.exe` installers also add a **Settings > Apps** entry.
 
 ## fe module:generate
 

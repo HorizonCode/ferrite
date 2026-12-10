@@ -31,12 +31,12 @@ reboots and speaks PM2's ecosystem-file format.
 | **Containers** | `fe-runtime`; manage Docker/Podman containers, groups and Compose files as apps |
 | **Home** | `~/.ferrite` (`FERRITE_HOME`, falls back to `PM2_HOME`) |
 | **Runtime** | Rust 1.89+; no Node.js required for Ferrite itself |
-| **Platforms** | macOS, Linux and FreeBSD; Windows CLI only |
+| **Platforms** | macOS, Linux, FreeBSD and Windows 11 (no Node wrapper features) |
 
 ## Install
 
-Source builds need Rust 1.89+ and Cargo. The daemon runs on macOS, Linux and
-FreeBSD; Windows supports the CLI only.
+Source builds need Rust 1.89+ and Cargo. The daemon runs on macOS, Linux,
+FreeBSD and Windows.
 
 ### One line from the repository
 
@@ -87,10 +87,13 @@ for other prefixes alone; add `--service` to remove the init service and
 
 ### Windows
 
-Windows uses PowerShell for the source install. It installs the binaries and
-the logo/icon assets under the Ferrite prefix:
+Windows uses PowerShell for the source install. It installs the binaries, the
+`uninstall.ps1` script and the logo/icon assets under the Ferrite prefix:
 
-The daemon is not verified on Windows yet; see
+The daemon runs on Windows 11 and uses two loopback TCP ports with a token in
+`daemon.json` instead of Unix sockets. `.sh` apps need Git for Windows. The
+Node wrapper is Unix-only, so `cluster`, `wait_ready`,
+`shutdown_with_message`, `trigger` and `reload` are not available; see
 [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ```powershell
@@ -99,10 +102,10 @@ The daemon is not verified on Windows yet; see
 .\uninstall.ps1 -Purge
 ```
 
-On Windows, `fe uninstall --self` is a no-op: the `.exe` installer owns the
-binaries and app-management entry, so remove Ferrite from **Settings > Apps >
-Installed apps** (or **Control Panel > Programs and Features**). Source
-installs can still use `uninstall.ps1`.
+On Windows, `fe uninstall --self` does not delete the files; `install.ps1`
+copies `uninstall.ps1` into the prefix, and `fe uninstall --self` prints the
+command to run it. Prebuilt `.exe` installers also add a **Settings > Apps**
+entry.
 
 ### Prebuilt bundles
 
@@ -492,9 +495,10 @@ Ferrite is a clean-room reimplementation. Behaviour that differs from PM2 is
 listed in [COMPATIBILITY.md](COMPATIBILITY.md); the notable ones are: one row
 per cluster app (workers are supervised through the Node wrapper), a polling
 file watcher instead of inotify/FSEvents (changes are detected by polling every
-few hundred milliseconds), and no Windows daemon support yet. Triggers and
-`shutdown_with_message` need the bundled Node wrapper, so they apply to Node
-apps; other languages get explicit errors or plain signals.
+few hundred milliseconds), and no Node wrapper on Windows. Triggers,
+`shutdown_with_message`, `wait_ready` and cluster mode need the bundled Node
+wrapper, so they are Unix-only; other languages get explicit errors or plain
+signals.
 
 ## Development
 

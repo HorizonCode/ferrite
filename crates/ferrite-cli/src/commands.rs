@@ -1188,9 +1188,31 @@ pub async fn import_pm2(
     Ok(())
 }
 
+/// Run a tool such as `npm` or `pm2`. On Windows these are `.cmd` shims, which
+/// CreateProcess cannot start directly, so go through `cmd /c`.
+fn tool_command(program: &str, args: &[&str]) -> std::process::Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut line = program.to_string();
+        for arg in args {
+            line.push(' ');
+            line.push_str(&ferrite_daemon::proc::shell_quote(arg));
+        }
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.raw_arg(ferrite_daemon::proc::cmd_line(&line));
+        cmd
+    }
+    #[cfg(not(windows))]
+    {
+        let mut cmd = std::process::Command::new(program);
+        cmd.args(args);
+        cmd
+    }
+}
+
 fn run_pm2(args: &[&str]) -> Result<std::process::Output> {
-    std::process::Command::new("pm2")
-        .args(args)
+    tool_command("pm2", args)
         .output()
         .context("cannot run `pm2` (is PM2 installed?)")
 }
@@ -1820,8 +1842,7 @@ async fn install_module(spec: &str, name: Option<String>, global: &Global) -> Re
         if !package_json.exists() {
             std::fs::write(&package_json, MODULE_PACKAGE_JSON)?;
         }
-        let status = std::process::Command::new("npm")
-            .args(["install", "--no-audit", "--no-fund", spec])
+        let status = tool_command("npm", &["install", "--no-audit", "--no-fund", spec])
             .current_dir(&work)
             .status()
             .context("npm is required to install modules")?;
@@ -2083,8 +2104,7 @@ fn download_script(url: &str, path: &Path) -> Result<()> {
 }
 
 pub fn npm_command(subcommand: &str) -> Result<()> {
-    let status = std::process::Command::new("npm")
-        .arg(subcommand)
+    let status = tool_command("npm", &[subcommand])
         .status()
         .context("npm is required for this command")?;
     if !status.success() {
@@ -2194,8 +2214,7 @@ fn run_shell(command: &str) -> Result<()> {
     let status = {
         use std::os::windows::process::CommandExt;
         std::process::Command::new("cmd")
-            .arg("/C")
-            .raw_arg(command)
+            .raw_arg(ferrite_daemon::proc::cmd_line(command))
             .status()
     };
     #[cfg(not(windows))]

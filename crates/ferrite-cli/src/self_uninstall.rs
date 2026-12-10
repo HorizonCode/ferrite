@@ -1,9 +1,8 @@
 //! `fe uninstall --self`: remove the installed Ferrite binaries.
 //!
-//! On Windows the binaries are owned by the installer, so removal is left to
-//! Settings > Apps (or Control Panel > Programs and Features). This command is
-//! intentionally a no-op there; running it must not delete files behind the
-//! installer's back.
+//! On Windows the binaries are owned by install.ps1, which copies an
+//! `uninstall.ps1` next to them. This command only points at that script;
+//! deleting files behind the installer's back would leave PATH entries stale.
 
 use anyhow::Result;
 
@@ -14,10 +13,7 @@ pub async fn run(purge: bool, global: &Global) -> Result<()> {
     {
         let _ = purge;
         if !global.silent {
-            crate::render::hint(
-                "Ferrite for Windows is uninstalled from Settings > Apps > Installed apps (or Control Panel > Programs and Features).",
-                global.color(),
-            );
+            crate::render::hint(&windows_uninstall_hint(), global.color());
         }
         Ok(())
     }
@@ -25,6 +21,23 @@ pub async fn run(purge: bool, global: &Global) -> Result<()> {
     {
         unix::run(purge, global).await
     }
+}
+
+#[cfg(windows)]
+fn windows_uninstall_hint() -> String {
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        let script = std::path::PathBuf::from(local)
+            .join("Ferrite")
+            .join("uninstall.ps1");
+        if script.is_file() {
+            return format!(
+                "run powershell -File \"{}\" to remove Ferrite",
+                script.display()
+            );
+        }
+    }
+    "close the running Ferrite processes, then remove the Ferrite folder and its PATH entry"
+        .to_string()
 }
 
 #[cfg(not(windows))]
