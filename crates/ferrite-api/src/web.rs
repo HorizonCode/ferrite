@@ -582,6 +582,11 @@ async fn run_setup_cli(args: &[&str], only: &[String]) -> Result<()> {
     }
     #[cfg(unix)]
     command.process_group(0);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
     let mut label = args.join(" ");
     if !only.is_empty() {
         label = format!("{label} --only {}", only.join(","));

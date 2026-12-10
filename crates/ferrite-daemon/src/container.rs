@@ -18,6 +18,17 @@ use crate::proc;
 /// Engines tried, in order, when no engine is configured.
 pub const ENGINES: [&str; 3] = ["docker", "podman", "nerdctl"];
 
+/// An engine command that never opens a console window on Windows.
+fn engine_command(program: &str) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(program);
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
+
 /// One supervised container.
 #[derive(Clone, Debug)]
 pub struct Runtime {
@@ -291,7 +302,7 @@ pub fn run_args(
 
 /// Force-remove a container, ignoring "not found" and engine errors.
 pub async fn remove(engine: &str, name: &str) {
-    let _ = tokio::process::Command::new(engine)
+    let _ = engine_command(engine)
         .args(["rm", "-f", name])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -302,7 +313,7 @@ pub async fn remove(engine: &str, name: &str) {
 
 /// Force-remove a container and its anonymous volumes.
 async fn remove_with_volumes(engine: &str, name: &str) {
-    let _ = tokio::process::Command::new(engine)
+    let _ = engine_command(engine)
         .args(["rm", "-f", "-v", name])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -313,7 +324,7 @@ async fn remove_with_volumes(engine: &str, name: &str) {
 
 /// Remove a named volume, ignoring a missing volume and engine errors.
 async fn remove_volume(engine: &str, volume: &str) {
-    let _ = tokio::process::Command::new(engine)
+    let _ = engine_command(engine)
         .args(["volume", "rm", "-f", volume])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -367,7 +378,7 @@ fn named_volume(spec: &str) -> Option<&str> {
 
 /// True when the engine reports the container as running.
 pub async fn running(engine: &str, name: &str) -> bool {
-    let output = tokio::process::Command::new(engine)
+    let output = engine_command(engine)
         .args(["inspect", "--format", "{{.State.Running}}", name])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -387,7 +398,7 @@ pub async fn compose_running(runtime: &ComposeRuntime) -> bool {
     let mut args = compose_base_args(runtime);
     args.push("ps".to_string());
     args.push("-q".to_string());
-    let output = tokio::process::Command::new(&runtime.engine)
+    let output = engine_command(&runtime.engine)
         .args(&args)
         .current_dir(&runtime.cwd)
         .stdin(Stdio::null())
@@ -420,7 +431,7 @@ pub async fn compose_running(runtime: &ComposeRuntime) -> bool {
 
 /// One CPU/memory sample for a running container.
 pub async fn stats(engine: &str, name: &str) -> Option<(f64, u64)> {
-    let output = tokio::process::Command::new(engine)
+    let output = engine_command(engine)
         .args([
             "stats",
             "--no-stream",
@@ -549,7 +560,7 @@ pub async fn compose_down_with(runtime: &ComposeRuntime, volumes: bool) {
         args.push("--volumes".to_string());
     }
     args.extend(runtime.down_args.iter().cloned());
-    let _ = tokio::process::Command::new(&runtime.engine)
+    let _ = engine_command(&runtime.engine)
         .args(&args)
         .current_dir(&runtime.cwd)
         .stdin(Stdio::null())
@@ -564,7 +575,7 @@ pub async fn compose_services(runtime: &ComposeRuntime) -> Vec<String> {
     let mut args = compose_base_args(runtime);
     args.push("config".to_string());
     args.push("--services".to_string());
-    if let Ok(output) = tokio::process::Command::new(&runtime.engine)
+    if let Ok(output) = engine_command(&runtime.engine)
         .args(&args)
         .current_dir(&runtime.cwd)
         .stdin(Stdio::null())
@@ -588,7 +599,7 @@ pub async fn compose_stats(runtime: &ComposeRuntime) -> Option<(f64, u64)> {
     let mut args = compose_base_args(runtime);
     args.push("ps".to_string());
     args.push("-q".to_string());
-    let output = tokio::process::Command::new(&runtime.engine)
+    let output = engine_command(&runtime.engine)
         .args(&args)
         .current_dir(&runtime.cwd)
         .stdin(Stdio::null())
@@ -614,7 +625,7 @@ pub async fn compose_stats(runtime: &ComposeRuntime) -> Option<(f64, u64)> {
         "{{.CPUPerc}}\t{{.MemUsage}}".to_string(),
     ];
     args.extend(ids);
-    let output = tokio::process::Command::new(&runtime.engine)
+    let output = engine_command(&runtime.engine)
         .args(&args)
         .stdin(Stdio::null())
         .output()

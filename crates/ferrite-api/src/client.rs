@@ -311,9 +311,47 @@ fn spawn_daemon(paths: &Paths) -> Result<()> {
         const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
     }
-    cmd.spawn()
-        .with_context(|| format!("cannot start the ferrite daemon ({})", binary.display()))?;
+    #[cfg(windows)]
+    let spawned = spawn_without_inheriting_stdio(&mut cmd);
+    #[cfg(not(windows))]
+    let spawned = cmd.spawn();
+    spawned.with_context(|| format!("cannot start the ferrite daemon ({})", binary.display()))?;
     Ok(())
+}
+
+/// Start the daemon, but stop it from inheriting the caller's stdout and
+/// stderr. A shell pipeline would otherwise wait for the daemon to exit.
+#[cfg(windows)]
+fn spawn_without_inheriting_stdio(cmd: &mut StdCommand) -> std::io::Result<std::process::Child> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Foundation::{
+        GetHandleInformation, SetHandleInformation, HANDLE_FLAG_INHERIT,
+    };
+
+    let handles = [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ];
+    let mut saved = Vec::new();
+    for handle in handles {
+        let mut flags = 0u32;
+        if unsafe { GetHandleInformation(handle as _, &mut flags) } != 0 {
+            unsafe { SetHandleInformation(handle as _, HANDLE_FLAG_INHERIT, 0) };
+            saved.push((handle, flags));
+        }
+    }
+    let spawned = cmd.spawn();
+    for (handle, flags) in saved {
+        unsafe {
+            SetHandleInformation(
+                handle as _,
+                HANDLE_FLAG_INHERIT,
+                flags & HANDLE_FLAG_INHERIT,
+            )
+        };
+    }
+    spawned
 }
 
 async fn wait_for_daemon(paths: &Paths) -> Result<()> {

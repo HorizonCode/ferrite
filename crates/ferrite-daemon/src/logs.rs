@@ -127,11 +127,14 @@ impl LogSink {
         if rot.compress {
             let path = rotated.clone();
             tokio::spawn(async move {
-                let _ = tokio::process::Command::new("gzip")
-                    .arg("-f")
-                    .arg(&path)
-                    .status()
-                    .await;
+                let mut cmd = tokio::process::Command::new("gzip");
+                cmd.arg("-f").arg(&path);
+                #[cfg(windows)]
+                {
+                    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                    cmd.creation_flags(CREATE_NO_WINDOW);
+                }
+                let _ = cmd.status().await;
             });
         }
         self.prune(rot).await;

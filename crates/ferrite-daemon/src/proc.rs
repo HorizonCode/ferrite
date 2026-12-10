@@ -132,6 +132,8 @@ pub fn shell_command(line: &str) -> tokio::process::Command {
     {
         let mut command = tokio::process::Command::new("cmd");
         command.arg("/C").arg(line);
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
         command
     }
     #[cfg(not(windows))]
@@ -304,6 +306,14 @@ pub fn build_command(
     for (k, v) in env {
         cmd.env(k, v);
     }
+    // The daemon has no console; without this flag every app gets its own
+    // console window, and a restart loop fills the desktop.
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -327,6 +337,12 @@ pub fn build_engine_command(program: &str, args: &[String], cwd: &Path) -> io::R
     let mut cmd = Command::new(program);
     cmd.args(args);
     cmd.current_dir(cwd);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -341,6 +357,18 @@ pub fn build_engine_command(program: &str, args: &[String], cwd: &Path) -> io::R
         });
     }
     Ok(cmd)
+}
+
+/// Keep a child process from opening a console window on Windows.
+pub fn hide_window(cmd: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    let _ = cmd;
 }
 
 /// The shell used for `--shell` apps.
@@ -376,9 +404,10 @@ pub fn interrupt(pid: u32) {
     }
     #[cfg(not(unix))]
     {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T"])
-            .status();
+        let mut cmd = std::process::Command::new("taskkill");
+        cmd.args(["/PID", &pid.to_string(), "/T"]);
+        hide_window(&mut cmd);
+        let _ = cmd.status();
     }
 }
 
@@ -407,9 +436,10 @@ pub fn terminate(pid: u32) {
     }
     #[cfg(not(unix))]
     {
-        let _ = std::process::Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/T", "/F"])
-            .status();
+        let mut cmd = std::process::Command::new("taskkill");
+        cmd.args(["/PID", &pid.to_string(), "/T", "/F"]);
+        hide_window(&mut cmd);
+        let _ = cmd.status();
     }
 }
 
@@ -503,6 +533,7 @@ mod tests {
         assert!(uses_ipc(&opts));
     }
 
+    #[cfg(unix)]
     #[test]
     fn cluster_node_uses_wrapper() {
         let mut opts = StartOptions::new("server.js");

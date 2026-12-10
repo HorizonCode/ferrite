@@ -581,8 +581,42 @@ fn styled_command(color: bool) -> clap::Command {
     }
 }
 
+#[cfg(not(windows))]
 #[tokio::main(flavor = "multi_thread")]
 async fn main() -> ExitCode {
+    run().await
+}
+
+/// The Windows main thread stack is 1 MB. Clap builds the command tree, which
+/// needs more room as the subcommand list grows, so run on a larger stack.
+#[cfg(windows)]
+fn main() -> ExitCode {
+    let worker = std::thread::Builder::new()
+        .name("fe".to_string())
+        .stack_size(16 * 1024 * 1024)
+        .spawn(|| {
+            let runtime = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    eprintln!("fe: cannot start the runtime: {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            runtime.block_on(run())
+        });
+    match worker {
+        Ok(handle) => handle.join().unwrap_or(ExitCode::FAILURE),
+        Err(error) => {
+            eprintln!("fe: cannot start: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+async fn run() -> ExitCode {
     quiet_broken_pipe();
     // `--no-color` must be known before clap prints help or a usage error.
     // Arguments after `--` go to the app, so they must not turn color off.

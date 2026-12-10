@@ -25,7 +25,12 @@ fn ensure_daemon_binary() {
             .status()
             .expect("cargo build fe-daemon");
         assert!(status.success(), "could not build fe-daemon");
-        let daemon = fe_bin().parent().unwrap().join("fe-daemon");
+        let name = if cfg!(windows) {
+            "fe-daemon.exe"
+        } else {
+            "fe-daemon"
+        };
+        let daemon = fe_bin().parent().unwrap().join(name);
         assert!(daemon.exists(), "fe-daemon missing at {}", daemon.display());
     });
 }

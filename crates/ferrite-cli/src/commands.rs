@@ -2187,17 +2187,23 @@ fn install_startup(options: &StartupOptions, start: bool) -> Result<()> {
     Ok(())
 }
 
-/// Run a service command through the platform shell.
+/// Run a service command through the platform shell. Windows needs `raw_arg`:
+/// `cmd /C` parses its own quoting, so a quoted argument turns `"` into `\\"`.
 fn run_shell(command: &str) -> Result<()> {
-    let (program, args) = if cfg!(windows) {
-        ("cmd", vec!["/C", command])
-    } else {
-        ("sh", vec!["-c", command])
+    #[cfg(windows)]
+    let status = {
+        use std::os::windows::process::CommandExt;
+        std::process::Command::new("cmd")
+            .arg("/C")
+            .raw_arg(command)
+            .status()
     };
-    let status = std::process::Command::new(program)
-        .args(args)
-        .status()
-        .with_context(|| format!("cannot run: {command}"))?;
+    #[cfg(not(windows))]
+    let status = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .status();
+    let status = status.with_context(|| format!("cannot run: {command}"))?;
     if !status.success() {
         bail!("command failed: {command}");
     }

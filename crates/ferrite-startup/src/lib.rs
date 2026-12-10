@@ -134,9 +134,9 @@ impl StartupOptions {
         } else {
             format!(
                 "A logon task runs as {user} with an interactive token and no \
-                 stored password. Creating it usually needs no administrator \
-                 rights, but schtasks may ask for an elevated prompt. It starts \
-                 only after {user} logs on.",
+                 stored password. Creating it needs an elevated prompt \
+                 (schtasks refuses without one). It starts only after {user} \
+                 logs on.",
                 user = self.user
             )
         }
@@ -481,6 +481,7 @@ impl StartupOptions {
              \x20   <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n\
              \x20   <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n\
              \x20   <StartWhenAvailable>true</StartWhenAvailable>\n\
+             \x20   <Hidden>true</Hidden>\n\
              \x20   <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n\
              \x20   <RestartOnFailure>\n\
              \x20     <Interval>PT1M</Interval>\n\
@@ -601,6 +602,7 @@ mod tests {
         assert!(InitSystem::from_str("nope").is_err());
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn systemd_unit_is_valid() {
         let unit = opts(InitSystem::Systemd).generate();
@@ -691,7 +693,7 @@ mod tests {
     fn privilege_notes_name_the_rights() {
         let logon = opts(InitSystem::Windows).privilege_note();
         assert!(logon.contains("deploy"));
-        assert!(logon.contains("administrator"));
+        assert!(logon.contains("elevated"));
         let boot = boot_opts().privilege_note();
         assert!(boot.contains("LocalSystem"));
         assert!(boot.contains("administrator"));
