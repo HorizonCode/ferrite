@@ -1,0 +1,11 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Documentation
+    url: https://horizoncode.github.io/ferrite/
+    about: Install, quick start, commands and migration from PM2.
+  - name: Command reference
+    url: https://horizoncode.github.io/ferrite/commands.html
+    about: Every command, flag and config key.
+  - name: PM2 compatibility
+    url: https://horizoncode.github.io/ferrite/compatibility.html
+    about: What is supported, partial or unsupported.

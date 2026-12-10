@@ -1,0 +1,75 @@
+name: Bug report
+description: Something does not work as expected.
+title: "[bug] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Run `fe report` and paste the output below.
+        Remove tokens, account names and paths you do not want to share.
+  - type: input
+    id: summary
+    attributes:
+      label: What is wrong?
+      description: One sentence.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. `fe start app.js`
+        2. `fe list`
+        3. ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect to happen?
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `fe --version`.
+      placeholder: fe 0.3.0
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and architecture
+      placeholder: macOS 15.3 (arm64), Ubuntu 24.04 (x64), Windows 11 (x64)
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How did you install Ferrite?
+      options:
+        - Install script (curl ... | sh, or install.ps1)
+        - Release bundle (tar.gz or zip)
+        - From source (cargo build)
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: fe report output
+      description: Paste the output of `fe report`. It shows versions, paths and the app list.
+      render: shell
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: "The daemon log is at `$FERRITE_HOME/ferrite.log` (default `~/.ferrite/ferrite.log`). App logs are in `logs/` next to it."
+      render: shell
+  - type: textarea
+    id: extra
+    attributes:
+      label: Anything else
+      description: Your configuration, ecosystem file, or a link to a repository that shows the problem.
