@@ -11,6 +11,7 @@
   --line: #d7d3ca;
   --line-strong: #b8b2a7;
   --accent: #b04a22;
+  --accent-soft: rgb(176 74 34 / 10%);
   --terminal: #1b1b1f;
   --terminal-ink: #f1ede5;
   --font-sans: "Avenir Next", "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
@@ -28,6 +29,7 @@ html.dark {
   --line: #313138;
   --line-strong: #4a4951;
   --accent: #e0764a;
+  --accent-soft: rgb(224 118 74 / 14%);
   --terminal: #0c0c0e;
   --terminal-ink: #f1ede5;
 }
@@ -172,6 +174,7 @@ a:hover {
 
 .nav-title {
   margin: 0 0 7px;
+  padding-left: 14px;
   color: var(--muted);
   font-size: 10.5px;
   font-weight: 700;
@@ -179,9 +182,11 @@ a:hover {
   text-transform: uppercase;
 }
 
+/* Rows sit on one rail, like the selected app row in the dashboard:
+   a straight edge on the left, then a tint. No rounded bar. */
 .sidebar ul {
   display: grid;
-  gap: 2px;
+  gap: 0;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -189,22 +194,26 @@ a:hover {
 
 .sidebar a {
   display: block;
-  border-radius: 6px;
-  padding: 5px 10px;
+  border-left: 2px solid transparent;
+  padding: 6px 12px;
   color: var(--ink-soft);
   font-size: 13.5px;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
 }
 
 .sidebar a:hover {
+  border-left-color: var(--line-strong);
   background: var(--surface-muted);
   text-decoration: none;
 }
 
 .sidebar a.active {
-  background: var(--surface);
-  color: var(--accent);
+  border-left-color: var(--accent);
+  background: var(--accent-soft);
+  color: var(--ink);
   font-weight: 600;
-  box-shadow: inset 2px 0 0 var(--accent);
 }
 
 .content {
