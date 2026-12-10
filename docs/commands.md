@@ -692,7 +692,7 @@ detected `pm2-logrotate` points at Ferrite's built-in rotation
 Historical logs from the dump's per-instance `pm_out_log_path` and
 `pm_err_log_path` are appended to Ferrite's logs. A direct (non-Node) cluster
 app keeps one log pair per instance (`<name>-<instance>-out.log` and
-`<name>-<instance>-error.log`); Node cluster apps merge worker output into one
+`<name>-<instance>-error.log`); Node and Bun cluster apps merge worker output into one
 log pair, matching the wrapper's shared stdout.
 
 `--dry-run` prints the apps that would be imported, existing-name conflicts,

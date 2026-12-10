@@ -11,7 +11,7 @@ rejected with an error.
 
 | Feature | Status | Notes |
 | --- | --- | --- |
-| `start` (script, binary, shell command, ecosystem file) | supported | Interpreter inferred from the extension; `--interpreter none` forces direct execution. |
+| `start` (script, binary, shell command, ecosystem file) | supported | Interpreter inferred from the extension or a `bun` shebang; `--interpreter none` forces direct execution. |
 | `stop` / `restart` / `delete` / `reset` | supported | Ids are stable across restarts and reused after deletion (lowest free slot). |
 | `list`, `jlist`, `prettylist`, `describe` | supported | The record contains every field from the specification, plus metrics history. |
 | Graceful stop (`SIGINT`, `kill_timeout`, then `SIGKILL`) | supported | Whole process group is signalled (`setsid` per app). |
@@ -28,8 +28,8 @@ rejected with an error.
 | `post_tasks` | supported (extension) | Not part of PM2. Each task has an optional `name`, shown in the process status, and one or more `commands` run in order in `cwd` after the app starts. Tasks run in the background, so a slow task does not delay a stop or restart; one batch at a time, a batch that is due while the previous one still runs is skipped with a line in the error log. A failed task is logged but does not stop the app. `--post-task` adds one unnamed task. |
 | `cron_tasks` | supported (extension) | Not part of PM2. Each task needs a five-field `schedule` (local time) plus the same `name` and `commands` as `pre_start_tasks`; tasks run only while the app is running. A due task runs in the background, so it does not delay a stop or restart. One run of a task at a time: a run that is due while the previous one still runs is skipped, with a line in the error log. |
 | `trigger` | supported for Node apps | The action is delivered over the wrapper's IPC channel and the app's `trigger:reply` is printed by the CLI. Non-Node apps fail with an explicit message. |
-| `send` (write to stdin) | supported | Writes a line to the app's stdin pipe. Node cluster apps reject it explicitly because their workers share one stdin pipe; use `trigger` for actions or `attach` for broadcast input. |
-| `attach` | partial | Streams the app's logs and forwards typed lines. Fork apps get stdin; Node cluster apps broadcast each line to every worker over IPC; other cluster apps write to every instance's stdin. Delivery failures are printed, never dropped. It is not a PTY. |
+| `send` (write to stdin) | supported | Writes a line to the app's stdin pipe. Node and Bun cluster apps reject it explicitly because their workers share one stdin pipe; use `trigger` for actions or `attach` for broadcast input. |
+| `attach` | partial | Streams the app's logs and forwards typed lines. Fork apps get stdin; Node and Bun cluster apps broadcast each line to every worker over IPC; other cluster apps write to every instance's stdin. Delivery failures are printed, never dropped. It is not a PTY. |
 | `sendSignal` | supported | Arbitrary signals, sent to the process group. |
 | Container apps (`containers: [...]`) | supported (extension) | Not part of PM2. Runs images through `docker`, `podman` or `nerdctl`, streams logs, applies the restart policy and removes the containers on stop. Several entries form a group with `depends_on` start order, one status, summed metrics and reverse-order stop. One instance per app; `watch` is not supported. |
 | Compose apps (`compose: { file }`) | supported (extension) | Not part of PM2. Runs a Compose file through `<engine> compose up`, so depends_on, healthchecks, networks and volumes stay Compose's job. `fe stop` runs `compose down`. |
@@ -43,13 +43,14 @@ rejected with an error.
 
 | Feature | Status | Notes |
 | --- | --- | --- |
-| Node cluster (shared port) | supported | One embedded wrapper is the cluster primary; it forks `instances` workers that share `server.listen()` handles. Verified: two workers answered on one port. |
+| Node cluster (shared port) | supported | The embedded wrapper is the cluster primary; it forks `instances` workers that share `server.listen()` handles. Verified: two workers answered on one port. |
+| Bun cluster (shared port) | partial | The same wrapper runs under Bun and uses Bun's `node:cluster`. `net` and `dgram` servers are shared through the primary. For Bun cluster apps Ferrite preloads `http_share.js`, which routes `http.Server.listen()` through a shared `net` server, so `node:http` workers share one port on macOS and Windows too. Limits: `https` servers and `Bun.serve()` keep their own socket, so they reach one worker off Linux. Verified: two Bun HTTP workers answered 60 requests 30/30 on macOS. |
 | `instances: max` / `0` / negative | supported | Resolves against available CPUs. |
-| `scale` at runtime | supported | Delegated to the primary for Node apps (no restart); other cluster apps are restarted with the new count. |
-| `reload` (zero-downtime) | supported for Node | The primary forks a replacement worker, waits for `listening`, then stops the old one, one at a time. |
-| Non-Node cluster | partial | Falls back to N independent processes with `instance_var`/`increment_var`; the app must opt in to port reuse (`SO_REUSEPORT` or its own load balancing). |
+| `scale` at runtime | supported | Delegated to the primary for Node and Bun apps (no restart); other cluster apps are restarted with the new count. |
+| `reload` (zero-downtime) | supported for Node and Bun | The primary forks a replacement worker, waits for `listening`, then stops the old one, one at a time. |
+| Other cluster apps | partial | Falls back to N independent processes with `instance_var`/`increment_var`; the app must opt in to port reuse (`SO_REUSEPORT` or its own load balancing). |
 | One row per instance | not implemented | Ferrite shows one row per app; worker pids are supervised through the wrapper and included in the app's metrics. |
-| `merge_logs` / per-instance logs | supported | Node cluster apps log through the primary to the app's log files; other cluster apps use `<name>-out-<instance>.log`. |
+| `merge_logs` / per-instance logs | supported | Node and Bun cluster apps log through the primary to the app's log files; other cluster apps use `<name>-out-<instance>.log`. |
 
 ## Logs
 

@@ -10,7 +10,8 @@ details.
 ## Apps of any language
 
 - Start a script, a binary or a shell command. Ferrite picks the interpreter
-  from the file extension, or you set it with `--interpreter`.
+  from the file extension or a `bun` shebang (`#!/usr/bin/env bun`), or you set
+  it with `--interpreter`.
 - `--interpreter none` runs the file directly, without Node.js or Python.
 - `--shell` runs the command through `sh -c`.
 - Give each app a name with `--name`. Ferrite derives one from the script when
@@ -33,7 +34,7 @@ fe start "node server.js --port 3000" --shell
 | `fe start` | Start an app or an ecosystem file. |
 | `fe stop` | Stop apps and keep them in the list. |
 | `fe restart` | Stop and start again. |
-| `fe reload` | Zero-downtime reload for Node cluster apps; restart otherwise. |
+| `fe reload` | Zero-downtime reload for Node and Bun cluster apps; restart otherwise. |
 | `fe delete` | Stop an app and remove it from the list. |
 | `fe scale` | Change the number of cluster workers. |
 | `fe reset` | Reset the restart counters. |
@@ -301,8 +302,8 @@ it and keeps the process list.
   `reload` are not available; log compression needs `gzip` on PATH.
 - PM2 Plus and Keymetrics are not supported.
 - The file watcher polls. Very large trees are slower than inotify.
-- Cluster apps show one row. Workers are reached through the Node wrapper.
+- Cluster apps show one row. Workers are reached through the Node or Bun wrapper.
 - Triggers and `shutdown_with_message` need Node.
-- Non-Node cluster apps need `SO_REUSEPORT` or their own load balancing.
+- Other cluster apps need `SO_REUSEPORT` or their own load balancing. Bun cluster `http` apps share one port through a bundled preload; `https` and `Bun.serve` apps still reach one worker off Linux.
 
 The full PM2 comparison is in [PM2 compatibility](compatibility.md).

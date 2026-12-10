@@ -46,15 +46,43 @@ then reads:
 Lifecycle events are `start`, `launching`, `online`, `stopping`, `stop`,
 `restart`, `exit`, `error`.
 
-## App protocol (Node)
+## App protocol (Node and Bun)
 
-For Node apps Ferrite runs an embedded wrapper
-(`~/.ferrite/lib/node_wrapper.js`). It has two roles:
+For Node and Bun apps Ferrite runs one embedded wrapper
+(`~/.ferrite/lib/wrapper.js`), started with the app's own interpreter. The same
+file runs under `node` or `bun`; it detects which one at startup. It has two
+roles:
 
 - **fork + IPC** — when `wait_ready`, `shutdown_with_message` or a trigger is
-  needed: the wrapper forks the app with a Node IPC channel.
+  needed: the wrapper forks the app with an IPC channel.
 - **cluster primary** — for `exec_mode: "cluster"`: it forks `instances`
   workers with `cluster.fork()`, so `server.listen(port)` is shared.
+
+Under Bun, fork mode spawns Bun itself with `Bun.spawn`, so TypeScript apps run
+without a loader.
+
+### Bun HTTP port sharing
+
+Bun's cluster shares `net` and `dgram` servers through the primary, but every
+`node:http` server in a worker binds its own socket. On macOS and Windows the
+OS then sends all requests to one worker.
+
+For Bun cluster apps Ferrite passes `~/.ferrite/lib/http_share.js` to the
+workers with `--preload`. The file replaces `http.Server.listen()` with a
+shared `net` server and feeds the accepted connections to the HTTP server, so
+every worker serves the port. `server.address()`, `server.listening`,
+`server.close()` and the `listening` event keep working through the shim.
+
+Limits:
+
+- `https`/`tls` servers keep their own socket. The preload patches only the
+  servers of `http.createServer()` and `new http.Server()`. It also removes the
+  shim from every server that `https.createServer()` or `new https.Server()`
+  returns, because Bun's TLS server cannot take a connection passed this way.
+  An HTTPS cluster app works, but still reaches one worker off Linux.
+- `Bun.serve()` does not use `node:http`, so it is not changed. Use
+  `reusePort` (Linux) or `net` for those apps.
+- Node apps are not affected; they keep the wrapper's own cluster path.
 
 ### App → Ferrite
 

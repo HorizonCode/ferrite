@@ -18,7 +18,7 @@ fe (CLI)  ──RPC (rpc.sock)──▶  fe-daemon  ──spawns──▶  app p
 | `ferrite-runtime` | `fe-runtime`, the foreground container entry point. |
 | `ferrite-deploy` | SSH/git deployment engine. |
 | `ferrite-startup` | Init-system unit/plist/script generators. |
-| `ferrite-assets` | Embedded Node wrapper and file templates (`include_str!`). |
+| `ferrite-assets` | Embedded Node and Bun wrappers and file templates (`include_str!`). |
 
 ## Daemon lifecycle
 
@@ -94,15 +94,25 @@ summed over the process tree and kept as a 60-sample ring for `monit`.
 - The dump is written to a temporary file and renamed, with the previous file
   kept as `dump.ferrite.bak`.
 
-## Node cluster wrapper
+## Cluster wrapper
 
-`ferrite-assets/assets/node_wrapper.js` is embedded in the daemon and written
-to `~/.ferrite/lib/node_wrapper.js`. For Node cluster apps the wrapper is the
-cluster primary: it forks `instances` workers (shared listen handles), forwards
-worker messages to stdout as control lines and accepts control commands on
-stdin (rolling reload, scale, shutdown). See [ipc.md](ipc.md).
+`ferrite-assets/assets/wrapper.js` is embedded in the daemon and written to
+`~/.ferrite/lib/wrapper.js`. It is one file for both JavaScript runtimes:
+Ferrite starts it with the app's interpreter, so the same code runs under
+`node` and `bun`. For cluster apps the wrapper is the cluster primary: it forks
+`instances` workers (shared listen handles), forwards worker messages to stdout
+as control lines and accepts control commands on stdin (rolling reload, scale,
+shutdown). See [ipc.md](ipc.md).
 
-Non-Node cluster apps are launched as N independent processes; the app must
+Fork mode uses `child_process.fork` under Node and `Bun.spawn` with IPC under
+Bun, so TypeScript apps run without a loader. In cluster mode Bun shares `net`
+and `dgram` servers as in Node.js, but `node:http` workers bind their own
+socket. For Bun cluster apps Ferrite therefore preloads `http_share.js` into
+the workers, which routes `http.Server.listen()` through a shared `net` server.
+`https` and `Bun.serve` apps keep their own socket and stay on one worker
+off Linux; see [ipc.md](ipc.md).
+
+Other cluster apps are launched as N independent processes; the app must
 handle port sharing itself.
 
 ## Files

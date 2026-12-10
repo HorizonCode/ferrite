@@ -29,7 +29,7 @@ reboots and speaks PM2's ecosystem-file format.
 | **Containers** | `fe-runtime`; manage Docker/Podman containers, groups and Compose files as apps |
 | **Home** | `~/.ferrite` (`FERRITE_HOME`, falls back to `PM2_HOME`) |
 | **Runtime** | Rust 1.89+; no Node.js required for Ferrite itself |
-| **Platforms** | macOS, Linux, FreeBSD and Windows 11 (no Node wrapper features) |
+| **Platforms** | macOS, Linux, FreeBSD and Windows 11 (no Node or Bun wrapper features) |
 
 ## Install
 
