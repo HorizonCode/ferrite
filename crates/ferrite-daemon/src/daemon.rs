@@ -389,6 +389,20 @@ impl Daemon {
             if let Some(instances) = app.snap.read().await.instances {
                 opts.instances = instances as i64;
             }
+            // Store the folder the app runs in, and the full script path, so
+            // `resurrect` works from any folder. The Windows logon task starts
+            // the daemon in its own folder, not in the one used by `fe start`.
+            let cwd = crate::proc::resolve_cwd(&opts);
+            if !opts.shell
+                && !opts.script.is_empty()
+                && !std::path::Path::new(&opts.script).is_absolute()
+            {
+                let script = crate::proc::resolve_script(&opts, &cwd);
+                if script.is_file() {
+                    opts.script = script.to_string_lossy().to_string();
+                }
+            }
+            opts.cwd = Some(cwd.to_string_lossy().to_string());
             dump_apps.push(DumpApp {
                 module: app.module,
                 opts,

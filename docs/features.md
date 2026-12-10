@@ -56,7 +56,9 @@ See [Commands](commands.md) for every command and flag.
 - `cron_restart` restarts the app on a five-field cron schedule.
 - `treekill` sends signals to the whole process tree. `kill_timeout` sets how
   long `SIGINT` may take before `SIGKILL`.
-- `save` and `resurrect` keep the app list across a daemon restart.
+- `save` and `resurrect` keep the app list across a daemon restart. The dump
+  stores the folder the app ran in and the full script path, so `fe resurrect`
+  works from any folder, including the Windows logon task.
 - `startup` and `unstartup` write a boot entry for systemd, launchd, upstart,
   openrc, rcd, systemv or the Windows Task Scheduler (logon task by default,
   `--boot` for a boot task that runs as LocalSystem). The entry starts the

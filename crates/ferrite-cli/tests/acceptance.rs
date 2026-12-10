@@ -549,6 +549,52 @@ fn save_and_resurrect_across_daemon_restart() {
 }
 
 #[test]
+fn save_stores_full_paths_so_resurrect_works_from_another_folder() {
+    let sandbox = Sandbox::new("resurrect-away");
+    let script = sandbox.write_script("worker.sh", "#!/bin/bash\nwhile true; do sleep 1; done\n");
+    sandbox.fe_ok(&["start", "worker.sh", "-n", "worker"]);
+    sandbox.wait_for("worker online", |r| {
+        !r.is_empty() && status_of(r, 0) == "online"
+    });
+
+    sandbox.fe_ok(&["save"]);
+    // The dump keeps the folder and the full script path.
+    let dump: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(sandbox.home.join("dump.ferrite")).unwrap())
+            .unwrap();
+    let app = &dump["apps"][0]["opts"];
+    let stored_script = app["script"].as_str().unwrap();
+    let stored_cwd = app["cwd"].as_str().unwrap();
+    assert_eq!(
+        std::fs::canonicalize(stored_script).unwrap(),
+        std::fs::canonicalize(&script).unwrap()
+    );
+    assert_eq!(
+        std::fs::canonicalize(stored_cwd).unwrap(),
+        std::fs::canonicalize(&sandbox.work).unwrap()
+    );
+
+    sandbox.fe_ok(&["kill"]);
+    // Start the next daemon in another folder, like the logon task does.
+    let output = Command::new(fe_bin())
+        .args(["resurrect"])
+        .current_dir(std::env::temp_dir())
+        .env("FERRITE_HOME", &sandbox.home)
+        .env("NO_COLOR", "1")
+        .env_remove("PM2_HOME")
+        .output()
+        .expect("run fe");
+    assert!(
+        output.status.success(),
+        "resurrect from another folder failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    sandbox.wait_for("resurrected app from another folder", |r| {
+        !r.is_empty() && r[0]["name"] == "worker" && status_of(r, 0) == "online"
+    });
+}
+
+#[test]
 fn cluster_scale_trigger_and_save() {
     if !node_available() || skip_on_windows("cluster mode") {
         eprintln!("skipping cluster test: node is not installed");
