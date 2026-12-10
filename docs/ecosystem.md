@@ -41,6 +41,11 @@ module.exports = {
     wait_ready: true,
     listen_timeout: 5000,
     shutdown_with_message: false,
+    pre_start_tasks: [
+      { name: 'build', commands: ['bun install', 'bun run build'] },
+    ],
+    post_tasks: [{ name: 'health', commands: ['curl -fsS localhost:3000/health'] }],
+    cron_tasks: [{ name: 'backup', schedule: '0 3 * * *', commands: ['bun run backup'] }],
 
     watch: ['src', 'config'],
     ignore_watch: ['node_modules', 'logs'],
@@ -81,6 +86,61 @@ module.exports = {
 Every key is also accepted as a CLI flag (`--max-memory-restart 300M`,
 `--exec-mode cluster`, `--watch`, ...). Unknown keys are preserved in the dump
 and reported as warnings instead of being ignored silently.
+
+## Pre-start tasks
+
+`pre_start_tasks` runs shell tasks in `cwd` before every start, restart and
+automatic restart. Use it to build assets before the app opens:
+
+```sh
+fe start server.js --pre-start-task "bun install" --pre-start-task "bun run build"
+```
+
+Each task has an optional `name` and one or more commands:
+
+```js
+pre_start_tasks: [
+  { name: 'build', commands: ['bun install', 'bun run build'] },
+  'bun run lint',
+],
+```
+
+- `name` shows in the process status while the task runs (`fe list`, `fe
+  describe` and the web dashboard).
+- `commands` run in order; `command` holds one command line.
+- A plain string is one unnamed task with one command.
+- Tasks run through `sh -c` (`cmd /C` on Windows) with the app environment.
+  Output goes to the app's error log.
+- A command that fails or takes longer than 15 minutes stops the start and
+  leaves the app in `errored`; the app does not run.
+- `pre_start` and `preStart` are accepted as older names of the key.
+
+## Post-start tasks
+
+`post_tasks` (also `post_start_tasks`) runs after the app starts, in the
+background, so a slow task does not delay a stop or restart. A task that fails
+does not stop the app; the error goes to the error log. Only one batch runs at
+a time: a batch that starts while the previous one still runs is skipped, with
+a line in the error log.
+
+```js
+post_tasks: [{ name: 'health', commands: ['curl -fsS localhost:3000/health'] }],
+```
+
+## Cron tasks
+
+`cron_tasks` runs on a five-field cron schedule in local time while the app is
+running. A stopped app runs none. Every cron task needs a `schedule`:
+
+```js
+cron_tasks: [{ name: 'backup', schedule: '0 3 * * *', commands: ['bun run backup'] }],
+```
+
+Cron tasks take the same `name` and `commands` shape as pre-start tasks. They
+run in the background, so a long task does not delay a stop or restart. Only
+one run of a task runs at a time: if the next run is due while the previous one
+still runs, Ferrite skips it and writes a `cron task ... is still running; this
+run is skipped` line to the error log.
 
 `log_date_format` accepts the PM2 tokens (`YYYY`, `YY`, `MM`, `DD`, `HH`,
 `mm`, `ss`, `SSS`, `Z`, `ZZ`) and `strftime` directives such as `%Y-%m-%d`.

@@ -147,6 +147,12 @@ Options:
           
       --shutdown-with-message
           
+      --pre-start-task <COMMAND>
+          Run a shell task in the app directory before each start (repeatable)
+          
+      --post-task <COMMAND>
+          Run a shell task in the app directory after each start (repeatable)
+          
   -o, --out-file <OUT_FILE>
           
   -e, --error-file <ERROR_FILE>
