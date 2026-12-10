@@ -22,7 +22,7 @@ wrapper is Unix-only, so `cluster`, `wait_ready`, `shutdown_with_message`,
 macOS, Linux and FreeBSD:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/HorizonCode/ferrite/refs/heads/main/install.sh | sh
+curl -fsSL https://raw.githubusercontent.com/HorizonCode/ferrite/refs/heads/main/install.sh | sudo sh
 ```
 
 Windows PowerShell:
@@ -35,11 +35,11 @@ The installer downloads the repository, builds the release binaries, copies
 them to a prefix and puts that prefix on PATH. It installs Rust with rustup when
 Cargo is missing, and builds the dashboard when npm is present.
 
-Piped from the web there is no prompt. A root user installs to `/usr/local`.
-Any other user installs to `~/.local` when `/usr/local/bin` is not writable, so
-the command needs no `sudo`. To force a system install, run
-`curl -fsSL .../install.sh | sudo sh`, or pass options after `sh -s --`, for
-example `curl -fsSL .../install.sh | sh -s -- --yes --prefix /usr/local`.
+Piped from the web there is no prompt. With `sudo` the installer uses
+`/usr/local`, so the binaries land in `/usr/local/bin`. Without `sudo` it uses
+`~/.local` when `/usr/local/bin` is not writable, and changes only your own
+shell profile. To pass options, keep them after `sh -s --`, for example
+`curl -fsSL .../install.sh | sudo sh -s -- --yes --prefix /usr/local`.
 
 ## Unix source install
 
@@ -155,7 +155,7 @@ Unix:
 ```
 
 It also removes `~/.config/fish/completions/fe.fish` when the installer wrote
-that file.
+that file. Add `sudo` when the prefix is `/usr/local`.
 
 Windows:
 

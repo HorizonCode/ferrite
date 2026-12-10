@@ -114,7 +114,7 @@ The script can also be piped from the web. When it does not sit inside a
 checkout, it downloads the repository first:
 
   curl -fsSL \
-    https://raw.githubusercontent.com/HorizonCode/ferrite/refs/heads/main/install.sh | sh
+    https://raw.githubusercontent.com/HorizonCode/ferrite/refs/heads/main/install.sh | sudo sh
 
 Options:
   --prefix DIR       installation prefix (interactive default: ~/.local for
@@ -249,6 +249,12 @@ append_fish_path_block() {
 # and appends every changed file to PATH_MODIFIED_FILES.
 persist_path() {
     _dir=$1
+    # Under `sudo` the profile files belong to root, not to the user who ran
+    # the installer, so leave them alone.
+    if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != root ]; then
+        printf 'install: %s is not on PATH for %s; add it to that shell by hand.\n' "$_dir" "$SUDO_USER" >&2
+        return 0
+    fi
     _shell_name=${SHELL:-sh}
     _shell_name=${_shell_name##*/}
     _reload_file=
@@ -311,11 +317,25 @@ EOF
 
 # Fish reads ~/.config/fish/completions itself, so the installer writes the
 # generated completions there when fish is in use. `--no-completions` skips it.
+# Under `sudo` the file goes to the home of the user who called sudo, not root's.
 install_fish_completions() {
     if [ "$NO_COMPLETIONS" -eq 1 ]; then
         return 0
     fi
-    _fish_dir=${XDG_CONFIG_HOME:-$HOME/.config}/fish
+    _fish_home=$HOME
+    _owner=
+    if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != root ]; then
+        _sudo_home=$(eval echo "~$SUDO_USER" 2>/dev/null || true)
+        if [ -n "$_sudo_home" ] && [ -d "$_sudo_home" ]; then
+            _fish_home=$_sudo_home
+            _owner=$SUDO_USER
+        fi
+    fi
+    if [ -n "$_owner" ]; then
+        _fish_dir=$_fish_home/.config/fish
+    else
+        _fish_dir=${XDG_CONFIG_HOME:-$HOME/.config}/fish
+    fi
     case "${SHELL:-}" in
         *fish) ;;
         *) [ -d "$_fish_dir" ] || return 0 ;;
@@ -341,7 +361,10 @@ install_fish_completions() {
         return 0
     fi
     rm -f "$_tmp"
-    printf 'Installed fish completions: %s\n' "$(tilde_path "$_file")"
+    if [ -n "$_owner" ]; then
+        chown "$_owner" "$_dir" "$_file" 2>/dev/null || true
+    fi
+    printf 'Installed fish completions: %s\n' "$_file"
 }
 
 ensure_rust() {

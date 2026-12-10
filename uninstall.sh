@@ -56,7 +56,14 @@ tilde_path() {
 # other prefixes and all unrelated profile content untouched.
 # Remove the fish completion file that install.sh wrote, and nothing else.
 remove_fish_completions() {
-    _file="${XDG_CONFIG_HOME:-$HOME/.config}/fish/completions/fe.fish"
+    _home=$HOME
+    if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ] && [ "${SUDO_USER}" != root ]; then
+        _sudo_home=$(eval echo "~$SUDO_USER" 2>/dev/null || true)
+        if [ -n "$_sudo_home" ] && [ -d "$_sudo_home" ]; then
+            _home=$_sudo_home
+        fi
+    fi
+    _file="$_home/.config/fish/completions/fe.fish"
     [ -f "$_file" ] || return 0
     if ! sed -n '1p' "$_file" 2>/dev/null | grep -Fq '# Ferrite shell completions'; then
         return 0
