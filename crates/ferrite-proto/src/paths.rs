@@ -18,9 +18,11 @@
 //!   modules/          installed modules
 //! ```
 
+#[cfg(unix)]
 use std::collections::hash_map::DefaultHasher;
 use std::env;
 use std::fs;
+#[cfg(unix)]
 use std::hash::{Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
@@ -52,11 +54,6 @@ pub fn resolve_home() -> PathBuf {
 #[cfg(unix)]
 fn uid() -> u32 {
     unsafe { libc::getuid() }
-}
-
-#[cfg(not(unix))]
-fn uid() -> u32 {
-    0
 }
 
 /// Windows does not use socket files; the daemon records its TCP ports in
@@ -119,6 +116,11 @@ impl Paths {
 
     pub fn pub_socket(&self) -> PathBuf {
         socket_path(&self.home, "pub.sock")
+    }
+
+    /// Ports and token of the Windows daemon; unused on Unix.
+    pub fn endpoint_file(&self) -> PathBuf {
+        self.home.join("daemon.json")
     }
 
     pub fn pid_file(&self) -> PathBuf {

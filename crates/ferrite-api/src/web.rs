@@ -28,7 +28,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -107,20 +107,7 @@ pub fn read_token(path: &Path) -> Result<Option<String>> {
 }
 
 fn random_token() -> io::Result<String> {
-    let mut bytes = [0u8; 32];
-    #[cfg(unix)]
-    {
-        let mut source = fs::File::open("/dev/urandom")?;
-        source.read_exact(&mut bytes)?;
-    }
-    #[cfg(not(unix))]
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "web tokens require a Unix host",
-        ));
-    }
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(ferrite_proto::endpoint::new_token())
 }
 
 fn write_private(path: &Path, token: &str) -> io::Result<()> {

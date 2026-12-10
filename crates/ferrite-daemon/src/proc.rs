@@ -43,7 +43,7 @@ pub fn which(program: &str) -> Option<PathBuf> {
 /// Interpreter inferred from the script extension, unless the user set one.
 pub fn detect_interpreter(opts: &StartOptions) -> Result<Option<String>, String> {
     if opts.shell {
-        return Ok(Some("/bin/sh".to_string()));
+        return Ok(Some(shell_program().to_string()));
     }
     if let Some(explicit) = &opts.interpreter {
         let trimmed = explicit.trim();
@@ -160,16 +160,14 @@ pub fn plan_launch(
             line.push(' ');
             line.push_str(&shell_quote(arg));
         }
-        return Launch::Direct {
-            program: "/bin/sh".to_string(),
-            args: vec!["-c".to_string(), line],
-        };
+        return shell_launch(line);
     }
 
     let needs_wrapper = uses_ipc(opts);
 
     if let Some(interp) = interpreter {
-        if is_node_interpreter(interp) && needs_wrapper {
+        // The Node wrapper is a Unix helper (`fe-runtime`).
+        if cfg!(unix) && is_node_interpreter(interp) && needs_wrapper {
             let mut args = Vec::new();
             args.extend(opts.interpreter_args.iter().cloned());
             let config = serde_json::json!({
@@ -345,8 +343,79 @@ pub fn build_engine_command(program: &str, args: &[String], cwd: &Path) -> io::R
     Ok(cmd)
 }
 
+/// The shell used for `--shell` apps.
+pub fn shell_program() -> &'static str {
+    if cfg!(windows) {
+        "cmd"
+    } else {
+        "/bin/sh"
+    }
+}
+
+fn shell_launch(line: String) -> Launch {
+    if cfg!(windows) {
+        Launch::Direct {
+            program: "cmd".to_string(),
+            args: vec!["/C".to_string(), line],
+        }
+    } else {
+        Launch::Direct {
+            program: "/bin/sh".to_string(),
+            args: vec!["-c".to_string(), line],
+        }
+    }
+}
+
+/// Ask an app and its children to stop cleanly.
+pub fn interrupt(pid: u32) {
+    #[cfg(unix)]
+    {
+        if !signal_group(pid as i32, libc::SIGINT) {
+            signal_pid(pid as i32, libc::SIGINT);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T"])
+            .status();
+    }
+}
+
+/// Send a signal number to an app. Windows has no signals, so the app and its
+/// children stop at once.
+pub fn signal(pid: u32, sig: i32) -> bool {
+    #[cfg(unix)]
+    {
+        signal_group(pid as i32, sig) || signal_pid(pid as i32, sig)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = sig;
+        terminate(pid);
+        true
+    }
+}
+
+/// Force an app and its children to stop.
+pub fn terminate(pid: u32) {
+    #[cfg(unix)]
+    {
+        if !signal_group(pid as i32, libc::SIGKILL) {
+            signal_pid(pid as i32, libc::SIGKILL);
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .status();
+    }
+}
+
 /// Send a signal to a whole process group. Returns false when the group is
 /// already gone.
+#[cfg(unix)]
 pub fn signal_group(pgid: i32, sig: i32) -> bool {
     if pgid <= 1 {
         return false;
@@ -354,6 +423,7 @@ pub fn signal_group(pgid: i32, sig: i32) -> bool {
     unsafe { libc::killpg(pgid, sig) == 0 }
 }
 
+#[cfg(unix)]
 pub fn signal_pid(pid: i32, sig: i32) -> bool {
     if pid <= 1 {
         return false;

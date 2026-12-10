@@ -38,10 +38,7 @@ pub async fn connect(global: &Global) -> Result<Client> {
         });
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
         while std::time::Instant::now() < deadline {
-            if tokio::net::UnixStream::connect(paths.rpc_socket())
-                .await
-                .is_ok()
-            {
+            if ferrite_api::client::daemon_alive(&paths).await {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;

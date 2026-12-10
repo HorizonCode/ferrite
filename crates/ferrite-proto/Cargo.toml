@@ -14,3 +14,4 @@ libc = { workspace = true }
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 jiff = { workspace = true }
+getrandom = { workspace = true }

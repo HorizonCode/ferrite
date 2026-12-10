@@ -17,12 +17,26 @@ impl FileLock {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let file = OpenOptions::new()
+        let mut options = OpenOptions::new();
+        options
             .create(true)
             .truncate(false)
             .read(true)
-            .write(true)
-            .open(path)?;
+            .write(true);
+        #[cfg(not(unix))]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // No sharing: a second open of the same file fails while this one
+            // lives, which is the Windows form of the singleton lock.
+            options.share_mode(0);
+        }
+        let file = match options.open(path) {
+            Ok(file) => file,
+            // ERROR_SHARING_VIOLATION: another daemon holds the file.
+            #[cfg(not(unix))]
+            Err(error) if error.raw_os_error() == Some(32) => return Ok(None),
+            Err(error) => return Err(error),
+        };
         #[cfg(unix)]
         {
             use std::os::unix::io::AsRawFd;

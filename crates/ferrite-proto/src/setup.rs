@@ -5,6 +5,7 @@
 //! finishes or skips setup, so the questions are asked only once.
 
 use std::io;
+#[allow(unused_imports)]
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant};

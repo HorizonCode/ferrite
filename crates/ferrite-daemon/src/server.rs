@@ -1,4 +1,7 @@
 //! Socket server and daemon lifecycle.
+//!
+//! On Unix the daemon binds two Unix domain sockets. On Windows it binds two
+//! loopback TCP ports and records them, with an access token, in `daemon.json`.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -10,61 +13,35 @@ use ferrite_proto::framing::{read_frame, write_frame};
 use ferrite_proto::lock::FileLock;
 use ferrite_proto::paths::Paths;
 use ferrite_proto::rpc::{Request, Response};
-use tokio::io::AsyncWriteExt;
-use tokio::net::{TcpListener, UnixListener, UnixStream};
+#[cfg(not(unix))]
+use ferrite_proto::rpc::Reply;
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::net::TcpListener;
+#[cfg(unix)]
+use tokio::net::UnixListener;
 use tokio::sync::broadcast;
 
 use crate::daemon::{rotation_loop, sample_loop, Daemon};
 
-pub async fn run() -> Result<()> {
-    #[cfg(not(unix))]
-    {
-        anyhow::bail!(
-            "the Ferrite daemon requires Unix domain sockets; Windows is not supported yet"
-        );
-    }
-    #[cfg(unix)]
-    run_unix().await
-}
-
 #[cfg(unix)]
-async fn run_unix() -> Result<()> {
-    let paths = Paths::new();
-    paths
-        .ensure()
-        .context("cannot create the Ferrite home directory")?;
-
-    let lock_path = paths.lock_file();
-    let Some(_lock) = FileLock::try_acquire(&lock_path)
-        .with_context(|| format!("cannot lock {}", lock_path.display()))?
-    else {
-        eprintln!(
-            "ferrite daemon already running (pid file {})",
-            paths.pid_file().display()
-        );
-        return Ok(());
-    };
-
-    let _ = std::fs::remove_file(paths.web_url_file());
-    let _ = std::fs::remove_file(paths.rpc_socket());
-    let _ = std::fs::remove_file(paths.pub_socket());
-    std::fs::write(paths.pid_file(), std::process::id().to_string())
-        .context("cannot write the daemon pid file")?;
-
-    let daemon = Daemon::new(paths.clone());
-
+async fn bind_channels(paths: &Paths, daemon: &Arc<Daemon>) -> Result<()> {
     let rpc = UnixListener::bind(paths.rpc_socket())
         .with_context(|| format!("cannot bind {}", paths.rpc_socket().display()))?;
     let pubsub = UnixListener::bind(paths.pub_socket())
         .with_context(|| format!("cannot bind {}", paths.pub_socket().display()))?;
-
-    start_web(&paths, &daemon).await;
 
     let rpc_daemon = daemon.clone();
     tokio::spawn(async move {
         loop {
             match rpc.accept().await {
                 Ok((stream, _)) => {
+                    let same_user = stream
+                        .peer_cred()
+                        .map(|cred| cred.uid() == unsafe { libc::getuid() })
+                        .unwrap_or(true);
+                    if !same_user {
+                        continue;
+                    }
                     let daemon = rpc_daemon.clone();
                     tokio::spawn(async move { handle_rpc(stream, daemon).await });
                 }
@@ -85,6 +62,122 @@ async fn run_unix() -> Result<()> {
             }
         }
     });
+    Ok(())
+}
+
+#[cfg(not(unix))]
+async fn bind_channels(paths: &Paths, daemon: &Arc<Daemon>) -> Result<()> {
+    use ferrite_proto::endpoint::{new_token, Endpoint};
+    use std::net::Ipv4Addr;
+
+    let rpc = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .context("cannot bind the command port")?;
+    let pubsub = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .context("cannot bind the event port")?;
+    let endpoint = Endpoint {
+        rpc_port: rpc.local_addr()?.port(),
+        pub_port: pubsub.local_addr()?.port(),
+        token: new_token(),
+    };
+    endpoint
+        .save(&paths.endpoint_file())
+        .with_context(|| format!("cannot write {}", paths.endpoint_file().display()))?;
+
+    let rpc_token = endpoint.token.clone();
+    let rpc_daemon = daemon.clone();
+    tokio::spawn(async move {
+        loop {
+            match rpc.accept().await {
+                Ok((stream, _)) => {
+                    let daemon = rpc_daemon.clone();
+                    let token = rpc_token.clone();
+                    tokio::spawn(async move {
+                        let mut stream = stream;
+                        if !accept_token(&mut stream, &token).await {
+                            return;
+                        }
+                        handle_rpc(stream, daemon).await;
+                    });
+                }
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+            }
+        }
+    });
+
+    let pub_token = endpoint.token.clone();
+    let pub_daemon = daemon.clone();
+    tokio::spawn(async move {
+        loop {
+            match pubsub.accept().await {
+                Ok((stream, _)) => {
+                    let daemon = pub_daemon.clone();
+                    let token = pub_token.clone();
+                    tokio::spawn(async move {
+                        let mut stream = stream;
+                        if !accept_token(&mut stream, &token).await {
+                            return;
+                        }
+                        handle_pub(stream, daemon).await;
+                    });
+                }
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+            }
+        }
+    });
+    Ok(())
+}
+
+/// Check the first frame and answer it, so the client knows it may continue.
+#[cfg(not(unix))]
+async fn accept_token<S>(stream: &mut S, token: &str) -> bool
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let hello: ferrite_proto::endpoint::Hello = match read_frame(stream).await {
+        Ok(Some(hello)) => hello,
+        _ => return false,
+    };
+    if hello.token != token {
+        let _ = write_frame(stream, &Response::err(0, "invalid daemon token")).await;
+        return false;
+    }
+    write_frame(stream, &Response::ok(0, Reply::Ok)).await.is_ok()
+}
+
+pub async fn run() -> Result<()> {
+    let paths = Paths::new();
+    paths
+        .ensure()
+        .context("cannot create the Ferrite home directory")?;
+
+    let lock_path = paths.lock_file();
+    let Some(_lock) = FileLock::try_acquire(&lock_path)
+        .with_context(|| format!("cannot lock {}", lock_path.display()))?
+    else {
+        eprintln!(
+            "ferrite daemon already running (pid file {})",
+            paths.pid_file().display()
+        );
+        return Ok(());
+    };
+
+    let _ = std::fs::remove_file(paths.web_url_file());
+    #[cfg(unix)]
+    {
+        let _ = std::fs::remove_file(paths.rpc_socket());
+        let _ = std::fs::remove_file(paths.pub_socket());
+    }
+    #[cfg(not(unix))]
+    ferrite_proto::endpoint::Endpoint::remove(&paths.endpoint_file());
+    std::fs::write(paths.pid_file(), std::process::id().to_string())
+        .context("cannot write the daemon pid file")?;
+
+    let daemon = Daemon::new(paths.clone());
+    bind_channels(&paths, &daemon).await?;
+
+    start_web(&paths, &daemon).await;
 
     tokio::spawn(sample_loop(daemon.clone()));
     tokio::spawn(rotation_loop(daemon.clone()));
@@ -94,22 +187,48 @@ async fn run_unix() -> Result<()> {
         message: format!("ferrite daemon {} ready", ferrite_proto::VERSION),
     });
 
-    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let mut sigint = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())?;
-    let mut shutdown_rx = daemon.shutdown.subscribe();
-
-    tokio::select! {
-        _ = shutdown_rx.recv() => {}
-        _ = sigterm.recv() => {}
-        _ = sigint.recv() => {}
-    }
+    wait_for_shutdown(&daemon).await;
 
     daemon.shutdown_all().await;
-    let _ = std::fs::remove_file(paths.rpc_socket());
-    let _ = std::fs::remove_file(paths.pub_socket());
+    #[cfg(unix)]
+    {
+        let _ = std::fs::remove_file(paths.rpc_socket());
+        let _ = std::fs::remove_file(paths.pub_socket());
+    }
+    #[cfg(not(unix))]
+    ferrite_proto::endpoint::Endpoint::remove(&paths.endpoint_file());
     let _ = std::fs::remove_file(paths.web_url_file());
     let _ = std::fs::remove_file(paths.pid_file());
     Ok(())
+}
+
+async fn wait_for_shutdown(daemon: &Arc<Daemon>) {
+    let mut shutdown_rx = daemon.shutdown.subscribe();
+    #[cfg(unix)]
+    {
+        let Ok(mut sigterm) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        else {
+            return;
+        };
+        let Ok(mut sigint) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt())
+        else {
+            return;
+        };
+        tokio::select! {
+            _ = shutdown_rx.recv() => {}
+            _ = sigterm.recv() => {}
+            _ = sigint.recv() => {}
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        tokio::select! {
+            _ = shutdown_rx.recv() => {}
+            _ = tokio::signal::ctrl_c() => {}
+        }
+    }
 }
 
 async fn start_web(paths: &Paths, daemon: &Arc<Daemon>) {
@@ -178,17 +297,10 @@ fn web_address(config: &GlobalConfig) -> Result<SocketAddr> {
         .with_context(|| format!("invalid web address `{host}:{port}`"))
 }
 
-async fn handle_rpc(mut stream: UnixStream, daemon: Arc<Daemon>) {
-    #[cfg(unix)]
-    {
-        let same_user = stream
-            .peer_cred()
-            .map(|cred| cred.uid() == unsafe { libc::getuid() })
-            .unwrap_or(true);
-        if !same_user {
-            return;
-        }
-    }
+async fn handle_rpc<S>(mut stream: S, daemon: Arc<Daemon>)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     loop {
         let request: Request = match read_frame(&mut stream).await {
             Ok(Some(request)) => request,
@@ -206,7 +318,10 @@ async fn handle_rpc(mut stream: UnixStream, daemon: Arc<Daemon>) {
     }
 }
 
-async fn handle_pub(mut stream: UnixStream, daemon: Arc<Daemon>) {
+async fn handle_pub<S>(mut stream: S, daemon: Arc<Daemon>)
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
     let subscription: Subscription = match read_frame(&mut stream).await {
         Ok(Some(sub)) => sub,
         _ => return,

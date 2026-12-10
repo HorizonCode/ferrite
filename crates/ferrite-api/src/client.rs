@@ -5,18 +5,32 @@ use std::process::{Command as StdCommand, Stdio};
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
+#[cfg(not(unix))]
+use ferrite_proto::endpoint::{Endpoint, Hello};
 use ferrite_proto::events::{Event, Subscription};
 use ferrite_proto::framing::{read_frame, write_frame};
 use ferrite_proto::paths::Paths;
 use ferrite_proto::rpc::{Command, Reply, Request, Response};
 use ferrite_proto::{ProcessRecord, StartOptions, VERSION};
+#[cfg(unix)]
 use tokio::net::UnixStream;
+#[cfg(not(unix))]
+use tokio::net::TcpStream;
 
 #[cfg(unix)]
 use std::os::unix::process::CommandExt;
 
+/// Unix sockets on Unix; loopback TCP on Windows.
+#[cfg(unix)]
+type Conn = UnixStream;
+#[cfg(not(unix))]
+type Conn = TcpStream;
+
+#[cfg(not(unix))]
+const LOOPBACK: std::net::Ipv4Addr = std::net::Ipv4Addr::LOCALHOST;
+
 pub struct Client {
-    stream: UnixStream,
+    stream: Conn,
     next_id: u64,
     paths: Paths,
 }
@@ -28,7 +42,7 @@ impl Client {
         paths
             .ensure()
             .context("cannot create the Ferrite home directory")?;
-        if UnixStream::connect(paths.rpc_socket()).await.is_err() {
+        if open(&paths, false).await.is_err() {
             spawn_daemon(&paths)?;
             wait_for_daemon(&paths).await?;
         }
@@ -38,9 +52,7 @@ impl Client {
     /// Connect without auto-starting the daemon.
     pub async fn connect_existing() -> Result<Self> {
         let paths = Paths::new();
-        let stream = UnixStream::connect(paths.rpc_socket())
-            .await
-            .with_context(|| format!("cannot connect to {}", paths.rpc_socket().display()))?;
+        let stream = open(&paths, false).await?;
         let mut client = Client {
             stream,
             next_id: 0,
@@ -187,7 +199,7 @@ impl Client {
     /// starts a fresh daemon instead of talking to one that is shutting down.
     pub async fn wait_for_shutdown(&self, timeout: std::time::Duration) -> Result<()> {
         let deadline = tokio::time::Instant::now() + timeout;
-        while UnixStream::connect(self.paths.rpc_socket()).await.is_ok() {
+        while probe_rpc(&self.paths).await {
             if tokio::time::Instant::now() >= deadline {
                 return Err(anyhow!(
                     "the daemon did not shut down within {}s",
@@ -200,14 +212,9 @@ impl Client {
     }
 
     pub async fn subscribe(&self, sub: Subscription) -> Result<Bus> {
-        let mut stream = UnixStream::connect(self.paths.pub_socket())
+        let mut stream = open(&self.paths, true)
             .await
-            .with_context(|| {
-                format!(
-                    "cannot connect to the event socket {}",
-                    self.paths.pub_socket().display()
-                )
-            })?;
+            .context("cannot connect to the event socket")?;
         write_frame(&mut stream, &sub).await?;
         Ok(Bus {
             reader: tokio::io::BufReader::new(stream),
@@ -219,9 +226,9 @@ impl Client {
     }
 }
 
-/// Event stream from `pub.sock`.
+/// Event stream from the daemon.
 pub struct Bus {
-    reader: tokio::io::BufReader<UnixStream>,
+    reader: tokio::io::BufReader<Conn>,
 }
 
 impl Bus {
@@ -245,10 +252,19 @@ impl Bus {
     }
 }
 
+fn daemon_binary_name() -> &'static str {
+    if cfg!(windows) {
+        "fe-daemon.exe"
+    } else {
+        "fe-daemon"
+    }
+}
+
 fn daemon_binary() -> Result<PathBuf> {
+    let name = daemon_binary_name();
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let candidate = dir.join("fe-daemon");
+            let candidate = dir.join(name);
             if candidate.is_file() {
                 return Ok(candidate);
             }
@@ -256,7 +272,7 @@ fn daemon_binary() -> Result<PathBuf> {
     }
     if let Some(path) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path) {
-            let candidate = dir.join("fe-daemon");
+            let candidate = dir.join(name);
             if candidate.is_file() {
                 return Ok(candidate);
             }
@@ -288,6 +304,13 @@ fn spawn_daemon(paths: &Paths) -> Result<()> {
             Ok(())
         });
     }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const DETACHED_PROCESS: u32 = 0x0000_0008;
+        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+        cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP);
+    }
     cmd.spawn()
         .with_context(|| format!("cannot start the ferrite daemon ({})", binary.display()))?;
     Ok(())
@@ -296,7 +319,7 @@ fn spawn_daemon(paths: &Paths) -> Result<()> {
 async fn wait_for_daemon(paths: &Paths) -> Result<()> {
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
     while std::time::Instant::now() < deadline {
-        if UnixStream::connect(paths.rpc_socket()).await.is_ok() {
+        if open(paths, false).await.is_ok() {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -307,12 +330,68 @@ async fn wait_for_daemon(paths: &Paths) -> Result<()> {
     ))
 }
 
+/// Open the command or event channel and complete the Windows handshake.
+async fn open(paths: &Paths, events: bool) -> Result<Conn> {
+    #[cfg(unix)]
+    {
+        let target = if events {
+            paths.pub_socket()
+        } else {
+            paths.rpc_socket()
+        };
+        UnixStream::connect(&target)
+            .await
+            .with_context(|| format!("cannot connect to {}", target.display()))
+    }
+    #[cfg(not(unix))]
+    {
+        let endpoint =
+            Endpoint::load(&paths.endpoint_file()).context("the ferrite daemon is not running")?;
+        let port = if events {
+            endpoint.pub_port
+        } else {
+            endpoint.rpc_port
+        };
+        let mut stream = TcpStream::connect((LOOPBACK, port))
+            .await
+            .with_context(|| format!("cannot connect to 127.0.0.1:{port}"))?;
+        write_frame(
+            &mut stream,
+            &Hello {
+                token: endpoint.token.clone(),
+            },
+        )
+        .await?;
+        let reply: Response = read_frame(&mut stream)
+            .await?
+            .ok_or_else(|| anyhow!("the ferrite daemon closed the connection"))?;
+        if !reply.ok {
+            return Err(anyhow!(reply
+                .error
+                .unwrap_or_else(|| "the ferrite daemon refused the connection".into())));
+        }
+        Ok(stream)
+    }
+}
+
+/// Raw connection test, used while waiting for the daemon to close.
+async fn probe_rpc(paths: &Paths) -> bool {
+    #[cfg(unix)]
+    {
+        UnixStream::connect(paths.rpc_socket()).await.is_ok()
+    }
+    #[cfg(not(unix))]
+    {
+        match Endpoint::load(&paths.endpoint_file()) {
+            Ok(endpoint) => TcpStream::connect((LOOPBACK, endpoint.rpc_port)).await.is_ok(),
+            Err(_) => false,
+        }
+    }
+}
+
 /// True when the daemon socket answers.
 pub async fn daemon_alive(paths: &Paths) -> bool {
-    if UnixStream::connect(paths.rpc_socket()).await.is_err() {
-        return false;
-    }
-    true
+    open(paths, false).await.is_ok()
 }
 
 pub fn _path_of(paths: &Paths) -> &Path {

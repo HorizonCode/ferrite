@@ -2,6 +2,7 @@ pub mod compose;
 pub mod config;
 pub mod cron;
 pub mod ecosystem;
+pub mod endpoint;
 pub mod error;
 pub mod events;
 pub mod framing;

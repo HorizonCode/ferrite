@@ -663,9 +663,7 @@ impl Supervisor {
                     Ctl::Signal { sig, reply } => {
                         let mut result = Err("app is not running".to_string());
                         for child in &running {
-                            if proc::signal_group(child.pid as i32, sig)
-                                || proc::signal_pid(child.pid as i32, sig)
-                            {
+                            if proc::signal(child.pid, sig) {
                                 result = Ok(());
                             }
                         }
@@ -992,7 +990,7 @@ impl Supervisor {
                     .ok();
                 if let Some(child) = replacement {
                     if let Some(previous) = old.get(instance) {
-                        proc::signal_group(previous.pid as i32, libc::SIGINT);
+                        proc::interrupt(previous.pid);
                     }
                     running.push(child);
                 }
@@ -1147,7 +1145,7 @@ impl Supervisor {
                 Err(e) => {
                     self.log_internal(&e).await;
                     for child in &spawned {
-                        proc::signal_group(child.pid as i32, libc::SIGKILL);
+                        proc::terminate(child.pid);
                     }
                     for runtime in self.snap.read().await.containers.clone().iter().rev() {
                         container::remove(&runtime.engine, &runtime.name).await;
@@ -1441,9 +1439,7 @@ impl Supervisor {
         self.set_status(ProcStatus::Stopping, None).await;
         while let Some(child) = running.pop() {
             let pid = child.pid;
-            if !proc::signal_group(pid as i32, libc::SIGINT) {
-                proc::signal_pid(pid as i32, libc::SIGINT);
-            }
+            proc::interrupt(pid);
             let deadline =
                 tokio::time::Instant::now() + Duration::from_millis(self.opts.kill_timeout.max(1));
             let mut exited = false;
@@ -1457,9 +1453,7 @@ impl Supervisor {
                 }
             }
             if !exited {
-                if !proc::signal_group(pid as i32, libc::SIGKILL) {
-                    proc::signal_pid(pid as i32, libc::SIGKILL);
-                }
+                proc::terminate(pid);
                 let hard = tokio::time::Instant::now() + Duration::from_secs(2);
                 while let Ok(Some(exit)) = tokio::time::timeout_at(hard, exit_rx.recv()).await {
                     self.record_exit(&exit).await;
@@ -1526,8 +1520,8 @@ impl Supervisor {
                     let _ = stdin.write_all(line.as_bytes()).await;
                     let _ = stdin.flush().await;
                 }
-            } else if !proc::signal_group(child.pid as i32, libc::SIGINT) {
-                proc::signal_pid(child.pid as i32, libc::SIGINT);
+            } else {
+                proc::interrupt(child.pid);
             }
         }
 
@@ -1546,9 +1540,7 @@ impl Supervisor {
 
         if !pending.is_empty() {
             for pid in &pending {
-                if !proc::signal_group(*pid as i32, libc::SIGKILL) {
-                    proc::signal_pid(*pid as i32, libc::SIGKILL);
-                }
+                proc::terminate(*pid);
             }
             let hard = tokio::time::Instant::now() + Duration::from_secs(2);
             while !pending.is_empty() {
@@ -1566,7 +1558,7 @@ impl Supervisor {
         // (for example background jobs that ignore SIGINT).
         if self.opts.treekill {
             for pid in &group_pids {
-                let _ = proc::signal_group(*pid as i32, libc::SIGKILL);
+                proc::terminate(*pid);
             }
         }
 
