@@ -59,6 +59,10 @@ irm https://raw.githubusercontent.com/HorizonCode/ferrite/refs/heads/main/instal
 Pass options to the Unix script after `sh -s --`, for example
 `curl -fsSL .../install.sh | sh -s -- --yes --prefix "$HOME/.local"`.
 
+Update an installed copy later with `fe upgrade`. It runs the same installer
+against the prefix of the running `fe`; `--check` and `--dry-run` show the
+source and the command first.
+
 ### Unix
 
 From a checkout:

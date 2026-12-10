@@ -3,7 +3,7 @@
 Generated from `fe --help` and each subcommand help. Re-generate with:
 
 ```sh
-for c in start stop restart reload gracefulReload delete scale reset kill list jlist prettylist describe monit pid id ping report logs flush reloadLogs install uninstall "module:generate" publish package save resurrect import takeover setup import-containers startup unstartup sendSignal send trigger attach set get conf unset multiset env update ecosystem web serve deploy completion; do
+for c in start stop restart reload gracefulReload delete scale reset kill list jlist prettylist describe monit pid id ping report logs flush reloadLogs install uninstall "module:generate" publish package save resurrect import takeover setup import-containers startup unstartup sendSignal send trigger attach set get conf unset multiset env update ecosystem web serve deploy upgrade completion; do
   fe "$c" --help
   echo
 done
@@ -1175,6 +1175,26 @@ Options:
   -s, --silent                 Suppress informational output
       --no-daemon              Run the daemon in the foreground for debugging
       --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe upgrade
+
+```
+Update fe from the repository
+
+Usage: fe upgrade [OPTIONS]
+
+Options:
+      --no-color               Disable colored output
+      --prefix <PREFIX>        Install prefix (default: the prefix of the running fe)
+      --ref <REF>              Git ref to install from [default: main]
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --repo <OWNER/NAME>      Repository to install from [default: HorizonCode/ferrite]
+      --check                  Print the version and the source, then stop
+      --namespace <NAMESPACE>  Namespace used when starting apps
+      --dry-run                Print the installer command, then stop
   -h, --help                   Print help
 ```
 

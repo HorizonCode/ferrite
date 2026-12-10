@@ -221,6 +221,16 @@ See [Migrating from PM2](migration.md).
 
 See [Deploy](deploy.md).
 
+## Updates
+
+- `fe upgrade` downloads the install script from the repository and runs it
+  against the prefix of the running `fe`.
+- `fe upgrade --check` prints the version and the source, and `--dry-run`
+  prints the installer command without running it.
+- `--ref` picks a branch or tag. `--prefix` overrides the install prefix.
+
+The running daemon keeps the old build until it restarts.
+
 ## Modules
 
 - `fe install ferrite-logrotate` adds log rotation as a module.
