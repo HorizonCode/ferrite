@@ -2131,6 +2131,25 @@ pub fn startup(
 /// root, so `sudo` prompts in the user's terminal; callers must treat a failure
 /// as non-fatal when the processes are already running.
 fn install_startup(options: &StartupOptions, start: bool) -> Result<()> {
+    if options.system == InitSystem::Windows {
+        // The task file needs no root write; only schtasks may ask for admin.
+        let unit_path = options.unit_path();
+        if let Some(parent) = unit_path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("cannot create {}", parent.display()))?;
+        }
+        std::fs::write(&unit_path, options.unit_bytes())
+            .with_context(|| format!("cannot write {}", unit_path.display()))?;
+        let command = if start {
+            options.install_command()
+        } else {
+            match options.enable_command() {
+                Some(command) => command,
+                None => return Ok(()),
+            }
+        };
+        return run_shell(&command);
+    }
     let unit = options.generate();
     let unit_path = options.unit_path();
     let temp = std::env::temp_dir().join(format!("fe-unit-{}", std::process::id()));
@@ -2154,14 +2173,24 @@ fn install_startup(options: &StartupOptions, start: bool) -> Result<()> {
         options.enable_command()
     };
     if let Some(enable) = enable {
-        let enable_status = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(&enable)
-            .status()
-            .context("cannot enable the service")?;
-        if !enable_status.success() {
-            bail!("failed to enable the service: {enable}");
-        }
+        run_shell(&enable)?;
+    }
+    Ok(())
+}
+
+/// Run a service command through the platform shell.
+fn run_shell(command: &str) -> Result<()> {
+    let (program, args) = if cfg!(windows) {
+        ("cmd", vec!["/C", command])
+    } else {
+        ("sh", vec!["-c", command])
+    };
+    let status = std::process::Command::new(program)
+        .args(args)
+        .status()
+        .with_context(|| format!("cannot run: {command}"))?;
+    if !status.success() {
+        bail!("command failed: {command}");
     }
     Ok(())
 }
@@ -2182,13 +2211,9 @@ pub fn unstartup(
     let command = options.uninstall_command();
     println!("# remove with:\n#   {command}");
     if install {
-        let status = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(&command)
-            .status()
-            .context("cannot run the uninstall command")?;
-        if !status.success() {
-            bail!("failed to remove the service; run manually: {command}");
+        run_shell(&command)?;
+        if options.system == InitSystem::Windows {
+            let _ = std::fs::remove_file(options.unit_path());
         }
         println!("removed");
     }

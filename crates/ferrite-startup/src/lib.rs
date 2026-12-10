@@ -118,11 +118,21 @@ impl StartupOptions {
     }
 
     fn daemon(&self) -> String {
-        self.bin_dir.join("fe-daemon").to_string_lossy().to_string()
+        let name = if self.system == InitSystem::Windows {
+            "fe-daemon.exe"
+        } else {
+            "fe-daemon"
+        };
+        self.bin_dir.join(name).to_string_lossy().to_string()
     }
 
     fn cli(&self) -> String {
-        self.bin_dir.join("fe").to_string_lossy().to_string()
+        let name = if self.system == InitSystem::Windows {
+            "fe.exe"
+        } else {
+            "fe"
+        };
+        self.bin_dir.join(name).to_string_lossy().to_string()
     }
 
     fn home_str(&self) -> String {
@@ -142,9 +152,9 @@ impl StartupOptions {
             InitSystem::OpenRc => PathBuf::from(format!("/etc/init.d/{}", self.service_name)),
             InitSystem::Rcd => PathBuf::from(format!("/usr/local/etc/rc.d/{}", self.service_name)),
             InitSystem::SystemV => PathBuf::from(format!("/etc/init.d/{}", self.service_name)),
-            InitSystem::Windows => {
-                PathBuf::from(format!("%ProgramData%\\ferrite\\{}.xml", self.service_name))
-            }
+            // The task file lives in the Ferrite home, so writing it needs no
+            // administrator rights. `schtasks` reads it once, at creation.
+            InitSystem::Windows => self.home.join(format!("{}.xml", self.service_name)),
         }
     }
 
@@ -157,6 +167,20 @@ impl StartupOptions {
             InitSystem::Rcd => self.rcd(),
             InitSystem::SystemV => self.sysv(),
             InitSystem::Windows => self.windows(),
+        }
+    }
+
+    /// Bytes for the unit file. A Windows task file must be UTF-16.
+    pub fn unit_bytes(&self) -> Vec<u8> {
+        let unit = self.generate();
+        if self.system == InitSystem::Windows {
+            let mut bytes = vec![0xFF, 0xFE];
+            for code in unit.encode_utf16() {
+                bytes.extend_from_slice(&code.to_le_bytes());
+            }
+            bytes
+        } else {
+            unit.into_bytes()
         }
     }
 
@@ -184,9 +208,10 @@ impl StartupOptions {
                 self.service_name, self.service_name
             ),
             InitSystem::Windows => format!(
-                "sc create {} binPath= \"{}\" start= auto",
+                "schtasks /Create /TN \"{}\" /XML \"{}\" /F && schtasks /Run /TN \"{}\"",
                 self.service_name,
-                self.daemon()
+                self.unit_path().display(),
+                self.service_name
             ),
         }
     }
@@ -206,10 +231,11 @@ impl StartupOptions {
             InitSystem::OpenRc => format!("sudo rc-update add {} default", self.service_name),
             InitSystem::Rcd => format!("sudo sysrc {}_enable=YES", self.service_name),
             InitSystem::SystemV => format!("sudo update-rc.d {} defaults", self.service_name),
+            // A created task starts at the next logon, so this is enough.
             InitSystem::Windows => format!(
-                "sc create {} binPath= \"{}\" start= auto",
+                "schtasks /Create /TN \"{}\" /XML \"{}\" /F",
                 self.service_name,
-                self.daemon()
+                self.unit_path().display()
             ),
         })
     }
@@ -247,7 +273,9 @@ impl StartupOptions {
                 self.service_name,
                 self.unit_path().display()
             ),
-            InitSystem::Windows => format!("sc delete {}", self.service_name),
+            InitSystem::Windows => {
+                format!("schtasks /Delete /TN \"{}\" /F", self.service_name)
+            }
         }
     }
 
@@ -400,15 +428,47 @@ impl StartupOptions {
         )
     }
 
+    /// Task Scheduler task: start the daemon at logon, then restore the apps.
     fn windows(&self) -> String {
         format!(
-            "Ferrite runs as a Windows service via `sc`:\n\
-             \x20 sc create {service} binPath= \"{daemon}\" start= auto\n\
-             \x20 sc description {service} \"Ferrite process manager\"\n\
-             \x20 sc start {service}\n\
-             Windows support for the daemon IPC socket is not implemented yet.\n",
+            "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n\
+             <Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n\
+             \x20 <RegistrationInfo>\n\
+             \x20   <Description>Ferrite process manager</Description>\n\
+             \x20   <URI>\\{service}</URI>\n\
+             \x20 </RegistrationInfo>\n\
+             \x20 <Triggers>\n\
+             \x20   <LogonTrigger>\n\
+             \x20     <Enabled>true</Enabled>\n\
+             \x20   </LogonTrigger>\n\
+             \x20 </Triggers>\n\
+             \x20 <Settings>\n\
+             \x20   <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n\
+             \x20   <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\n\
+             \x20   <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n\
+             \x20   <StartWhenAvailable>true</StartWhenAvailable>\n\
+             \x20   <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\n\
+             \x20   <RestartOnFailure>\n\
+             \x20     <Interval>PT1M</Interval>\n\
+             \x20     <Count>3</Count>\n\
+             \x20   </RestartOnFailure>\n\
+             \x20   <Enabled>true</Enabled>\n\
+             \x20 </Settings>\n\
+             \x20 <Actions Context=\"Author\">\n\
+             \x20   <Exec>\n\
+             \x20     <Command>cmd.exe</Command>\n\
+             \x20     <Arguments>/C set \"FERRITE_HOME={home}\" &amp;&amp; \"{daemon}\"</Arguments>\n\
+             \x20   </Exec>\n\
+             \x20   <Exec>\n\
+             \x20     <Command>cmd.exe</Command>\n\
+             \x20     <Arguments>/C set \"FERRITE_HOME={home}\" &amp;&amp; \"{cli}\" resurrect</Arguments>\n\
+             \x20   </Exec>\n\
+             \x20 </Actions>\n\
+             </Task>\n",
             service = self.service_name,
+            home = self.home_str(),
             daemon = self.daemon(),
+            cli = self.cli(),
         )
     }
 }
@@ -555,6 +615,42 @@ mod tests {
     }
 
     #[test]
+    fn windows_task_starts_daemon_at_logon() {
+        let xml = opts(InitSystem::Windows).generate();
+        assert!(xml.contains("<LogonTrigger>"));
+        assert!(xml.contains("fe-daemon.exe"));
+        assert!(xml.contains("resurrect"));
+        assert!(xml.contains("FERRITE_HOME=/var/lib/ferrite"));
+        assert!(xml.contains("&amp;&amp;"));
+        assert!(xml.trim_end().ends_with("</Task>"));
+        assert!(!xml.contains("not implemented"));
+    }
+
+    #[test]
+    fn windows_task_file_is_utf16() {
+        let bytes = opts(InitSystem::Windows).unit_bytes();
+        assert_eq!(&bytes[..2], &[0xFF, 0xFE]);
+        let codes: Vec<u16> = bytes[2..]
+            .chunks(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        let text = String::from_utf16(&codes).unwrap();
+        assert!(text.contains("<Task version=\"1.2\""));
+    }
+
+    #[test]
+    fn windows_commands_use_schtasks() {
+        let options = opts(InitSystem::Windows);
+        assert!(options.install_command().contains("schtasks /Create"));
+        assert!(options.install_command().contains("schtasks /Run"));
+        let enable = options.enable_command().unwrap();
+        assert!(enable.contains("schtasks /Create"));
+        assert!(!enable.contains("schtasks /Run"));
+        assert!(options.uninstall_command().contains("schtasks /Delete"));
+        assert!(options.unit_path().ends_with("ferrite.xml"));
+    }
+
+    #[test]
     fn install_commands_mention_service() {
         for system in [
             InitSystem::Systemd,
@@ -562,6 +658,7 @@ mod tests {
             InitSystem::OpenRc,
             InitSystem::Rcd,
             InitSystem::SystemV,
+            InitSystem::Windows,
         ] {
             let cmd = opts(system).install_command();
             assert!(cmd.contains("ferrite"), "{system:?} -> {cmd}");

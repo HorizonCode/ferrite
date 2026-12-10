@@ -56,7 +56,7 @@ See [Commands](commands.md) for every command and flag.
   long `SIGINT` may take before `SIGKILL`.
 - `save` and `resurrect` keep the app list across a daemon restart.
 - `startup` and `unstartup` write a boot entry for systemd, launchd, upstart,
-  openrc, rcd, systemv or Windows `sc`.
+  openrc, rcd, systemv or the Windows Task Scheduler.
 - `autostart` controls whether an app starts with the daemon.
 
 ## Tasks
@@ -283,7 +283,9 @@ The running daemon keeps the old build until it restarts.
 
 ## Limits
 
-- Windows runs the CLI only. The daemon needs Unix sockets.
+- Windows builds, but no run is tested yet. The daemon uses loopback TCP
+  with a token file instead of Unix sockets, and `startup` writes a Task
+  Scheduler task. Neither has run on Windows.
 - PM2 Plus and Keymetrics are not supported.
 - The file watcher polls. Very large trees are slower than inotify.
 - Cluster apps show one row. Workers are reached through the Node wrapper.
