@@ -20,6 +20,12 @@ const outDir = path.join(siteDir, "dist");
 const pages = [
   { slug: "index", file: "README.md", label: "Overview", section: "Start here" },
   {
+    slug: "installation",
+    file: "INSTALLATION.md",
+    label: "Install",
+    section: "Start here",
+  },
+  {
     slug: "features",
     file: "docs/features.md",
     label: "All features",
@@ -298,6 +304,7 @@ function shell({ page, title, body, toc }) {
     <div class="topbar-actions">
       <nav class="topnav">
         <a href="index.html">Overview</a>
+        <a href="installation.html">Install</a>
         <a href="features.html">Features</a>
         <a href="commands.html">Commands</a>
         <a href="${repoUrl}" rel="noopener">GitHub</a>

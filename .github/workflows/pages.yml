@@ -8,6 +8,7 @@ on:
       - "docs/**"
       - "site/**"
       - "README.md"
+      - "INSTALLATION.md"
       - "COMPATIBILITY.md"
       - ".github/workflows/pages.yml"
   workflow_dispatch:
