@@ -116,6 +116,11 @@ checkout, it downloads the repository first:
   curl -fsSL \
     https://raw.githubusercontent.com/HorizonCode/ferrite/refs/heads/main/install.sh | sudo sh
 
+Without sudo the installer uses ~/.local when /usr/local/bin is not writable:
+
+  curl -fsSL \
+    https://raw.githubusercontent.com/HorizonCode/ferrite/refs/heads/main/install.sh | sh
+
 Options:
   --prefix DIR       installation prefix (interactive default: ~/.local for
                      non-root, /usr/local for root)

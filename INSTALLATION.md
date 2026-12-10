@@ -19,10 +19,16 @@ wrapper is Unix-only, so `cluster`, `wait_ready`, `shutdown_with_message`,
 
 ## One-line install
 
-macOS, Linux and FreeBSD:
+macOS, Linux and FreeBSD, system install with `sudo` (`/usr/local`):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/HorizonCode/ferrite/refs/heads/main/install.sh | sudo sh
+```
+
+The same, for your user only and without `sudo` (`~/.local`):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/HorizonCode/ferrite/refs/heads/main/install.sh | sh
 ```
 
 Windows PowerShell:
@@ -35,10 +41,10 @@ The installer downloads the repository, builds the release binaries, copies
 them to a prefix and puts that prefix on PATH. It installs Rust with rustup when
 Cargo is missing, and builds the dashboard when npm is present.
 
-Piped from the web there is no prompt. With `sudo` the installer uses
-`/usr/local`, so the binaries land in `/usr/local/bin`. Without `sudo` it uses
-`~/.local` when `/usr/local/bin` is not writable, and changes only your own
-shell profile. To pass options, keep them after `sh -s --`, for example
+Piped from the web there is no prompt. With `sudo` the binaries land in
+`/usr/local/bin`. Without `sudo` the installer uses `~/.local` when
+`/usr/local/bin` is not writable, and changes only your own shell profile. To
+pass options, keep them after `sh -s --`, for example
 `curl -fsSL .../install.sh | sudo sh -s -- --yes --prefix /usr/local`.
 
 ## Unix source install
