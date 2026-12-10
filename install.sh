@@ -19,6 +19,79 @@ BUILD_EXPLICIT=0
 PATH_MODIFIED_FILES=
 PATH_RELOAD_CMD=
 
+# The script may be piped from the web, so there is no checkout next to it.
+SOURCE_ROOT=
+WORK_DIR=
+REPO_SLUG=${FERRITE_REPO:-HorizonCode/ferrite}
+REPO_REF=${FERRITE_REF:-main}
+if [ -f "$SCRIPT_DIR/Cargo.toml" ]; then
+    SOURCE_ROOT=$SCRIPT_DIR
+fi
+
+cleanup() {
+    if [ -n "$WORK_DIR" ] && [ -d "$WORK_DIR" ]; then
+        rm -rf "$WORK_DIR"
+    fi
+}
+trap cleanup EXIT HUP INT TERM
+
+download() {
+    if command -v curl >/dev/null 2>&1; then
+        curl --proto '=https' --tlsv1.2 -fsSL "$1" -o "$2"
+    elif command -v wget >/dev/null 2>&1; then
+        wget -qO "$2" "$1"
+    else
+        printf 'install: curl or wget is required to download the source.\n' >&2
+        return 1
+    fi
+}
+
+fetch_source() {
+    printf 'Downloading %s (%s)...\n' "$REPO_SLUG" "$REPO_REF"
+    WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/ferrite-install.XXXXXX")
+    if ! download "https://codeload.github.com/$REPO_SLUG/tar.gz/refs/heads/$REPO_REF" "$WORK_DIR/source.tar.gz"; then
+        printf 'install: could not download the repository.\n' >&2
+        exit 1
+    fi
+    mkdir -p "$WORK_DIR/src"
+    if ! tar -xzf "$WORK_DIR/source.tar.gz" -C "$WORK_DIR/src"; then
+        printf 'install: could not extract the repository.\n' >&2
+        exit 1
+    fi
+    SOURCE_ROOT=$(find "$WORK_DIR/src" -mindepth 1 -maxdepth 1 -type d | head -n 1)
+    if [ -z "$SOURCE_ROOT" ] || [ ! -f "$SOURCE_ROOT/Cargo.toml" ]; then
+        printf 'install: the downloaded archive does not look like Ferrite.\n' >&2
+        exit 1
+    fi
+    printf 'Source:   %s\n' "$SOURCE_ROOT"
+}
+
+# The dashboard is embedded in fe-daemon, so build it before cargo reads it.
+build_web() {
+    if [ ! -f "$SOURCE_ROOT/web/package.json" ]; then
+        return 0
+    fi
+    if [ -f "$SOURCE_ROOT/crates/ferrite-assets/web/index.html" ]; then
+        return 0
+    fi
+    if ! command -v npm >/dev/null 2>&1; then
+        printf 'install: npm not found; the daemon will run without the dashboard.\n' >&2
+        return 0
+    fi
+    printf 'Building the web dashboard...\n'
+    if ! (
+        cd "$SOURCE_ROOT/web" || exit 1
+        if [ -f package-lock.json ]; then
+            npm ci --no-audit --no-fund
+        else
+            npm install --no-audit --no-fund
+        fi
+        npm run build
+    ); then
+        printf 'install: the dashboard failed to build; the daemon will run without it.\n' >&2
+    fi
+}
+
 if [ -n "$PREFIX" ]; then
     PREFIX_EXPLICIT=1
 fi
@@ -36,6 +109,12 @@ Run without options from a terminal for an interactive install. The installer
 detects the OS, offers an install location, installs Rust with rustup if Cargo
 is missing, and adds the binary directory to your shell's PATH.
 
+The script can also be piped from the web. When it does not sit inside a
+checkout, it downloads the repository first:
+
+  curl -fsSL \
+    https://raw.githubusercontent.com/HorizonCode/ferrite/refs/heads/main/install.sh | sh
+
 Options:
   --prefix DIR       installation prefix (interactive default: ~/.local for
                      non-root, /usr/local for root)
@@ -50,7 +129,7 @@ Options:
   -h, --help         show this help
 
 Environment:
-  PREFIX, BINDIR, FROM_DIR, CARGO, CARGO_HOME
+  PREFIX, BINDIR, FROM_DIR, CARGO, CARGO_HOME, FERRITE_REPO, FERRITE_REF
 EOF
 }
 
@@ -352,6 +431,10 @@ if [ "$ASSUME_YES" -eq 0 ] && [ -t 0 ] && [ -t 1 ]; then
     INTERACTIVE=1
 fi
 
+if [ "$UNINSTALL" -eq 1 ] && [ ! -f "$SCRIPT_DIR/uninstall.sh" ]; then
+    fetch_source
+fi
+
 if [ "$UNINSTALL" -eq 1 ]; then
     if [ "$PREFIX_EXPLICIT" -eq 0 ]; then
         if [ "$INTERACTIVE" -eq 1 ]; then
@@ -378,7 +461,12 @@ if [ "$UNINSTALL" -eq 1 ]; then
     if [ "$PURGE" -eq 1 ]; then
         set -- "$@" --purge
     fi
-    exec "$SCRIPT_DIR/uninstall.sh" "$@"
+    UNINSTALL_SCRIPT="$SCRIPT_DIR/uninstall.sh"
+    if [ ! -f "$UNINSTALL_SCRIPT" ]; then
+        UNINSTALL_SCRIPT="$SOURCE_ROOT/uninstall.sh"
+    fi
+    "$UNINSTALL_SCRIPT" "$@"
+    exit $?
 fi
 
 if [ -z "$PREFIX" ]; then
@@ -426,6 +514,10 @@ if [ "$BUILD" -eq 0 ] && [ -z "$FROM_DIR" ]; then
     fi
 fi
 
+if [ "$BUILD" -eq 1 ] && [ -z "$SOURCE_ROOT" ]; then
+    fetch_source
+fi
+
 if [ "$BUILD" -eq 1 ]; then
     ensure_rust
 fi
@@ -448,11 +540,12 @@ fi
 
 if [ "$BUILD" -eq 1 ]; then
     printf 'Building Ferrite (release)...\n'
-    if ! (cd "$SCRIPT_DIR" && "$CARGO" build --release --workspace); then
+    build_web
+    if ! (cd "$SOURCE_ROOT" && "$CARGO" build --release --workspace); then
         printf 'install: cargo build failed.\n' >&2
         exit 1
     fi
-    FROM_DIR="$SCRIPT_DIR/target/release"
+    FROM_DIR="$SOURCE_ROOT/target/release"
 fi
 
 if [ -z "$FROM_DIR" ] || [ ! -d "$FROM_DIR" ]; then
@@ -480,14 +573,14 @@ for binary in fe fe-daemon fe-runtime; do
     fi
 done
 
-if [ -d "$SCRIPT_DIR/assets" ]; then
+if [ -n "$SOURCE_ROOT" ] && [ -d "$SOURCE_ROOT/assets" ]; then
     if ! install -d "$ASSET_DIR"; then
         printf 'install: cannot create %s; run with sudo or choose --prefix.\n' "$ASSET_DIR" >&2
         exit 1
     fi
     for asset in ferrite-icon-dark.svg ferrite-icon-light.svg ferrite-logo-dark.svg ferrite-logo-light.svg ferrite-icon-dark.ico ferrite-icon-dark.icns; do
-        if [ -f "$SCRIPT_DIR/assets/$asset" ]; then
-            install -m 644 "$SCRIPT_DIR/assets/$asset" "$ASSET_DIR/$asset"
+        if [ -f "$SOURCE_ROOT/assets/$asset" ]; then
+            install -m 644 "$SOURCE_ROOT/assets/$asset" "$ASSET_DIR/$asset"
         fi
     done
     printf 'Installed assets: %s\n' "$ASSET_DIR"
@@ -528,4 +621,8 @@ printf '\nnext:\n'
 printf '  %s/fe web                     # dashboard URL + token\n' "$BINDIR"
 printf '  %s/fe start ./your-app\n' "$BINDIR"
 printf '  %s/fe save && %s/fe startup --install\n' "$BINDIR" "$BINDIR"
-printf '\nuninstall with: %s/uninstall.sh --prefix %s\n' "$SCRIPT_DIR" "$PREFIX"
+if [ -f "$SCRIPT_DIR/uninstall.sh" ]; then
+    printf '\nuninstall with: %s/uninstall.sh --prefix %s\n' "$SCRIPT_DIR" "$PREFIX"
+else
+    printf '\nuninstall with the same command and --uninstall, or with uninstall.sh from a checkout.\n'
+fi
