@@ -264,6 +264,7 @@ if [ "$PKG" -eq 1 ] && [ "$OS" = macos ]; then
         echo "building the macOS package..."
         "$ROOT/packaging/macos/build-pkg.sh" \
             --version "$VERSION" \
+            --arch "$ARCH" \
             --from "$FROM_DIR" \
             --no-build \
             --dist "$DIST_DIR"
@@ -275,6 +276,6 @@ if [ "$CHECKSUM" -eq 1 ] && [ -f "$ARCHIVE.sha256" ]; then
     echo "sha256:  $ARCHIVE.sha256"
 fi
 echo "stage:   $STAGE"
-if [ -f "$DIST_DIR/Ferrite-$VERSION.pkg" ]; then
-    echo "pkg:     $DIST_DIR/Ferrite-$VERSION.pkg"
+if [ -f "$DIST_DIR/Ferrite-$VERSION-$ARCH.pkg" ]; then
+    echo "pkg:     $DIST_DIR/Ferrite-$VERSION-$ARCH.pkg"
 fi

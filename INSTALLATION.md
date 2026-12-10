@@ -100,7 +100,8 @@ Release bundles are built with the scripts in
 - `.tar.gz` and `.zip` archives for every platform. Unpack one and run
   `install.sh --from <bundle>/bin`, or copy the three binaries to a directory
   on PATH yourself.
-- `Ferrite-<version>.pkg` for macOS. It installs under `/usr/local` by default.
+- `Ferrite-<version>-<arch>.pkg` for macOS (`aarch64` or `x86_64`). It installs
+  under `/usr/local` by default.
 - `Ferrite-Setup-<version>.exe` for Windows. It installs per-user under
   `%LOCALAPPDATA%\Ferrite` and adds a **Settings > Apps** entry.
 

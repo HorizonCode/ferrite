@@ -5,6 +5,8 @@ on:
   push:
     tags:
       - "v*"
+  release:
+    types: [created]
 
 permissions:
   contents: read
@@ -34,13 +36,27 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      - name: Resolve version
+        id: version
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          REF_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          set -euo pipefail
+          tag="${RELEASE_TAG:-$REF_TAG}"
+          version="${tag#v}"
+          if [ -n "$version" ]; then
+            echo "value=$version" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Build release bundle
         shell: bash
         run: |
           set -euo pipefail
           args=(--target "${{ matrix.target }}")
-          if [[ "${GITHUB_REF_TYPE}" == "tag" && "${GITHUB_REF_NAME}" == v* ]]; then
-            args+=(--version "${GITHUB_REF_NAME#v}")
+          if [ -n "${{ steps.version.outputs.value }}" ]; then
+            args+=(--version "${{ steps.version.outputs.value }}")
           fi
           bash packaging/build-release.sh "${args[@]}"
 
@@ -53,3 +69,63 @@ jobs:
             dist/*.pkg
             dist/*.sha256
           if-no-files-found: error
+
+  # Attach every bundle to the GitHub release for the tag. A tag push with no
+  # release yet creates one with generated notes, so the assets always land on
+  # a release.
+  attach:
+    name: Attach to release
+    needs: bundle
+    if: github.event_name == 'release' || github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          path: artifacts
+
+      - name: Collect assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          count=0
+          while IFS= read -r -d '' file; do
+            name=$(basename "$file")
+            if [ -e "dist/$name" ]; then
+              echo "skipping $name from ${file#artifacts/}: a file with that name is already collected"
+              continue
+            fi
+            cp "$file" "dist/$name"
+            count=$((count + 1))
+          done < <(find artifacts -type f -print0)
+          echo "collected $count asset(s)"
+          ls -l dist
+
+      - name: Upload assets to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.event.release.tag_name }}
+          REF_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: |
+          set -euo pipefail
+          tag="${RELEASE_TAG:-$REF_TAG}"
+          if [ -z "$tag" ]; then
+            echo "no tag for ${GITHUB_REF}; nothing to attach" >&2
+            exit 1
+          fi
+          shopt -s nullglob
+          files=(dist/*)
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "no assets were collected" >&2
+            exit 1
+          fi
+          if gh release upload "$tag" "${files[@]}" --clobber; then
+            echo "uploaded ${#files[@]} asset(s) to release $tag"
+          else
+            echo "no release for $tag yet; creating it with the assets"
+            gh release create "$tag" "${files[@]}" \
+              --title "$tag" --generate-notes --verify-tag
+          fi

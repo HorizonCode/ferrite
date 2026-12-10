@@ -17,13 +17,16 @@ On macOS with Xcode command-line tools:
 
 ```sh
 packaging/macos/build-pkg.sh
-packaging/macos/build-pkg.sh --prefix /opt/ferrite --sign "Developer ID Installer: ..."
+packaging/macos/build-pkg.sh --arch x86_64 --prefix /opt/ferrite --sign "Developer ID Installer: ..."
 ```
 
-The result is `dist/Ferrite-<version>.pkg`, installing the three binaries and
-the wordmark/icon assets under the selected prefix (default `/usr/local`). It
-is unsigned unless `--sign` is supplied; notarization is a separate release
-step. Use `--dist DIR` to write the package somewhere else.
+The result is `dist/Ferrite-<version>-<arch>.pkg`, installing the three
+binaries and the wordmark/icon assets under the selected prefix (default
+`/usr/local`). The architecture label comes from `--arch` and defaults to the
+host (`aarch64` or `x86_64`), so the arm64 and x86_64 packages of one release
+have different names. The package is unsigned unless `--sign` is supplied;
+notarization is a separate release step. Use `--dist DIR` to write the package
+somewhere else.
 
 `packaging/build-release.sh` builds this package automatically when the bundle
 OS is macOS and the host is macOS with `pkgbuild` available. Pass `--no-pkg` to
@@ -62,8 +65,8 @@ packaging/build-release.sh --target x86_64-pc-windows-msvc
 The archive is named `ferrite-<version>-<os>-<arch>.tar.gz` on macOS, Linux and
 FreeBSD, and `ferrite-<version>-windows-<arch>.zip` on Windows. A `.sha256`
 file is written next to it when `sha256sum` or `shasum` is available. On macOS
-with `pkgbuild`, the same run also writes `Ferrite-<version>.pkg`; `--no-pkg`
-skips it.
+with `pkgbuild`, the same run also writes `Ferrite-<version>-<arch>.pkg`;
+`--no-pkg` skips it.
 
 When `--target` is set without `--from`, the script runs
 `cargo build --release --workspace --target <triple>` and reads binaries from
@@ -100,6 +103,10 @@ bundle with:
 
 `.github/workflows/release-bundles.yml` builds the macOS (arm64 and x86_64),
 Linux (x86_64 and arm64), and Windows (x86_64) bundles on native runners. It
-runs for `v*` tags and manual dispatches, and uploads each archive and checksum
-as a workflow artifact. It does not create a GitHub release or publish
-anything.
+runs for `v*` tags, for a newly created release and for manual dispatches, and
+uploads each archive and checksum as a workflow artifact.
+
+On a tag push or a release event the `attach` job adds every archive, package
+and checksum to the release for that tag. If the tag has no release yet, the job
+creates one with GitHub's generated notes, so a `v*` tag push always ends with a
+release that holds the bundles.

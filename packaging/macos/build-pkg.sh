@@ -5,6 +5,7 @@ set -eu
 
 ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 VERSION=${VERSION:-$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/Cargo.toml" | head -n 1)}
+ARCH=${ARCH:-}
 PREFIX=${PREFIX:-/usr/local}
 FROM_DIR=${FROM_DIR:-"$ROOT/target/release"}
 DIST_DIR=${DIST_DIR:-"$ROOT/dist"}
@@ -19,6 +20,7 @@ Usage: packaging/macos/build-pkg.sh [options]
 
 Options:
   --version VERSION   package version (default: workspace version)
+  --arch ARCH         architecture label (default: the host, e.g. aarch64)
   --prefix DIR        install prefix (default: /usr/local)
   --from DIR          use prebuilt binaries from DIR (implies --no-build)
   --no-build          do not run cargo build --release
@@ -26,13 +28,15 @@ Options:
   --sign IDENTITY     codesign the package with this identity
   -h, --help          show this help
 
-The output is written to dist/Ferrite-VERSION.pkg.
+The output is written to dist/Ferrite-VERSION-ARCH.pkg, so the arm64 and x86_64
+packages of one release have different names.
 EOF
 }
 
 while [ $# -gt 0 ]; do
     case "$1" in
         --version) VERSION=${2:?--version requires a value}; shift 2 ;;
+        --arch) ARCH=${2:?--arch requires a value}; shift 2 ;;
         --prefix) PREFIX=${2:?--prefix requires a directory}; shift 2 ;;
         --from) FROM_DIR=${2:?--from requires a directory}; BUILD=0; shift 2 ;;
         --no-build) BUILD=0; shift ;;
@@ -61,6 +65,14 @@ case "$PREFIX" in
     *) echo "build-pkg: --prefix must be absolute" >&2; exit 1 ;;
 esac
 
+if [ -z "$ARCH" ]; then
+    case "$(uname -m)" in
+        arm64|aarch64) ARCH=aarch64 ;;
+        x86_64|amd64) ARCH=x86_64 ;;
+        *) ARCH=$(uname -m) ;;
+    esac
+fi
+
 mkdir -p "$DIST_DIR"
 STAGE="$DIST_DIR/pkgroot"
 rm -rf "$STAGE"
@@ -82,7 +94,7 @@ if command -v xattr >/dev/null 2>&1; then
     xattr -cr "$STAGE"
 fi
 
-OUT="$DIST_DIR/Ferrite-$VERSION.pkg"
+OUT="$DIST_DIR/Ferrite-$VERSION-$ARCH.pkg"
 rm -f "$OUT"
 if [ -n "$SIGN_ID" ]; then
     pkgbuild --root "$STAGE" --identifier dev.ferrite.cli --version "$VERSION" \
