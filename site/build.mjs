@@ -143,6 +143,68 @@ function buildToc(html) {
   };
 }
 
+/** Plain text of one HTML fragment, for the search index. */
+function stripHtml(html) {
+  return html
+    .replace(/<(script|style)[\s\S]*?<\/\1>/gi, " ")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/g, " ")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&amp;/g, "&")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** One search entry per section of a page, plus the text above the first heading. */
+function searchEntries(page, html) {
+  const marks = [...html.matchAll(/<h([1-4]) id="([^"]+)">([\s\S]*?)<\/h\1>/g)];
+  const entries = [];
+  if (marks.length === 0) {
+    const text = stripHtml(html).slice(0, 4000);
+    if (text) entries.push({ page: page.label, url: `${page.slug}.html`, anchor: "", heading: page.label, text });
+    return entries;
+  }
+  const intro = stripHtml(
+    html.slice(0, marks[0].index).replace(/<h1>[\s\S]*?<\/h1>/, " "),
+  ).slice(0, 4000);
+  if (intro) {
+    entries.push({ page: page.label, url: `${page.slug}.html`, anchor: "", heading: page.label, text: intro });
+  }
+  marks.forEach((mark, i) => {
+    const start = mark.index + mark[0].length;
+    const end = i + 1 < marks.length ? marks[i + 1].index : html.length;
+    entries.push({
+      page: page.label,
+      url: `${page.slug}.html`,
+      anchor: mark[2],
+      heading: stripHtml(mark[3]),
+      text: stripHtml(html.slice(start, end)).slice(0, 4000),
+    });
+  });
+  return entries;
+}
+
+const searchMarkup = `<button id="search-open" class="search-open" type="button" aria-label="Search the docs" aria-haspopup="dialog">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.2-4.2"/></svg>
+        <span class="search-label">Search</span>
+        <kbd>/</kbd>
+      </button>`;
+
+const searchDialog = `<dialog id="search-dialog" class="search-dialog" aria-label="Search the docs">
+    <div class="search-field">
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.2-4.2"/></svg>
+      <input id="search-input" type="text" placeholder="Search the docs" autocomplete="off" spellcheck="false" aria-controls="search-results" aria-describedby="search-status" aria-label="Search the docs">
+      <button id="search-close" class="search-close" type="button" aria-label="Close search">Esc</button>
+    </div>
+    <p id="search-status" class="search-status" aria-live="polite"></p>
+    <div id="search-results" class="search-results"></div>
+    <p class="search-foot">Enter opens the first match. Up and Down move through the list.</p>
+  </dialog>
+  <script src="search.js" defer></script>`;
+
 const themeScript = `(function () {
   var modes = ["system", "light", "dark"];
   var labels = { system: "System", light: "Light", dark: "Dark" };
@@ -240,6 +302,7 @@ function shell({ page, title, body, toc }) {
         <a href="commands.html">Commands</a>
         <a href="${repoUrl}" rel="noopener">GitHub</a>
       </nav>
+      ${searchMarkup}
       ${themeButton}
     </div>
   </header>
@@ -260,6 +323,7 @@ ${body}
       ${toc.side}
     </aside>
   </div>
+  ${searchDialog}
 </body>
 </html>
 `;
@@ -267,6 +331,8 @@ ${body}
 
 await rm(outDir, { recursive: true, force: true });
 await mkdir(outDir, { recursive: true });
+
+const searchIndex = [];
 
 for (const page of pages) {
   const source = await readFile(path.join(root, page.file), "utf8");
@@ -292,6 +358,8 @@ for (const page of pages) {
     .replace(/<\/table>/g, "</table></div>");
   body = addHeadingIds(body);
 
+  searchIndex.push(...searchEntries(page, body));
+
   await writeFile(
     path.join(outDir, `${page.slug}.html`),
     shell({ page, title, body, toc: buildToc(body) }),
@@ -303,6 +371,8 @@ await cp(path.join(root, "assets"), path.join(outDir, "assets"), {
   filter: (source) => !/\.(icns|ico)$/.test(source),
 });
 await cp(path.join(siteDir, "style.css"), path.join(outDir, "style.css"));
+await cp(path.join(siteDir, "search.js"), path.join(outDir, "search.js"));
+await writeFile(path.join(outDir, "search-index.json"), JSON.stringify(searchIndex));
 await writeFile(path.join(outDir, ".nojekyll"), "");
 
 console.log(`Built ${pages.length} pages in ${path.relative(root, outDir)}`);
