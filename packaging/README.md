@@ -4,35 +4,12 @@ Ferrite has source installers for Unix-like systems and Windows, plus
 cross-platform release bundles. Bundle scripts never publish anything; they
 write to `dist/`.
 
-## Unix (macOS, Linux, FreeBSD)
+## Installers
 
-```sh
-./install.sh                         # interactive install
-./install.sh --yes --prefix "$HOME/.local"
-./install.sh --from dist/ferrite-0.1.0-macos-aarch64/bin
-./install.sh --uninstall             # delegates to uninstall.sh
-```
-
-`install.sh` detects macOS, Linux or FreeBSD and, when Cargo is missing, offers
-to install the stable Rust toolchain with rustup. `--yes` accepts defaults for
-unattended installs, and `--no-rust` disables the bootstrap. It adds the binary
-directory to PATH in the matching shell profile (`~/.zshrc` for zsh,
-`~/.bashrc` and an existing `~/.bash_profile` for bash, the fish `config.fish`,
-or `~/.profile` otherwise) using a managed `# >>> ferrite >>>` block, and prints
-the `source` command that reloads the current shell; `--no-path` skips the
-profile edit. It installs `fe`, `fe-daemon`, `fe-runtime` and the
-wordmark/icon assets under `share/ferrite/assets`. It does not install an init
-service; run `fe save && fe startup --install` after installing.
-
-```sh
-./uninstall.sh                       # remove binaries + this prefix's PATH block, keep ~/.ferrite
-./uninstall.sh --service             # also remove the init service
-./uninstall.sh --purge               # also remove ~/.ferrite (logs, tokens, modules)
-```
-
-Alternatively, `fe uninstall --self` removes the three binaries in the current
-executable's directory and stops a running daemon. Add `--purge` to remove the
-Ferrite home too. This is what the installed binaries support on every OS.
+`install.sh`, `install.ps1`, `uninstall.sh` and `uninstall.ps1` build and
+install Ferrite, and the installed binaries can remove themselves with
+`fe uninstall --self`. Their flags, the update steps and the uninstall steps are
+in [INSTALLATION.md](../INSTALLATION.md).
 
 ## macOS .pkg
 
@@ -66,24 +43,6 @@ The result is `dist\Ferrite-Setup-<version>.exe`. It installs per-user under
 ships the wordmark/icon assets, and uses the Ferrite icon for the installer and
 uninstall entry.
 
-Remove the installed app through **Settings > Apps > Installed apps** (or
-**Control Panel > Programs and Features**). `fe uninstall --self` is a no-op on
-Windows so it cannot bypass the installer's app-management entry.
-
-For a binary-only install without building the installer:
-
-```powershell
-.\install.ps1
-.\install.ps1 -From .\release
-.\uninstall.ps1
-.\uninstall.ps1 -Purge
-```
-
-**Windows limitation:** Ferrite's daemon currently requires Unix domain sockets.
-The Windows installer ships and exposes the CLI binaries, but process
-management does not run on Windows yet. The `.exe` is useful for command
-generation, ecosystem files, deployment helpers and the SDKs, not as a working
-background process manager.
 
 ## Cross-platform release bundles
 
