@@ -8,7 +8,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use ferrite_api::Client;
 use ferrite_assets::{ECOSYSTEM_JS, ECOSYSTEM_JSON, MODULE_INDEX_JS, MODULE_PACKAGE_JSON};
 use ferrite_proto::compose::{is_compose_file, COMPOSE_FILES};
-use ferrite_proto::config::{ComposeSpec, GlobalConfig, StartOptions, Watch, SETTINGS};
+use ferrite_proto::config::{ComposeSpec, GlobalConfig, StartOptions, Task, Watch, SETTINGS};
 use ferrite_proto::ecosystem::Ecosystem;
 use ferrite_proto::events::{Event, Subscription};
 use ferrite_proto::lock::FileLock;
@@ -58,6 +58,19 @@ fn parse_instances(value: &str) -> Result<i64> {
         .trim()
         .parse::<i64>()
         .map_err(|_| anyhow!("invalid instances value `{value}`"))
+}
+
+/// The flags take one command line per use and have no name; a task with a
+/// name, a schedule or several commands comes from an ecosystem file.
+fn command_tasks(commands: &[String]) -> Vec<Task> {
+    commands
+        .iter()
+        .map(|command| Task {
+            name: None,
+            schedule: None,
+            commands: vec![command.clone()],
+        })
+        .collect()
 }
 
 fn apply_flags(opts: &mut StartOptions, args: &StartArgs) -> Result<()> {
@@ -134,6 +147,12 @@ fn apply_flags(opts: &mut StartOptions, args: &StartArgs) -> Result<()> {
     }
     if args.shutdown_with_message {
         opts.shutdown_with_message = true;
+    }
+    if !args.pre_start_task.is_empty() {
+        opts.pre_start_tasks = command_tasks(&args.pre_start_task);
+    }
+    if !args.post_task.is_empty() {
+        opts.post_tasks = command_tasks(&args.post_task);
     }
     if let Some(path) = &args.out_file {
         opts.out_file = Some(path.clone());
@@ -609,6 +628,11 @@ pub async fn reset(targets: Vec<String>, global: &Global) -> Result<()> {
 pub async fn kill(global: &Global) -> Result<()> {
     let mut client = connect(global).await?;
     client.kill_daemon().await?;
+    // A following command must not reach the daemon while it is still going
+    // down; `fe kill` returns only when the socket is closed.
+    client
+        .wait_for_shutdown(std::time::Duration::from_secs(10))
+        .await?;
     if !global.silent {
         render::done(
             "Stopped all processes and shut down the daemon.",

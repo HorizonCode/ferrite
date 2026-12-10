@@ -225,6 +225,184 @@ fn start_crash_restart_stop_delete() {
 }
 
 #[test]
+fn pre_start_tasks_run_every_command_before_each_start_and_restart() {
+    let sandbox = Sandbox::new("pre-start");
+    sandbox.write_script(
+        "build.sh",
+        "#!/bin/sh\nprintf 'built\\n' >> pre-start.txt\n",
+    );
+    sandbox.write_script("app.sh", "#!/bin/bash\nwhile true; do sleep 1; done\n");
+    std::fs::write(
+        sandbox.work.join("ecosystem.config.json"),
+        r#"{ "apps": [{ "name": "built", "script": "app.sh", "pre_start_tasks": [
+            { "name": "build", "commands": ["sh build.sh", "sh build.sh"] }
+        ] }] }"#,
+    )
+    .unwrap();
+
+    sandbox.fe_ok(&["start", "ecosystem.config.json"]);
+    let records = sandbox.wait_for("app to be online", |r| {
+        !r.is_empty() && status_of(r, 0) == "online"
+    });
+    assert_eq!(records[0]["pre_start_tasks"][0]["name"], "build");
+    assert_eq!(
+        records[0]["pre_start_tasks"][0]["commands"][1],
+        "sh build.sh"
+    );
+    let first = std::fs::read_to_string(sandbox.work.join("pre-start.txt")).unwrap_or_default();
+    assert_eq!(first.lines().count(), 2, "{first}");
+    let err_log = records[0]["err_log_path"].as_str().unwrap_or_default();
+    let log = std::fs::read_to_string(err_log).unwrap_or_default();
+    assert!(log.contains("pre-start task build: sh build.sh"), "{log}");
+
+    sandbox.fe_ok(&["restart", "built"]);
+    sandbox.wait_for("restart to finish", |r| {
+        !r.is_empty()
+            && r[0]["restart_count"].as_u64().unwrap_or(0) >= 1
+            && status_of(r, 0) == "online"
+    });
+    let second = std::fs::read_to_string(sandbox.work.join("pre-start.txt")).unwrap_or_default();
+    assert_eq!(second.lines().count(), 4, "{second}");
+}
+
+#[test]
+fn a_named_pre_start_task_shows_in_the_status() {
+    let sandbox = Sandbox::new("pre-start-status");
+    sandbox.write_script("app.sh", "#!/bin/bash\nwhile true; do sleep 1; done\n");
+    std::fs::write(
+        sandbox.work.join("ecosystem.config.json"),
+        r#"{ "apps": [{ "name": "slow", "script": "app.sh", "pre_start_tasks": [
+            { "name": "build", "commands": ["sleep 5"] }
+        ] }] }"#,
+    )
+    .unwrap();
+
+    sandbox.fe_ok(&["start", "ecosystem.config.json"]);
+    let records = sandbox.wait_for("the task in the status", |r| {
+        !r.is_empty() && r[0]["current_task"] == "build"
+    });
+    assert_eq!(status_of(&records, 0), "launching");
+    sandbox.wait_for("app to be online", |r| {
+        !r.is_empty() && status_of(r, 0) == "online"
+    });
+    let records = sandbox.jlist();
+    assert_eq!(records[0]["current_task"], serde_json::Value::Null);
+}
+
+#[test]
+fn post_start_tasks_run_after_the_app_starts() {
+    let sandbox = Sandbox::new("post-start");
+    sandbox.write_script(
+        "app.sh",
+        "#!/bin/bash\necho started >> order.txt\nwhile true; do sleep 1; done\n",
+    );
+    std::fs::write(
+        sandbox.work.join("ecosystem.config.json"),
+        r#"{ "apps": [{ "name": "after", "script": "app.sh", "post_tasks": [
+            { "name": "notify", "commands": ["echo post >> order.txt"] }
+        ] }] }"#,
+    )
+    .unwrap();
+
+    sandbox.fe_ok(&["start", "ecosystem.config.json"]);
+    sandbox.wait_for("the post task to finish", |_| {
+        std::fs::read_to_string(sandbox.work.join("order.txt"))
+            .map(|text| text.lines().count() >= 2)
+            .unwrap_or(false)
+    });
+    let order = std::fs::read_to_string(sandbox.work.join("order.txt")).unwrap_or_default();
+    let lines: Vec<&str> = order.lines().collect();
+    assert_eq!(lines, vec!["started", "post"], "{order}");
+    let records = sandbox.jlist();
+    assert_eq!(status_of(&records, 0), "online");
+    let err_log = records[0]["err_log_path"].as_str().unwrap_or_default();
+    let log = std::fs::read_to_string(err_log).unwrap_or_default();
+    assert!(log.contains("post-start task notify:"), "{log}");
+}
+
+#[test]
+fn a_slow_post_start_task_does_not_delay_a_stop() {
+    let sandbox = Sandbox::new("post-start-slow");
+    sandbox.write_script("app.sh", "#!/bin/bash\nwhile true; do sleep 1; done\n");
+    std::fs::write(
+        sandbox.work.join("ecosystem.config.json"),
+        r#"{ "apps": [{ "name": "slowpost", "script": "app.sh", "post_tasks": [
+            { "name": "slow", "commands": ["sleep 60"] }
+        ] }] }"#,
+    )
+    .unwrap();
+
+    sandbox.fe_ok(&["start", "ecosystem.config.json"]);
+    sandbox.wait_for("app to be online", |r| {
+        !r.is_empty() && status_of(r, 0) == "online"
+    });
+
+    let started = Instant::now();
+    sandbox.fe_ok(&["stop", "slowpost"]);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "stop waited for the post task: {:?}",
+        started.elapsed()
+    );
+    sandbox.wait_for("app to be stopped", |r| {
+        !r.is_empty() && status_of(r, 0) == "stopped"
+    });
+}
+
+#[test]
+fn a_failed_post_start_task_keeps_the_app_running() {
+    let sandbox = Sandbox::new("post-start-fail");
+    sandbox.write_script("app.sh", "#!/bin/bash\nwhile true; do sleep 1; done\n");
+    std::fs::write(
+        sandbox.work.join("ecosystem.config.json"),
+        r#"{ "apps": [{ "name": "kept", "script": "app.sh", "post_tasks": [
+            { "name": "notify", "commands": ["exit 3"] }
+        ] }] }"#,
+    )
+    .unwrap();
+
+    sandbox.fe_ok(&["start", "ecosystem.config.json"]);
+    let records = sandbox.wait_for("the failed post task in the log", |r| {
+        if r.is_empty() {
+            return false;
+        }
+        let err_log = r[0]["err_log_path"].as_str().unwrap_or_default();
+        std::fs::read_to_string(err_log)
+            .map(|log| log.contains("post-start task exited with code 3"))
+            .unwrap_or(false)
+    });
+    assert_eq!(status_of(&records, 0), "online");
+}
+
+#[test]
+fn a_failed_pre_start_task_keeps_the_app_errored() {
+    let sandbox = Sandbox::new("pre-start-fail");
+    sandbox.write_script(
+        "app.sh",
+        "#!/bin/bash\nprintf 'ran\\n' > app-ran.txt\nwhile true; do sleep 1; done\n",
+    );
+
+    sandbox.fe_ok(&[
+        "start",
+        "app.sh",
+        "--name",
+        "broken",
+        "--pre-start-task",
+        "exit 7",
+    ]);
+    let records = sandbox.wait_for("errored state", |r| {
+        !r.is_empty() && status_of(r, 0) == "errored"
+    });
+    assert!(
+        !sandbox.work.join("app-ran.txt").exists(),
+        "the app ran after a failed pre-start"
+    );
+    let err_log = records[0]["err_log_path"].as_str().unwrap_or_default();
+    let log = std::fs::read_to_string(err_log).unwrap_or_default();
+    assert!(log.contains("pre-start task exited with code 7"), "{log}");
+}
+
+#[test]
 fn reload_env_refreshes_environment_on_reload_and_restart() {
     let sandbox = Sandbox::new("reload-env");
     sandbox.write_script(

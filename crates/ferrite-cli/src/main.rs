@@ -91,6 +91,12 @@ pub struct StartArgs {
     pub listen_timeout: Option<u64>,
     #[arg(long, alias = "shutdown_with_message")]
     pub shutdown_with_message: bool,
+    /// Run a shell task in the app directory before each start (repeatable)
+    #[arg(long = "pre-start-task", alias = "pre-start", value_name = "COMMAND")]
+    pub pre_start_task: Vec<String>,
+    /// Run a shell task in the app directory after each start (repeatable)
+    #[arg(long = "post-task", alias = "post-start-task", value_name = "COMMAND")]
+    pub post_task: Vec<String>,
     #[arg(short = 'o', long, alias = "output", alias = "out_file")]
     pub out_file: Option<String>,
     #[arg(short = 'e', long, alias = "error", alias = "error_file")]

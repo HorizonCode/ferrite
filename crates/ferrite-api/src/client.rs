@@ -183,6 +183,22 @@ impl Client {
         self.request(Command::Kill).await.map(|_| ())
     }
 
+    /// Wait until the daemon socket refuses connections, so the next command
+    /// starts a fresh daemon instead of talking to one that is shutting down.
+    pub async fn wait_for_shutdown(&self, timeout: std::time::Duration) -> Result<()> {
+        let deadline = tokio::time::Instant::now() + timeout;
+        while UnixStream::connect(self.paths.rpc_socket()).await.is_ok() {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(anyhow!(
+                    "the daemon did not shut down within {}s",
+                    timeout.as_secs()
+                ));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        Ok(())
+    }
+
     pub async fn subscribe(&self, sub: Subscription) -> Result<Bus> {
         let mut stream = UnixStream::connect(self.paths.pub_socket())
             .await

@@ -2,7 +2,7 @@
 
 use std::fmt::Display;
 
-use ferrite_proto::config::DEFAULT_NAMESPACE;
+use ferrite_proto::config::{Task, DEFAULT_NAMESPACE};
 use ferrite_proto::record::{ProcStatus, ProcessRecord};
 
 use crate::color;
@@ -240,6 +240,50 @@ const MIN_TABLE_NAME: usize = 10;
 const MAX_TABLE_NAME: usize = 32;
 const MIN_TABLE_STATUS: usize = 9;
 
+/// One line per task: the schedule, then the name, then the commands.
+fn task_lines(tasks: &[Task]) -> String {
+    tasks
+        .iter()
+        .map(|task| {
+            let mut line = String::new();
+            if let Some(schedule) = task
+                .schedule
+                .as_deref()
+                .map(str::trim)
+                .filter(|schedule| !schedule.is_empty())
+            {
+                line.push_str(schedule);
+                line.push_str(" · ");
+            }
+            if let Some(name) = task
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+            {
+                line.push_str(name);
+                line.push_str(": ");
+            }
+            line.push_str(&task.commands.join(" && "));
+            line
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Status text plus the running task, so a build is visible in `fe list`.
+fn status_text(record: &ProcessRecord) -> String {
+    match record
+        .current_task
+        .as_deref()
+        .map(str::trim)
+        .filter(|task| !task.is_empty())
+    {
+        Some(task) => format!("{} {task}", record.status.as_str()),
+        None => record.status.as_str().to_string(),
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct ListLayout {
     name: usize,
@@ -289,7 +333,7 @@ impl ListLayout {
                 .max(8),
             status: records
                 .iter()
-                .map(|record| format!("● {}", record.status.as_str()).chars().count())
+                .map(|record| format!("● {}", status_text(record)).chars().count())
                 .max()
                 .unwrap_or(7)
                 .max(MIN_TABLE_STATUS),
@@ -378,7 +422,7 @@ impl ListLayout {
         let status = paint(
             format!(
                 "{:<width$}",
-                fit(&format!("● {}", record.status.as_str()), self.status),
+                fit(&format!("● {}", status_text(record)), self.status),
                 width = self.status
             ),
             status_code(record.status),
@@ -446,7 +490,7 @@ fn terminal_width() -> usize {
 /// Narrow terminals get one block per app instead of a table: a name and status
 /// line, then one muted line with the numbers.
 fn compact_list_row(record: &ProcessRecord, color: bool, width: usize) -> Vec<String> {
-    let status = format!("● {}", record.status.as_str());
+    let status = format!("● {}", status_text(record));
     let status_width = status.chars().count();
     let name_width = width.saturating_sub(status_width + GAP.len()).max(1);
     let name = paint(
@@ -793,7 +837,7 @@ pub fn describe(records: &[ProcessRecord], color: bool) {
         if index > 0 {
             println!();
         }
-        let status = format!("● {}", record.status.as_str());
+        let status = format!("● {}", status_text(record));
         println!(
             "{}  {}",
             paint(&record.name, TITLE, color),
@@ -969,6 +1013,15 @@ pub fn describe(records: &[ProcessRecord], color: bool) {
             "shutdown with message",
             record.shutdown_with_message.to_string(),
         );
+        if !record.pre_start_tasks.is_empty() {
+            push!("pre-start tasks", task_lines(&record.pre_start_tasks));
+        }
+        if !record.post_tasks.is_empty() {
+            push!("post-start tasks", task_lines(&record.post_tasks));
+        }
+        if !record.cron_tasks.is_empty() {
+            push!("cron tasks", task_lines(&record.cron_tasks));
+        }
         push!("user", record.user.clone().unwrap_or_else(|| "N/A".into()));
         if let Some(code) = record.exit_code {
             push!("last exit code", code.to_string());
