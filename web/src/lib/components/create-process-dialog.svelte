@@ -34,6 +34,8 @@
   type Mode = "custom" | "ecosystem";
   type BrowseTarget = "script" | "cwd" | "ecosystem";
   type EnvRow = { key: string; value: string };
+  type TaskRow = { name: string; commands: string };
+  type CronTaskRow = { schedule: string; name: string; commands: string };
 
   type FormState = {
     name: string;
@@ -63,6 +65,9 @@
     wait_ready: boolean;
     listen_timeout: string;
     shutdown_with_message: boolean;
+    pre_start_tasks: TaskRow[];
+    post_tasks: TaskRow[];
+    cron_tasks: CronTaskRow[];
     watch: boolean;
     watch_paths: string;
     ignore_watch: string;
@@ -121,6 +126,9 @@
       wait_ready: false,
       listen_timeout: "3000",
       shutdown_with_message: false,
+      pre_start_tasks: [{ name: "", commands: "" }],
+      post_tasks: [{ name: "", commands: "" }],
+      cron_tasks: [{ schedule: "", name: "", commands: "" }],
       watch: false,
       watch_paths: "",
       ignore_watch: "",
@@ -290,6 +298,24 @@
     setText(app, "increment_var", form.increment_var);
     setText(app, "post_update", form.post_update);
 
+    const preStartTasks = taskPayload(form.pre_start_tasks);
+    if (preStartTasks.length > 0) app.pre_start_tasks = preStartTasks;
+    const postTasks = taskPayload(form.post_tasks);
+    if (postTasks.length > 0) app.post_tasks = postTasks;
+    for (const task of form.cron_tasks) {
+      if (!task.schedule.trim() && !task.name.trim() && !task.commands.trim()) continue;
+      if (!task.schedule.trim()) {
+        error = "Each cron task needs a schedule, such as */5 * * * *.";
+        return null;
+      }
+      if (!task.commands.trim()) {
+        error = "Each cron task needs at least one command.";
+        return null;
+      }
+    }
+    const cronTasks = cronPayload(form.cron_tasks);
+    if (cronTasks.length > 0) app.cron_tasks = cronTasks;
+
     const env = parseEnv();
     if (Object.keys(env).length > 0) app.env = env;
     return app;
@@ -409,6 +435,63 @@
   function removeEnv(index: number) {
     form.envRows = form.envRows.filter((_, rowIndex) => rowIndex !== index);
     if (form.envRows.length === 0) form.envRows = [{ key: "", value: "" }];
+  }
+
+  function addTask(list: "pre" | "post") {
+    const row = { name: "", commands: "" };
+    if (list === "pre") form.pre_start_tasks = [...form.pre_start_tasks, row];
+    else form.post_tasks = [...form.post_tasks, row];
+  }
+
+  function removeTask(list: "pre" | "post", index: number) {
+    const rows = (list === "pre" ? form.pre_start_tasks : form.post_tasks).filter(
+      (_, rowIndex) => rowIndex !== index,
+    );
+    const next = rows.length > 0 ? rows : [{ name: "", commands: "" }];
+    if (list === "pre") form.pre_start_tasks = next;
+    else form.post_tasks = next;
+  }
+
+  function addCronTask() {
+    form.cron_tasks = [...form.cron_tasks, { schedule: "", name: "", commands: "" }];
+  }
+
+  function removeCronTask(index: number) {
+    const rows = form.cron_tasks.filter((_, rowIndex) => rowIndex !== index);
+    form.cron_tasks = rows.length > 0 ? rows : [{ schedule: "", name: "", commands: "" }];
+  }
+
+  function taskCommands(value: string): string[] {
+    return value
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+  }
+
+  function taskPayload(rows: TaskRow[]) {
+    return rows
+      .map((task) => {
+        const commands = taskCommands(task.commands);
+        if (commands.length === 0) return null;
+        const name = task.name.trim();
+        return name ? { name, commands } : { commands };
+      })
+      .filter((task): task is { name?: string; commands: string[] } => task !== null);
+  }
+
+  function cronPayload(rows: CronTaskRow[]) {
+    return rows
+      .map((task) => {
+        const commands = taskCommands(task.commands);
+        const schedule = task.schedule.trim();
+        if (!schedule || commands.length === 0) return null;
+        const name = task.name.trim();
+        return name ? { schedule, name, commands } : { schedule, commands };
+      })
+      .filter(
+        (task): task is { schedule: string; name?: string; commands: string[] } =>
+          task !== null,
+      );
   }
 
   $effect(() => {
@@ -717,6 +800,113 @@
                       <CreateField label="Instance variable"><Input bind:value={form.instance_var} placeholder="APP_INSTANCE" /></CreateField>
                       <CreateField label="Increment variable"><Input bind:value={form.increment_var} placeholder="optional" /></CreateField>
                       <CreateField label="Post-update command"><Input bind:value={form.post_update} placeholder="optional" /></CreateField>
+                      <CreateField
+                        label="Pre-start tasks"
+                        hint="Each task runs before every start and restart; its name shows in the status. One command per line."
+                        class="create-span-2"
+                      >
+                        <div class="create-env-list">
+                          {#each form.pre_start_tasks as task, index}
+                            <div class="create-task-row">
+                              <Input
+                                bind:value={task.name}
+                                placeholder="name (optional)"
+                                aria-label={`Pre-start task name ${index + 1}`}
+                              />
+                              <Textarea
+                                bind:value={task.commands}
+                                placeholder="bun install"
+                                rows={2}
+                                aria-label={`Pre-start task commands ${index + 1}`}
+                              />
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label={`Remove pre-start task ${index + 1}`}
+                                onclick={() => removeTask("pre", index)}
+                              >
+                                <Trash2 />
+                              </Button>
+                            </div>
+                          {/each}
+                        </div>
+                        <Button variant="outline" size="sm" onclick={() => addTask("pre")}>
+                          <Plus /> Add task
+                        </Button>
+                      </CreateField>
+                      <CreateField
+                        label="Post-start tasks"
+                        hint="Each task runs after the app starts; its name shows in the status. One command per line."
+                        class="create-span-2"
+                      >
+                        <div class="create-env-list">
+                          {#each form.post_tasks as task, index}
+                            <div class="create-task-row">
+                              <Input
+                                bind:value={task.name}
+                                placeholder="name (optional)"
+                                aria-label={`Post-start task name ${index + 1}`}
+                              />
+                              <Textarea
+                                bind:value={task.commands}
+                                placeholder="curl -fsS http://localhost:3000/health"
+                                rows={2}
+                                aria-label={`Post-start task commands ${index + 1}`}
+                              />
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label={`Remove post-start task ${index + 1}`}
+                                onclick={() => removeTask("post", index)}
+                              >
+                                <Trash2 />
+                              </Button>
+                            </div>
+                          {/each}
+                        </div>
+                        <Button variant="outline" size="sm" onclick={() => addTask("post")}>
+                          <Plus /> Add task
+                        </Button>
+                      </CreateField>
+                      <CreateField
+                        label="Cron tasks"
+                        hint="Each task runs on its five-field cron schedule while the app is managed."
+                        class="create-span-2"
+                      >
+                        <div class="create-env-list">
+                          {#each form.cron_tasks as task, index}
+                            <div class="create-cron-row">
+                              <Input
+                                bind:value={task.schedule}
+                                placeholder="*/5 * * * *"
+                                aria-label={`Cron task schedule ${index + 1}`}
+                              />
+                              <Input
+                                bind:value={task.name}
+                                placeholder="name (optional)"
+                                aria-label={`Cron task name ${index + 1}`}
+                              />
+                              <Textarea
+                                bind:value={task.commands}
+                                placeholder="bun run backup"
+                                rows={2}
+                                aria-label={`Cron task commands ${index + 1}`}
+                              />
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label={`Remove cron task ${index + 1}`}
+                                onclick={() => removeCronTask(index)}
+                              >
+                                <Trash2 />
+                              </Button>
+                            </div>
+                          {/each}
+                        </div>
+                        <Button variant="outline" size="sm" onclick={addCronTask}>
+                          <Plus /> Add cron task
+                        </Button>
+                      </CreateField>
                     </div>
                     <div class="create-switches">
                       <SwitchField label="Automation" hint="Expose Ferrite's automation API." bind:checked={form.automation} />

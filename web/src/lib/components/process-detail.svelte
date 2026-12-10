@@ -13,7 +13,7 @@
     Trash,
   } from "@lucide/svelte";
 
-  import type { Action, ProcessRecord } from "$lib/api";
+  import type { Action, ProcessRecord, ProcessTask } from "$lib/api";
   import ActionTooltip from "$lib/components/action-tooltip.svelte";
   import HistoryChart from "$lib/components/history-chart.svelte";
   import Button from "$lib/components/ui/button/button.svelte";
@@ -57,6 +57,17 @@
     onOpenLog,
     onAction,
   }: Props = $props();
+
+  function taskLines(tasks: ProcessTask[]): string {
+    if (tasks.length === 0) return "—";
+    return tasks
+      .map((task) =>
+        [task.schedule, task.name, task.commands.join(" && ")]
+          .filter((part): part is string => Boolean(part))
+          .join(" · "),
+      )
+      .join("\n");
+  }
 
   let revealEnv = $state(false);
 
@@ -127,6 +138,17 @@
         value: r.shutdown_with_message ? "yes" : "no",
         mono: true,
       },
+      {
+        label: "pre-start tasks",
+        value: taskLines(r.pre_start_tasks),
+        mono: true,
+      },
+      {
+        label: "post-start tasks",
+        value: taskLines(r.post_tasks),
+        mono: true,
+      },
+      { label: "cron tasks", value: taskLines(r.cron_tasks), mono: true },
     ];
 
     const outputs: DeclarationRow[] = [

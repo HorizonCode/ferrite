@@ -64,10 +64,20 @@ export interface ProcessRecord {
   listen_timeout: number;
   wait_ready: boolean;
   shutdown_with_message: boolean;
+  pre_start_tasks: ProcessTask[];
+  post_tasks: ProcessTask[];
+  cron_tasks: ProcessTask[];
+  current_task: string | null;
   user: string | null;
   exit_code: number | null;
   exit_signal: string | null;
   history?: HistorySample[];
+}
+
+export interface ProcessTask {
+  name?: string | null;
+  schedule?: string | null;
+  commands: string[];
 }
 
 export interface LogEvent {

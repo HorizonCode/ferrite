@@ -955,6 +955,16 @@ html.dark .logo-dark {
   font-weight: 600;
 }
 
+.process-task {
+  flex: 0 1 auto;
+  overflow: hidden;
+  color: var(--ink-soft);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .status-text-online,
 .status-text-launching,
 .status-text-building,
@@ -2426,6 +2436,20 @@ html.dark .logo-dark {
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr) 32px;
   gap: 8px;
   align-items: center;
+}
+
+.create-task-row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.8fr) minmax(0, 2fr) 32px;
+  gap: 8px;
+  align-items: start;
+}
+
+.create-cron-row {
+  display: grid;
+  grid-template-columns: minmax(0, 0.7fr) minmax(0, 0.7fr) minmax(0, 2fr) 32px;
+  gap: 8px;
+  align-items: start;
 }
 
 .create-note {

@@ -57,6 +57,9 @@
         </a>
       </h3>
       <span class="process-status status-text-{record.status}">{statusLabel(record.status)}</span>
+      {#if record.current_task}
+        <span class="process-task">{record.current_task}</span>
+      {/if}
     </div>
     <p class="process-script" title={record.script}>{record.script}</p>
     <p class="process-meta">
