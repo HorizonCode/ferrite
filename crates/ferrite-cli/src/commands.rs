@@ -24,7 +24,7 @@ use ferrite_startup::{
 use serde_json::Value;
 
 use crate::render;
-use crate::{Global, StartArgs};
+use crate::{Global, StartArgs, UpgradeArgs};
 
 pub async fn connect(global: &Global) -> Result<Client> {
     if global.no_daemon {
@@ -1972,6 +1972,117 @@ pub fn module_generate(name: String, color: bool) -> Result<()> {
     render::done(format!("created {}", dir.display()), color);
     render::hint(&format!("run it with: fe install ./{name}"), color);
     Ok(())
+}
+
+/// Update the installed binaries from the repository with the install script.
+pub fn upgrade(args: UpgradeArgs, global: &Global) -> Result<()> {
+    let color = global.color();
+    let current = env!("CARGO_PKG_VERSION");
+    let page = format!("https://github.com/{}/tree/{}", args.repo, args.git_ref);
+    if args.check {
+        println!("fe {current}");
+        println!("source: {page}");
+        return Ok(());
+    }
+    if cfg!(windows) {
+        bail!(
+            "fe upgrade uses the Unix installer. On Windows run:\n  irm https://raw.githubusercontent.com/{}/refs/heads/{}/install.ps1 | iex",
+            args.repo,
+            args.git_ref
+        );
+    }
+    let prefix = match args.prefix.clone() {
+        Some(prefix) => prefix,
+        None => installed_prefix()?,
+    };
+    let url = format!(
+        "https://raw.githubusercontent.com/{}/refs/heads/{}/install.sh",
+        args.repo, args.git_ref
+    );
+    if args.dry_run {
+        println!("would download: {url}");
+        println!(
+            "would run: sh install.sh --yes --prefix {} --no-path",
+            prefix.display()
+        );
+        return Ok(());
+    }
+    let script = std::env::temp_dir().join(format!("ferrite-upgrade-{}.sh", std::process::id()));
+    let result = (|| -> Result<()> {
+        download_script(&url, &script)?;
+        if !global.silent {
+            render::done(
+                format!("updating {} from {}", prefix.display(), args.git_ref),
+                color,
+            );
+        }
+        let status = std::process::Command::new("sh")
+            .arg(&script)
+            .arg("--yes")
+            .arg("--prefix")
+            .arg(&prefix)
+            .arg("--no-path")
+            .status()
+            .context("sh is required to run the installer")?;
+        if !status.success() {
+            bail!("the installer failed");
+        }
+        Ok(())
+    })();
+    let _ = std::fs::remove_file(&script);
+    result?;
+
+    let installed = prefix.join("bin").join("fe");
+    if let Ok(output) = std::process::Command::new(&installed)
+        .arg("--version")
+        .output()
+    {
+        if output.status.success() {
+            let version = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            render::done(version, color);
+        }
+    }
+    if !global.silent {
+        render::warn(
+            "A running daemon keeps the old build until it restarts.",
+            color,
+        );
+    }
+    Ok(())
+}
+
+/// The prefix of the running binary, when it sits in a `bin` directory.
+fn installed_prefix() -> Result<PathBuf> {
+    let exe = std::env::current_exe().context("cannot find the fe binary")?;
+    let exe = exe.canonicalize().unwrap_or(exe);
+    let bin = exe.parent().context("cannot find the fe directory")?;
+    if bin.file_name().and_then(|name| name.to_str()) != Some("bin") {
+        bail!("fe is not installed in a bin directory; pass --prefix");
+    }
+    bin.parent()
+        .map(Path::to_path_buf)
+        .context("cannot find the install prefix; pass --prefix")
+}
+
+/// Fetch the installer with curl or wget.
+fn download_script(url: &str, path: &Path) -> Result<()> {
+    for tool in ["curl", "wget"] {
+        let mut command = std::process::Command::new(tool);
+        if tool == "curl" {
+            command
+                .args(["--proto", "=https", "--tlsv1.2", "-fsSL", url, "-o"])
+                .arg(path);
+        } else {
+            command.arg("-qO").arg(path).arg(url);
+        }
+        if let Ok(status) = command.status() {
+            if status.success() && path.is_file() {
+                return Ok(());
+            }
+        }
+        let _ = std::fs::remove_file(path);
+    }
+    bail!("curl or wget is required to download the installer")
 }
 
 pub fn npm_command(subcommand: &str) -> Result<()> {

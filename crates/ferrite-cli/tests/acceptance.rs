@@ -1311,3 +1311,33 @@ fn takeover_without_pm2_autostart_skips_unstartup() {
         "no Ferrite unit should be installed without a PM2 boot entry:\n{log}"
     );
 }
+
+#[test]
+fn upgrade_check_and_dry_run_name_the_source() {
+    let sandbox = Sandbox::new("upgrade");
+
+    let output = sandbox.fe_ok(&["upgrade", "--check"]);
+    assert!(
+        output.contains(&format!("fe {}", env!("CARGO_PKG_VERSION"))),
+        "{output}"
+    );
+    assert!(
+        output.contains("https://github.com/HorizonCode/ferrite/tree/main"),
+        "{output}"
+    );
+
+    let output = sandbox.fe_ok(&[
+        "upgrade",
+        "--dry-run",
+        "--prefix",
+        "/tmp/ferrite-upgrade-test",
+    ]);
+    assert!(
+        output.contains("raw.githubusercontent.com/HorizonCode/ferrite/refs/heads/main/install.sh"),
+        "{output}"
+    );
+    assert!(
+        output.contains("--prefix /tmp/ferrite-upgrade-test"),
+        "{output}"
+    );
+}

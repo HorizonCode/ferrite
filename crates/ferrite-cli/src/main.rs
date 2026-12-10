@@ -40,6 +40,25 @@ pub struct Cli {
     pub command: Cmd,
 }
 
+#[derive(Args, Debug)]
+pub struct UpgradeArgs {
+    /// Install prefix (default: the prefix of the running fe)
+    #[arg(long)]
+    pub prefix: Option<PathBuf>,
+    /// Git ref to install from
+    #[arg(long = "ref", value_name = "REF", default_value = "main")]
+    pub git_ref: String,
+    /// Repository to install from
+    #[arg(long, value_name = "OWNER/NAME", default_value = "HorizonCode/ferrite")]
+    pub repo: String,
+    /// Print the version and the source, then stop
+    #[arg(long)]
+    pub check: bool,
+    /// Print the installer command, then stop
+    #[arg(long)]
+    pub dry_run: bool,
+}
+
 #[derive(Args, Debug, Default)]
 pub struct StartArgs {
     /// Script, ecosystem file, shell command or already-managed target
@@ -274,6 +293,8 @@ pub enum Cmd {
         #[arg(long)]
         purge: bool,
     },
+    /// Update fe from the repository
+    Upgrade(UpgradeArgs),
     /// Scaffold a new module
     #[command(name = "module:generate", visible_alias = "module-generate")]
     ModuleGenerate { name: String },
@@ -623,6 +644,7 @@ fn first_run_setup(command: &Cmd) -> bool {
             | Cmd::ModuleGenerate { .. }
             | Cmd::Publish
             | Cmd::Package
+            | Cmd::Upgrade(_)
             | Cmd::Kill
             | Cmd::Ping
             | Cmd::Report
@@ -673,6 +695,7 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
             purge,
         } => c::uninstall(name, self_uninstall, purge, global).await,
         Cmd::ModuleGenerate { name } => c::module_generate(name, global.color()),
+        Cmd::Upgrade(args) => c::upgrade(args, global),
         Cmd::Publish => c::npm_command("publish"),
         Cmd::Package => c::npm_command("pack"),
         Cmd::Save => c::save(global).await,
