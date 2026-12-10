@@ -59,7 +59,9 @@ See [Commands](commands.md) for every command and flag.
 - `save` and `resurrect` keep the app list across a daemon restart.
 - `startup` and `unstartup` write a boot entry for systemd, launchd, upstart,
   openrc, rcd, systemv or the Windows Task Scheduler (logon task by default,
-  `--boot` for a boot task that runs as LocalSystem).
+  `--boot` for a boot task that runs as LocalSystem). The entry starts the
+  daemon and restores the dump written by `fe save`; the Windows task sets
+  `FERRITE_RESURRECT=1` and the daemon restores the dump itself.
 - `autostart` controls whether an app starts with the daemon.
 
 ## Tasks
@@ -290,7 +292,8 @@ it and keeps the process list.
 ## Limits
 
 - Windows uses loopback TCP with a token file instead of Unix sockets, and
-  `startup` writes a Task Scheduler task. The daemon, apps, tasks, logs,
+  `startup` writes a Task Scheduler task that starts the daemon and restores
+  the dump. The daemon, apps, tasks, logs,
   metrics, the web UI and save/resurrect work. The Node wrapper is Unix-only,
   so cluster mode, `wait_ready`, `shutdown_with_message`, `trigger` and
   `reload` are not available; log compression needs `gzip` on PATH.

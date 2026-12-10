@@ -455,6 +455,12 @@ impl StartupOptions {
 
     /// Task Scheduler task: start the daemon at boot or at logon, then restore
     /// the apps.
+    ///
+    /// Task Scheduler runs the actions of one task one after the other and
+    /// waits for each action to exit. The daemon never exits, so a second
+    /// action that called `fe resurrect` would never run. The action sets
+    /// `FERRITE_RESURRECT` instead, and the daemon restores the dump itself
+    /// after it binds its ports.
     fn windows(&self) -> String {
         let trigger = if self.boot {
             "  <Triggers>\n    <BootTrigger>\n      <Enabled>true</Enabled>\n      <Delay>PT15S</Delay>\n    </BootTrigger>\n  </Triggers>\n"
@@ -492,18 +498,13 @@ impl StartupOptions {
              \x20 <Actions Context=\"Author\">\n\
              \x20   <Exec>\n\
              \x20     <Command>cmd.exe</Command>\n\
-             \x20     <Arguments>/C set \"FERRITE_HOME={home}\" &amp;&amp; \"{daemon}\"</Arguments>\n\
-             \x20   </Exec>\n\
-             \x20   <Exec>\n\
-             \x20     <Command>cmd.exe</Command>\n\
-             \x20     <Arguments>/C set \"FERRITE_HOME={home}\" &amp;&amp; \"{cli}\" resurrect</Arguments>\n\
+             \x20     <Arguments>/C set \"FERRITE_HOME={home}\" &amp;&amp; set \"FERRITE_RESURRECT=1\" &amp;&amp; \"{daemon}\"</Arguments>\n\
              \x20   </Exec>\n\
              \x20 </Actions>\n\
              </Task>\n",
             service = self.service_name,
             home = self.home_str(),
             daemon = self.daemon(),
-            cli = self.cli(),
             indented_trigger = trigger,
             indented_principals = principals,
         )
@@ -664,11 +665,31 @@ mod tests {
         let xml = opts(InitSystem::Windows).generate();
         assert!(xml.contains("<LogonTrigger>"));
         assert!(xml.contains("fe-daemon.exe"));
-        assert!(xml.contains("resurrect"));
+        assert!(xml.contains("FERRITE_RESURRECT=1"));
         assert!(xml.contains("FERRITE_HOME=/var/lib/ferrite"));
         assert!(xml.contains("&amp;&amp;"));
         assert!(xml.trim_end().ends_with("</Task>"));
         assert!(!xml.contains("not implemented"));
+    }
+
+    #[test]
+    fn windows_task_uses_one_action_that_restores_the_dump() {
+        let xml = opts(InitSystem::Windows).generate();
+        // Task Scheduler waits for an action to exit before it starts the
+        // next one, and the daemon never exits.
+        assert_eq!(xml.matches("<Exec>").count(), 1);
+        // No second action that calls the CLI.
+        assert!(!xml.contains("fe.exe resurrect"));
+        let action = xml
+            .split("<Arguments>")
+            .nth(1)
+            .unwrap()
+            .split("</Arguments>")
+            .next()
+            .unwrap();
+        assert!(action.contains("set \"FERRITE_HOME="), "{action}");
+        assert!(action.contains("set \"FERRITE_RESURRECT=1\""), "{action}");
+        assert!(action.trim_end().ends_with("fe-daemon.exe\""), "{action}");
     }
 
     #[test]

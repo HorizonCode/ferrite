@@ -189,6 +189,10 @@ pub async fn run() -> Result<()> {
         message: format!("ferrite daemon {} ready", ferrite_proto::VERSION),
     });
 
+    if resurrect_requested() {
+        restore_dump(&paths, &daemon).await;
+    }
+
     wait_for_shutdown(&daemon).await;
 
     daemon.shutdown_all().await;
@@ -202,6 +206,40 @@ pub async fn run() -> Result<()> {
     let _ = std::fs::remove_file(paths.web_url_file());
     let _ = std::fs::remove_file(paths.pid_file());
     Ok(())
+}
+
+/// True when the boot task asked for the saved dump to be restored.
+///
+/// Task Scheduler runs the actions of one task one after the other and waits
+/// for each action to exit. The daemon never exits, so the Windows startup
+/// task sets this variable and the daemon restores the dump itself.
+fn resurrect_requested() -> bool {
+    match std::env::var("FERRITE_RESURRECT") {
+        Ok(value) => !value.is_empty() && value != "0" && !value.eq_ignore_ascii_case("false"),
+        Err(_) => false,
+    }
+}
+
+/// Restore the apps saved with `fe save`, like `fe resurrect`.
+async fn restore_dump(paths: &Paths, daemon: &Arc<Daemon>) {
+    if !paths.dump_file().exists() {
+        println!("no saved dump to restore");
+        return;
+    }
+    match daemon.resurrect(false).await {
+        Ok((records, warnings)) => {
+            println!(
+                "restored {count} process{plural} from {path}",
+                count = records.len(),
+                plural = if records.len() == 1 { "" } else { "es" },
+                path = paths.dump_file().display()
+            );
+            for warning in warnings {
+                eprintln!("ferrite daemon: {warning}");
+            }
+        }
+        Err(error) => eprintln!("ferrite daemon: cannot restore the dump: {error}"),
+    }
 }
 
 async fn wait_for_shutdown(daemon: &Arc<Daemon>) {
