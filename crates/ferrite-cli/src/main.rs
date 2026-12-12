@@ -2,8 +2,10 @@
 
 mod color;
 mod commands;
+mod doctor;
 mod import_containers;
 mod monit;
+mod ports;
 mod render;
 mod self_uninstall;
 mod serve;
@@ -276,6 +278,10 @@ pub enum Cmd {
     Ping,
     /// Print a diagnostic bundle
     Report,
+    /// Check the local Ferrite setup
+    Doctor,
+    /// Show the ports of every app
+    Ports,
     /// Stream logs
     #[command(visible_alias = "log")]
     Logs {
@@ -700,6 +706,7 @@ fn first_run_setup(command: &Cmd) -> bool {
             | Cmd::Kill
             | Cmd::Ping
             | Cmd::Report
+            | Cmd::Doctor
     )
 }
 
@@ -856,6 +863,8 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
             args,
             force,
         } => c::deploy(file, env_name, args, force),
+        Cmd::Doctor => doctor::run(global).await,
+        Cmd::Ports => ports::run(global).await,
         Cmd::Completion { shell } => completion(shell),
     }
 }

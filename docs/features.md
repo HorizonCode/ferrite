@@ -246,6 +246,16 @@ See [Containers](containers.md).
 All clients start the daemon on demand and share `FERRITE_HOME`. See
 [Clients](clients.md).
 
+## Diagnostics
+
+- `fe doctor` checks the install: the home directory, the log directory, the
+  daemon and its version, the saved dump, the web token mode, `node`, `bun`,
+  `python3`, the container engine and the temp directory. A failed check exits
+  non-zero; a warning does not.
+- `fe ports` lists the host ports each app publishes or declares, and shows
+  whether each one answers while the app runs. Container ports come from
+  `ports`; script apps contribute `PORT` and `*_PORT` environment keys.
+
 ## Setup and migration
 
 - `fe setup` is the first-run wizard. It migrates PM2 apps and Docker or Podman
