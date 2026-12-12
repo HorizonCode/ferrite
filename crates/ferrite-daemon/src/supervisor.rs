@@ -11,13 +11,14 @@ use ferrite_proto::config::{StartOptions, Task};
 use ferrite_proto::cron::CronExpr;
 use ferrite_proto::events::Event;
 use ferrite_proto::paths::Paths;
-use ferrite_proto::record::{HistorySample, ProcStatus};
+use ferrite_proto::record::{HealthReport, HealthStatus, HistorySample, ProcStatus};
 use ferrite_proto::util::{format_date, now_ms};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{broadcast, mpsc, oneshot, Mutex, RwLock};
 
 use crate::container;
+use crate::health;
 use crate::logs::LogRegistry;
 use crate::proc;
 pub use crate::proc::uses_ipc;
@@ -85,6 +86,11 @@ pub enum Internal {
     Wrapper(Value),
     /// A container engine reported a startup phase.
     Phase(Phase),
+    /// A health check finished.
+    HealthProbe {
+        ok: bool,
+        detail: Option<String>,
+    },
 }
 
 /// Startup phases reported by a container engine.
@@ -145,6 +151,8 @@ pub struct Snapshot {
     pub compose: Option<container::ComposeRuntime>,
     /// Label of the pre-start task that is running now.
     pub current_task: Option<String>,
+    /// Live health of an app with a `health_check`.
+    pub health: Option<HealthReport>,
 }
 
 impl Default for Snapshot {
@@ -172,6 +180,7 @@ impl Default for Snapshot {
             containers: Vec::new(),
             compose: None,
             current_task: None,
+            health: None,
         }
     }
 }
@@ -267,6 +276,17 @@ impl Supervisor {
                 }
                 ProcStatus::Stopping => {}
             }
+            match status {
+                ProcStatus::Online => {
+                    snap.health = self.opts.health_check.as_ref().map(|check| HealthReport {
+                        kind: check.kind,
+                        target: check.target(),
+                        ..Default::default()
+                    });
+                }
+                ProcStatus::Stopped | ProcStatus::Errored => snap.health = None,
+                _ => {}
+            }
         }
         let event = match status {
             ProcStatus::Online => "online",
@@ -284,6 +304,60 @@ impl Supervisor {
     /// Write a supervisor message into the app's error log.
     async fn log_internal(&self, message: &str) {
         log_internal_line(&self.paths, &self.snap, &self.logs, &self.name(), message).await;
+    }
+
+    /// Apply one probe result. Returns true when the app must restart.
+    async fn record_health(&self, ok: bool, detail: Option<String>) -> bool {
+        let Some(check) = self.opts.health_check.clone() else {
+            return false;
+        };
+        let retries = check.retries.max(1);
+        let target = check.target();
+        let mut recovered = false;
+        let (failures, should_restart) = {
+            let mut snap = self.snap.write().await;
+            let report = snap.health.get_or_insert_with(|| HealthReport {
+                kind: check.kind,
+                target: target.clone(),
+                ..Default::default()
+            });
+            report.checks += 1;
+            report.last_check_at = now_ms();
+            if ok {
+                recovered = report.status == HealthStatus::Unhealthy;
+                report.status = HealthStatus::Healthy;
+                report.failures = 0;
+                report.last_ok_at = Some(report.last_check_at);
+                report.detail = None;
+                (0, false)
+            } else {
+                report.status = HealthStatus::Unhealthy;
+                report.failures += 1;
+                report.detail = detail.clone();
+                let failures = report.failures;
+                (failures, check.restart && failures >= retries)
+            }
+        };
+        if recovered {
+            self.log_internal(&format!("health check for {target} recovered"))
+                .await;
+        } else if failures == 1 || failures == retries {
+            let error = detail.clone().unwrap_or_default();
+            self.log_internal(&format!("health check for {target} failed: {error}"))
+                .await;
+        }
+        if should_restart {
+            self.log_internal(&format!("health check failed {failures} times, restarting"))
+                .await;
+            self.event(
+                "health-failed",
+                None,
+                None,
+                None,
+                Some(detail.unwrap_or_default()),
+            );
+        }
+        should_restart
     }
 
     /// App environment plus the keys of `--reload-env`, for the tasks.
@@ -444,6 +518,16 @@ impl Supervisor {
             }
         }
 
+        // Health checks probe only while the app is online.
+        if let Some(check) = self.opts.health_check.clone() {
+            health::spawn(
+                check,
+                proc::resolve_cwd(&self.opts),
+                self.snap.clone(),
+                int_tx.clone(),
+            );
+        }
+
         self.start_all(&mut running, &exit_tx, &mut int_rx, None)
             .await;
 
@@ -491,6 +575,12 @@ impl Supervisor {
                         self.log_internal("memory limit exceeded, restarting").await;
                         self.restart(&mut running, &mut exit_rx, &exit_tx, &mut int_rx, None)
                             .await;
+                    }
+                    Internal::HealthProbe { ok, detail } => {
+                        if self.record_health(ok, detail).await {
+                            self.restart(&mut running, &mut exit_rx, &exit_tx, &mut int_rx, None)
+                                .await;
+                        }
                     }
                     Internal::CronRestart => {
                         self.log_internal("cron restart triggered").await;
@@ -1187,6 +1277,12 @@ impl Supervisor {
                 ProcStatus::Online
             };
             snap.current_task = None;
+            // Every start begins with a fresh, unchecked health report.
+            snap.health = self.opts.health_check.as_ref().map(|check| HealthReport {
+                kind: check.kind,
+                target: check.target(),
+                ..Default::default()
+            });
         }
         *running = spawned;
         // Post-start tasks run in the background, so a slow task never delays

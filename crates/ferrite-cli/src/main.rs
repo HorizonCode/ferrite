@@ -110,6 +110,21 @@ pub struct StartArgs {
     pub listen_timeout: Option<u64>,
     #[arg(long, alias = "shutdown_with_message")]
     pub shutdown_with_message: bool,
+    /// Check that the app still answers (http://…, tcp:<port>, cmd:<command>)
+    #[arg(long, value_name = "SPEC")]
+    pub health_check: Option<String>,
+    /// Health check interval in milliseconds (default 10000)
+    #[arg(long, value_name = "MS")]
+    pub health_interval: Option<u64>,
+    /// Health check timeout in milliseconds (default 2000)
+    #[arg(long, value_name = "MS")]
+    pub health_timeout: Option<u64>,
+    /// Failed checks before an app counts as unhealthy (default 3)
+    #[arg(long, value_name = "N")]
+    pub health_retries: Option<u32>,
+    /// Keep an unhealthy app running instead of restarting it
+    #[arg(long)]
+    pub no_health_restart: bool,
     /// Run a shell task in the app directory before each start (repeatable)
     #[arg(long = "pre-start-task", alias = "pre-start", value_name = "COMMAND")]
     pub pre_start_task: Vec<String>,

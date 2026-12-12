@@ -20,6 +20,7 @@ rejected with an error.
 | `exp_backoff_restart_delay` | supported | Delay doubles, capped at 15 s, reset after 30 s of uptime. |
 | `stop_exit_codes` | supported | An exit code in the list means "stopped", not "crashed". |
 | `cron_restart` | supported | Five-field cron, local time. |
+| `health_check` | supported (extension) | Not part of PM2. An `http`, `tcp` or `command` probe runs every `interval` (default 10 s) with a `timeout` (default 2 s). After `retries` (default 3) failures the app is `unhealthy` and, with `restart` (the default), Ferrite restarts it. Probes run only while the app is online; every start resets the counters. The result is in the process record and in `fe describe`. Plain HTTP only, no TLS. |
 | `max_memory_restart` | supported (1 s sampling) | RSS is summed over the process tree once per sample interval. |
 | `watch` / `ignore_watch` / `watch_delay` | supported (polling) | Ferrite polls mtimes instead of using inotify/FSEvents; changes are debounced and coalesced into one restart. |
 | `wait_ready` | partial | Works for Node apps through the embedded wrapper; other languages fall back to `listen_timeout`. |

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::config::{ComposeSpec, ContainerSpec, ExecMode, Task};
+use crate::config::{ComposeSpec, ContainerSpec, ExecMode, HealthKind, Task};
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProcStatus {
@@ -74,6 +74,40 @@ pub struct HistorySample {
     pub memory: u64,
 }
 
+/// The result of the last health check.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HealthStatus {
+    #[default]
+    Unknown,
+    Healthy,
+    Unhealthy,
+}
+
+impl HealthStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            HealthStatus::Unknown => "unknown",
+            HealthStatus::Healthy => "healthy",
+            HealthStatus::Unhealthy => "unhealthy",
+        }
+    }
+}
+
+/// Live health of one app: the target, the counters and the last error.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HealthReport {
+    pub status: HealthStatus,
+    pub kind: HealthKind,
+    pub target: String,
+    pub checks: u64,
+    pub failures: u32,
+    pub last_check_at: i64,
+    pub last_ok_at: Option<i64>,
+    pub detail: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProcessRecord {
@@ -129,6 +163,8 @@ pub struct ProcessRecord {
     pub cron_tasks: Vec<Task>,
     /// Label of the task that is running now, when one is.
     pub current_task: Option<String>,
+    /// The last health check, when the app has one.
+    pub health: Option<HealthReport>,
     pub user: Option<String>,
 
     pub exit_code: Option<i32>,

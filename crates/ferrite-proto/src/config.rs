@@ -437,6 +437,227 @@ impl Task {
     }
 }
 
+/// What a health check does.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HealthKind {
+    #[default]
+    Http,
+    Tcp,
+    Command,
+}
+
+impl HealthKind {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            HealthKind::Http => "http",
+            HealthKind::Tcp => "tcp",
+            HealthKind::Command => "command",
+        }
+    }
+}
+
+/// A periodic check that a running app still answers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HealthCheck {
+    #[serde(alias = "type")]
+    pub kind: HealthKind,
+    pub url: String,
+    pub port: u16,
+    pub command: String,
+    #[serde(deserialize_with = "de_duration")]
+    pub interval: u64,
+    #[serde(deserialize_with = "de_duration")]
+    pub timeout: u64,
+    pub retries: u32,
+    /// Restart the app after `retries` failed checks.
+    pub restart: bool,
+}
+
+const DEFAULT_HEALTH_INTERVAL_MS: u64 = 10_000;
+const DEFAULT_HEALTH_TIMEOUT_MS: u64 = 2_000;
+const DEFAULT_HEALTH_RETRIES: u32 = 3;
+
+impl Default for HealthCheck {
+    fn default() -> Self {
+        HealthCheck {
+            kind: HealthKind::Http,
+            url: String::new(),
+            port: 0,
+            command: String::new(),
+            interval: DEFAULT_HEALTH_INTERVAL_MS,
+            timeout: DEFAULT_HEALTH_TIMEOUT_MS,
+            retries: DEFAULT_HEALTH_RETRIES,
+            restart: true,
+        }
+    }
+}
+
+impl HealthCheck {
+    /// Read `http://host:port/path`, `tcp:<port>`, `<port>` or
+    /// `cmd:<command>`.
+    pub fn parse(spec: &str) -> Result<Self, String> {
+        let text = spec.trim();
+        if text.is_empty() {
+            return Err("`--health-check` needs a target".into());
+        }
+        let mut check = HealthCheck::default();
+        if text.starts_with("http://") || text.starts_with("https://") {
+            check.kind = HealthKind::Http;
+            check.url = text.to_string();
+        } else if let Some(rest) = text.strip_prefix("tcp:") {
+            check.kind = HealthKind::Tcp;
+            check.port = rest
+                .trim()
+                .parse()
+                .map_err(|_| format!("`{rest}` is not a TCP port"))?;
+        } else if let Some(rest) = text
+            .strip_prefix("cmd:")
+            .or_else(|| text.strip_prefix("command:"))
+        {
+            check.kind = HealthKind::Command;
+            check.command = rest.trim().to_string();
+        } else if let Ok(port) = text.parse::<u16>() {
+            check.kind = HealthKind::Tcp;
+            check.port = port;
+        } else {
+            return Err(format!(
+                "cannot read health check `{text}` (use http://…, tcp:<port> or cmd:<command>)"
+            ));
+        }
+        Ok(check)
+    }
+
+    /// Short text for logs, `fe describe` and the dashboard.
+    pub fn target(&self) -> String {
+        match self.kind {
+            HealthKind::Http => self.url.clone(),
+            HealthKind::Tcp => format!("127.0.0.1:{}", self.port),
+            HealthKind::Command => self.command.clone(),
+        }
+    }
+
+    /// What is wrong with this check, if anything.
+    pub fn problem(&self) -> Option<String> {
+        match self.kind {
+            HealthKind::Http if self.url.trim().is_empty() => {
+                Some("`health_check` needs a `url`".into())
+            }
+            HealthKind::Http if self.url.starts_with("https://") => {
+                Some("`health_check` supports http only; use http or tcp".into())
+            }
+            HealthKind::Http
+                if !self.url.starts_with("http://") && !self.url.starts_with("https://") =>
+            {
+                Some(format!(
+                    "`health_check` url `{}` must start with http://",
+                    self.url
+                ))
+            }
+            HealthKind::Tcp if self.port == 0 => Some("`health_check` needs a `port`".into()),
+            HealthKind::Command if self.command.trim().is_empty() => {
+                Some("`health_check` needs a `command`".into())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// `health_check` takes a full object, a short string or `true`/`false`.
+fn de_health<'de, D: Deserializer<'de>>(d: D) -> Result<Option<HealthCheck>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Raw {
+        Text(String),
+        Full(Box<HealthCheck>),
+        Off(bool),
+    }
+    match Option::<Raw>::deserialize(d)? {
+        None | Some(Raw::Off(false)) => Ok(None),
+        Some(Raw::Off(true)) => Ok(Some(HealthCheck::default())),
+        Some(Raw::Text(text)) => HealthCheck::parse(&text)
+            .map(Some)
+            .map_err(serde::de::Error::custom),
+        Some(Raw::Full(check)) => Ok(Some(*check)),
+    }
+}
+
+#[cfg(test)]
+mod health_tests {
+    use super::*;
+
+    #[test]
+    fn reads_short_specs() {
+        let http = HealthCheck::parse("http://127.0.0.1:3000/health").unwrap();
+        assert_eq!(http.kind, HealthKind::Http);
+        assert_eq!(http.url, "http://127.0.0.1:3000/health");
+
+        let tcp = HealthCheck::parse("tcp:5432").unwrap();
+        assert_eq!(tcp.kind, HealthKind::Tcp);
+        assert_eq!(tcp.port, 5432);
+
+        let bare = HealthCheck::parse("8080").unwrap();
+        assert_eq!(bare.kind, HealthKind::Tcp);
+        assert_eq!(bare.port, 8080);
+
+        let command = HealthCheck::parse("cmd:test -f ready").unwrap();
+        assert_eq!(command.kind, HealthKind::Command);
+        assert_eq!(command.command, "test -f ready");
+
+        assert!(HealthCheck::parse("nonsense").is_err());
+        assert!(HealthCheck::parse("tcp:http").is_err());
+    }
+
+    #[test]
+    fn defaults_are_ten_seconds_and_three_retries() {
+        let check = HealthCheck::default();
+        assert_eq!(check.interval, 10_000);
+        assert_eq!(check.timeout, 2_000);
+        assert_eq!(check.retries, 3);
+        assert!(check.restart);
+    }
+
+    #[test]
+    fn ecosystem_takes_a_string_object_or_false() {
+        #[derive(Deserialize)]
+        struct Wrapper {
+            #[serde(default, deserialize_with = "de_health")]
+            health_check: Option<HealthCheck>,
+        }
+
+        let short: Wrapper = serde_json::from_str(r#"{"health_check": "tcp:9000"}"#).unwrap();
+        assert_eq!(short.health_check.unwrap().port, 9000);
+
+        let full: Wrapper = serde_json::from_str(
+            r#"{"health_check": {"type": "command", "command": "true", "interval": "5s", "retries": 2}}"#,
+        )
+        .unwrap();
+        let full = full.health_check.unwrap();
+        assert_eq!(full.kind, HealthKind::Command);
+        assert_eq!(full.interval, 5000);
+        assert_eq!(full.retries, 2);
+
+        let off: Wrapper = serde_json::from_str(r#"{"health_check": false}"#).unwrap();
+        assert!(off.health_check.is_none());
+
+        let missing: Wrapper = serde_json::from_str("{}").unwrap();
+        assert!(missing.health_check.is_none());
+    }
+
+    #[test]
+    fn normalize_turns_off_a_check_without_a_target() {
+        let mut opts = StartOptions::new("server.js");
+        opts.health_check = Some(HealthCheck::default());
+        let warnings = opts.normalize();
+        assert!(opts.health_check.is_none());
+        assert!(
+            warnings.iter().any(|line| line.contains("needs a `url`")),
+            "{warnings:?}"
+        );
+    }
+}
+
 /// Everything needed to launch and supervise an app. Every field is accepted
 /// both as a CLI flag and as an ecosystem key.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -486,6 +707,11 @@ pub struct StartOptions {
     #[serde(deserialize_with = "de_duration")]
     pub listen_timeout: u64,
     pub shutdown_with_message: bool,
+
+    /// Periodically check that the app still answers, and restart it when it
+    /// stops answering.
+    #[serde(default, deserialize_with = "de_health")]
+    pub health_check: Option<HealthCheck>,
 
     /// Shell tasks run in `cwd` before each start attempt. `pre_start` and
     /// `preStart` stay as aliases so older files keep working.
@@ -592,6 +818,7 @@ impl Default for StartOptions {
             wait_ready: false,
             listen_timeout: DEFAULT_LISTEN_TIMEOUT_MS,
             shutdown_with_message: false,
+            health_check: None,
             pre_start_tasks: Vec::new(),
             post_tasks: Vec::new(),
             cron_tasks: Vec::new(),
@@ -645,6 +872,12 @@ impl StartOptions {
                 continue;
             }
             warnings.push(format!("unknown option `{key}` ignored"));
+        }
+        if let Some(check) = self.health_check.clone() {
+            if let Some(problem) = check.problem() {
+                warnings.push(format!("{problem}; the health check is off"));
+                self.health_check = None;
+            }
         }
         if self.name.is_none() {
             let base = if !self.script.is_empty() {

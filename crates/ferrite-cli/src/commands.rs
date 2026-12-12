@@ -145,6 +145,22 @@ fn apply_flags(opts: &mut StartOptions, args: &StartArgs) -> Result<()> {
     if args.shutdown_with_message {
         opts.shutdown_with_message = true;
     }
+    if let Some(spec) = &args.health_check {
+        let mut check = ferrite_proto::config::HealthCheck::parse(spec).map_err(|e| anyhow!(e))?;
+        if let Some(interval) = args.health_interval {
+            check.interval = interval;
+        }
+        if let Some(timeout) = args.health_timeout {
+            check.timeout = timeout;
+        }
+        if let Some(retries) = args.health_retries {
+            check.retries = retries;
+        }
+        if args.no_health_restart {
+            check.restart = false;
+        }
+        opts.health_check = Some(check);
+    }
     if !args.pre_start_task.is_empty() {
         opts.pre_start_tasks = command_tasks(&args.pre_start_task);
     }

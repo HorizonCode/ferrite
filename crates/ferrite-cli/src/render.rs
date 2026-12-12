@@ -841,6 +841,18 @@ pub fn started(records: &[ProcessRecord], color: bool) {
     );
 }
 
+/// One line for the health of an app in `fe describe`.
+fn health_line(health: &ferrite_proto::record::HealthReport) -> String {
+    let mut text = format!("{} · {}", health.status.as_str(), health.target);
+    text.push_str(&format!(" · {} checks", health.checks));
+    if health.status == ferrite_proto::record::HealthStatus::Unhealthy {
+        if let Some(detail) = &health.detail {
+            text.push_str(&format!(" · {detail}"));
+        }
+    }
+    text
+}
+
 pub fn describe(records: &[ProcessRecord], color: bool) {
     for (index, record) in records.iter().enumerate() {
         if index > 0 {
@@ -1033,6 +1045,9 @@ pub fn describe(records: &[ProcessRecord], color: bool) {
             "shutdown with message",
             record.shutdown_with_message.to_string(),
         );
+        if let Some(health) = &record.health {
+            push!("health check", health_line(health));
+        }
         if !record.pre_start_tasks.is_empty() {
             push!("pre-start tasks", task_lines(&record.pre_start_tasks));
         }

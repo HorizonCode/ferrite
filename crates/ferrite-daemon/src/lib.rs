@@ -3,6 +3,7 @@
 pub mod container;
 pub mod daemon;
 pub mod dump;
+pub mod health;
 pub mod logs;
 pub mod metrics;
 pub mod proc;

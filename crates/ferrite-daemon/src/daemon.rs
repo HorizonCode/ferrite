@@ -99,6 +99,7 @@ impl App {
             post_tasks: opts.post_tasks.clone(),
             cron_tasks: opts.cron_tasks.clone(),
             current_task: snap.current_task.clone(),
+            health: snap.health.clone(),
             user: opts.user.clone(),
             exit_code: snap.exit_code,
             exit_signal: snap.exit_signal.clone(),

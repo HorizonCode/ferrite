@@ -105,6 +105,44 @@ name, and a name shows in the app status while the task runs.
 
 See [Ecosystem files](ecosystem.md).
 
+## Health checks
+
+A health check probes a running app on a timer. When the app stops answering,
+Ferrite marks it unhealthy and restarts it.
+
+- `health_check` is `http`, `tcp` or `command`. A short string also works.
+- `interval` (default 10 s), `timeout` (default 2 s) and `retries` (default 3).
+- After `retries` failed checks the app is unhealthy. With `restart` (the
+  default) Ferrite restarts it.
+- The check runs only while the app is online. Each start resets the counters.
+- `fe describe` shows the state, the target, the number of checks and the last
+  error.
+- The first failure, the restart and the recovery go to the app's error log.
+- HTTP checks use plain HTTP. Use `tcp` or `command` for other services.
+
+```sh
+fe start ./server.js --health-check http://127.0.0.1:3000/health
+fe start ./worker.py --health-check tcp:6379 --health-interval 5000
+fe start ./api --health-check "cmd:pg_isready -h 127.0.0.1" --health-retries 5
+```
+
+```json
+{
+  "apps": [{
+    "name": "api",
+    "script": "server.js",
+    "health_check": {
+      "type": "http",
+      "url": "http://127.0.0.1:3000/health",
+      "interval": "10s",
+      "timeout": "2s",
+      "retries": 3,
+      "restart": true
+    }
+  }]
+}
+```
+
 ## Cluster mode
 
 - `exec_mode: "cluster"` starts one Node.js primary that forks workers, so they
