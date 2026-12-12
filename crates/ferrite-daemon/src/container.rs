@@ -20,7 +20,9 @@ pub const ENGINES: [&str; 3] = ["docker", "podman", "nerdctl"];
 
 /// An engine command that never opens a console window on Windows.
 fn engine_command(program: &str) -> tokio::process::Command {
-    let mut cmd = tokio::process::Command::new(program);
+    let cmd = tokio::process::Command::new(program);
+    #[cfg(windows)]
+    let mut cmd = cmd;
     #[cfg(windows)]
     {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
