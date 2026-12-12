@@ -360,9 +360,21 @@ impl Supervisor {
         should_restart
     }
 
+    /// App environment plus the secrets the app asks for.
+    fn merged_env(&self, selected: Option<&str>) -> BTreeMap<String, String> {
+        let mut env = self.opts.merge_env(selected);
+        if !self.opts.secrets.is_empty() {
+            env.extend(ferrite_proto::secrets::load_selected(
+                &self.paths,
+                &self.opts.secrets,
+            ));
+        }
+        env
+    }
+
     /// App environment plus the keys of `--reload-env`, for the tasks.
     fn task_env(&self, env_extra: Option<&BTreeMap<String, String>>) -> BTreeMap<String, String> {
-        let mut env = self.opts.merge_env(self.selected_env.as_deref());
+        let mut env = self.merged_env(self.selected_env.as_deref());
         if let Some(extra) = env_extra {
             env.extend(
                 extra
@@ -1366,7 +1378,7 @@ impl Supervisor {
         let mut compose_runtime: Option<container::ComposeRuntime> = None;
         let mut command = if self.opts.is_container() {
             let env = {
-                let mut env = self.opts.merge_env(self.selected_env.as_deref());
+                let mut env = self.merged_env(self.selected_env.as_deref());
                 if let Some(extra) = env_extra.as_ref() {
                     for (key, value) in extra {
                         env.insert(key.clone(), value.clone());
@@ -1406,7 +1418,7 @@ impl Supervisor {
                 self.opts.resolved_instances(),
             );
             is_wrapper = launch.is_wrapper();
-            let env = proc::injected_env(
+            let mut env = proc::injected_env(
                 &self.paths,
                 &self.opts,
                 self.id,
@@ -1414,6 +1426,12 @@ impl Supervisor {
                 env_extra.as_ref().unwrap_or(&BTreeMap::new()),
                 self.selected_env.as_deref(),
             );
+            if !self.opts.secrets.is_empty() {
+                env.extend(ferrite_proto::secrets::load_selected(
+                    &self.paths,
+                    &self.opts.secrets,
+                ));
+            }
             let built = proc::build_command(&self.opts, &cwd, &env, &launch)
                 .map_err(|e| format!("cannot build command for `{}`: {e}", self.name()))?;
             tokio::process::Command::from(built)

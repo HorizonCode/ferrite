@@ -322,6 +322,28 @@ it and keeps the process list.
 | `alert:command` | empty | Shell command to run on an event |
 | `alert:events` | `error,restart,memory-restart,health-failed` | Events that run `alert:command` |
 
+## Secrets
+
+Secrets live in `~/.ferrite/secrets.json` (mode 0600) instead of the ecosystem
+file. Ferrite injects them into an app at start.
+
+```sh
+fe secret set DATABASE_URL 'postgres://user:pw@db/app'
+fe secret set TOKEN            # reads the value from stdin
+fe secret list                 # names only, never values
+fe secret unset TOKEN
+
+fe start ./server.js --secret DATABASE_URL --secret TOKEN
+fe start ./server.js --secret all
+```
+
+- `--secret` names one value; `--secret all` injects every secret. The
+  ecosystem key is `secrets`.
+- An app gets no secret unless it asks for one.
+- The daemon reads the file at each start, so a new value is used by the next
+  start or restart. Run `fe restart <name>` to apply it.
+- Values are never printed by `fe secret list`, `fe describe` or the dashboard.
+
 ## Alerts
 
 Alerts run a shell command when an app fails. No service is needed.

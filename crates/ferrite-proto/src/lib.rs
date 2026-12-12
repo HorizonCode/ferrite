@@ -12,6 +12,7 @@ pub mod paths;
 pub mod pm2;
 pub mod record;
 pub mod rpc;
+pub mod secrets;
 pub mod setup;
 pub mod util;
 

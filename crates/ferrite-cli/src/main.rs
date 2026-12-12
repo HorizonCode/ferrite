@@ -43,6 +43,18 @@ pub struct Cli {
     pub command: Cmd,
 }
 
+#[derive(Subcommand, Debug)]
+pub enum SecretCmd {
+    /// Store a secret; without VALUE it is read from stdin
+    Set { name: String, value: Option<String> },
+    /// List the names of the stored secrets
+    #[command(visible_alias = "ls")]
+    List,
+    /// Remove a secret
+    #[command(visible_alias = "rm")]
+    Unset { name: String },
+}
+
 #[derive(Args, Debug)]
 pub struct UpgradeArgs {
     /// Install prefix (default: the prefix of the running fe)
@@ -128,6 +140,9 @@ pub struct StartArgs {
     /// Keep an unhealthy app running instead of restarting it
     #[arg(long)]
     pub no_health_restart: bool,
+    /// Inject this secret into the app environment (repeatable; `all` takes every secret)
+    #[arg(long = "secret", value_name = "NAME")]
+    pub secret: Vec<String>,
     /// Run a shell task in the app directory before each start (repeatable)
     #[arg(long = "pre-start-task", alias = "pre-start", value_name = "COMMAND")]
     pub pre_start_task: Vec<String>,
@@ -283,6 +298,9 @@ pub enum Cmd {
     Doctor,
     /// Show the ports of every app
     Ports,
+    /// Store and remove secrets outside the ecosystem file
+    #[command(subcommand)]
+    Secret(SecretCmd),
     /// Stream logs, or search the log files
     #[command(visible_alias = "log")]
     Logs {
@@ -717,6 +735,7 @@ fn first_run_setup(command: &Cmd) -> bool {
             | Cmd::Ping
             | Cmd::Report
             | Cmd::Doctor
+            | Cmd::Secret { .. }
     )
 }
 
@@ -887,6 +906,11 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
         } => c::deploy(file, env_name, args, force),
         Cmd::Doctor => doctor::run(global).await,
         Cmd::Ports => ports::run(global).await,
+        Cmd::Secret(command) => match command {
+            SecretCmd::Set { name, value } => c::secret_set(name, value, global),
+            SecretCmd::List => c::secret_list(global),
+            SecretCmd::Unset { name } => c::secret_unset(name, global),
+        },
         Cmd::Completion { shell } => completion(shell),
     }
 }

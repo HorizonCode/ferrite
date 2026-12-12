@@ -761,6 +761,10 @@ pub struct StartOptions {
     pub env: BTreeMap<String, String>,
     #[serde(deserialize_with = "de_args")]
     pub filter_env: Vec<String>,
+    /// Secret names injected into the environment at start; `all` takes
+    /// every secret.
+    #[serde(deserialize_with = "de_args")]
+    pub secrets: Vec<String>,
     pub instance_var: Option<String>,
     pub increment_var: Option<String>,
     pub source_map_support: bool,
@@ -838,6 +842,7 @@ impl Default for StartOptions {
             combine_logs: false,
             env: BTreeMap::new(),
             filter_env: Vec::new(),
+            secrets: Vec::new(),
             instance_var: None,
             increment_var: None,
             source_map_support: false,

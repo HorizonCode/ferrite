@@ -145,6 +145,9 @@ fn apply_flags(opts: &mut StartOptions, args: &StartArgs) -> Result<()> {
     if args.shutdown_with_message {
         opts.shutdown_with_message = true;
     }
+    if !args.secret.is_empty() {
+        opts.secrets = args.secret.clone();
+    }
     if let Some(spec) = &args.health_check {
         let mut check = ferrite_proto::config::HealthCheck::parse(spec).map_err(|e| anyhow!(e))?;
         if let Some(interval) = args.health_interval {
@@ -784,6 +787,87 @@ pub async fn report(global: &Global) -> Result<()> {
             }
         }
         Err(error) => println!("Daemon:   not reachable ({error})"),
+    }
+    Ok(())
+}
+
+pub fn secret_set(name: String, value: Option<String>, global: &Global) -> Result<()> {
+    use ferrite_proto::secrets;
+
+    if !secrets::valid_name(&name) {
+        anyhow::bail!("`{name}` is not a valid secret name (letters, digits and `_`)");
+    }
+    let value = match value {
+        Some(value) => value,
+        None => {
+            use std::io::Write;
+            eprint!("Value for {name}: ");
+            std::io::stderr().flush().ok();
+            let mut line = String::new();
+            std::io::stdin().read_line(&mut line)?;
+            line.trim_end_matches(['\r', '\n']).to_string()
+        }
+    };
+    if value.trim().is_empty() {
+        anyhow::bail!("a secret needs a value");
+    }
+    let paths = Paths::new();
+    let mut values = secrets::load(&paths);
+    values.insert(name.clone(), value);
+    secrets::save(&paths, &values)?;
+    if !global.silent {
+        render::done(format!("Stored secret `{name}`."), global.color());
+        render::hint(
+            &format!("Start an app with `--secret {name}` or `--secret all` to inject it."),
+            global.color(),
+        );
+    }
+    Ok(())
+}
+
+pub fn secret_list(global: &Global) -> Result<()> {
+    use ferrite_proto::secrets;
+
+    let paths = Paths::new();
+    let values = secrets::load(&paths);
+    if values.is_empty() {
+        if !global.silent {
+            render::hint(
+                "No secrets yet. Add one with `fe secret set NAME`.",
+                global.color(),
+            );
+        }
+        return Ok(());
+    }
+    println!();
+    for key in values.keys() {
+        println!("  {}", render::paint(key, render::ACCENT, global.color()));
+    }
+    println!();
+    if !global.silent {
+        render::hint(
+            &format!(
+                "{} secrets in {}. Values are never printed.",
+                values.len(),
+                secrets::file(&paths).display()
+            ),
+            global.color(),
+        );
+    }
+    Ok(())
+}
+
+pub fn secret_unset(name: String, global: &Global) -> Result<()> {
+    use ferrite_proto::secrets;
+
+    let paths = Paths::new();
+    let mut values = secrets::load(&paths);
+    if values.remove(&name).is_none() {
+        anyhow::bail!("no secret named `{name}`");
+    }
+    secrets::save(&paths, &values)?;
+    if !global.silent {
+        render::done(format!("Removed secret `{name}`."), global.color());
     }
     Ok(())
 }
