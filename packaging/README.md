@@ -34,17 +34,22 @@ skip it.
 
 ## Windows .exe installer
 
-On Windows with Rust and [Inno Setup 6](https://jrsoftware.org/isdl.php):
+On Windows with Rust and [NSIS 3](https://nsis.sourceforge.io/):
 
 ```powershell
 .\packaging\windows\build-installer.ps1
 .\packaging\windows\build-installer.ps1 -NoBuild -Version 0.1.0
 ```
 
+Install NSIS with `choco install nsis` or from the NSIS site. The script looks
+for `makensis.exe` on PATH and in `Program Files (x86)\NSIS`.
+
 The result is `dist\Ferrite-Setup-<version>.exe`. It installs per-user under
 `%LOCALAPPDATA%\Ferrite`, adds `%LOCALAPPDATA%\Ferrite\bin` to the user PATH,
 ships the wordmark/icon assets, and uses the Ferrite icon for the installer and
-uninstall entry.
+uninstall entry. Pass `-From DIR` to use binaries from another directory (the
+release workflow uses the build output), and `-Dist DIR` to write the `.exe`
+somewhere else. `-NoBuild` skips `cargo build`.
 
 
 ## Cross-platform release bundles
@@ -104,7 +109,9 @@ bundle with:
 `.github/workflows/release-bundles.yml` builds the macOS (arm64 and x86_64),
 Linux (x86_64 and arm64), and Windows (x86_64) bundles on native runners. It
 runs for `v*` tags, for a newly created release and for manual dispatches, and
-uploads each archive and checksum as a workflow artifact.
+uploads each archive, the `.pkg`, the Windows `.exe` installer and the checksum
+as workflow artifacts. The Windows runner installs NSIS with Chocolatey and
+builds the `.exe` from the same binaries.
 
 On a tag push or a release event the `attach` job adds every archive, package
 and checksum to the release for that tag. If the tag has no release yet, the job
