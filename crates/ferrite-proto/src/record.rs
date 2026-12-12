@@ -103,6 +103,8 @@ pub struct HealthReport {
     pub target: String,
     pub checks: u64,
     pub failures: u32,
+    /// Restarts caused by failed checks since the last healthy result.
+    pub restarts: u32,
     pub last_check_at: i64,
     pub last_ok_at: Option<i64>,
     pub detail: Option<String>,

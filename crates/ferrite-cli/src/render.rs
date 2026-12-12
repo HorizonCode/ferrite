@@ -845,6 +845,9 @@ pub fn started(records: &[ProcessRecord], color: bool) {
 fn health_line(health: &ferrite_proto::record::HealthReport) -> String {
     let mut text = format!("{} · {}", health.status.as_str(), health.target);
     text.push_str(&format!(" · {} checks", health.checks));
+    if health.restarts > 0 {
+        text.push_str(&format!(" · {} restarts", health.restarts));
+    }
     if health.status == ferrite_proto::record::HealthStatus::Unhealthy {
         if let Some(detail) = &health.detail {
             text.push_str(&format!(" · {detail}"));

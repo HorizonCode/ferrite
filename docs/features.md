@@ -113,7 +113,11 @@ Ferrite marks it unhealthy and restarts it.
 - `health_check` is `http`, `tcp` or `command`. A short string also works.
 - `interval` (default 10 s), `timeout` (default 2 s) and `retries` (default 3).
 - After `retries` failed checks the app is unhealthy. With `restart` (the
-  default) Ferrite restarts it.
+  default) Ferrite restarts it. A restart that does not fix the check counts
+  against `max_restarts`; after that many, Ferrite gives up and marks the app
+  `errored`, like a crash loop. `fe reset` and a manual `fe restart` clear that
+  count.
+- The first check runs about one second after the app is online.
 - The check runs only while the app is online. Each start resets the counters.
 - `fe describe` shows the state, the target, the number of checks and the last
   error.

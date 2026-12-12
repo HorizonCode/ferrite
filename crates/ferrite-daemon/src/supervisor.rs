@@ -153,6 +153,9 @@ pub struct Snapshot {
     pub current_task: Option<String>,
     /// Live health of an app with a `health_check`.
     pub health: Option<HealthReport>,
+    /// Health restarts since the last healthy result. Kept across starts, so a
+    /// check that keeps failing cannot restart the app forever.
+    pub health_restarts: u32,
 }
 
 impl Default for Snapshot {
@@ -181,6 +184,7 @@ impl Default for Snapshot {
             compose: None,
             current_task: None,
             health: None,
+            health_restarts: 0,
         }
     }
 }
@@ -219,6 +223,37 @@ enum Action {
     Timer,
     TriggerTimeout,
     Shutdown,
+}
+
+/// What a health result asks the supervisor to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HealthAction {
+    None,
+    Restart,
+    GiveUp,
+}
+
+/// The counters and the decision after one probe. A health restart counts
+/// against `max_restarts`, so a failing check cannot loop forever.
+fn health_step(
+    ok: bool,
+    failures: u32,
+    restarts: u32,
+    retries: u32,
+    max_restarts: u32,
+    restart: bool,
+) -> (u32, u32, HealthAction) {
+    if ok {
+        return (0, 0, HealthAction::None);
+    }
+    let failures = failures + 1;
+    if !restart || failures < retries {
+        return (failures, restarts, HealthAction::None);
+    }
+    if restarts >= max_restarts {
+        return (failures, restarts, HealthAction::GiveUp);
+    }
+    (failures, restarts + 1, HealthAction::Restart)
 }
 
 async fn sleep_until_opt(deadline: Option<Instant>) {
@@ -278,9 +313,11 @@ impl Supervisor {
             }
             match status {
                 ProcStatus::Online => {
+                    let restarts = snap.health_restarts;
                     snap.health = self.opts.health_check.as_ref().map(|check| HealthReport {
                         kind: check.kind,
                         target: check.target(),
+                        restarts,
                         ..Default::default()
                     });
                 }
@@ -306,37 +343,57 @@ impl Supervisor {
         log_internal_line(&self.paths, &self.snap, &self.logs, &self.name(), message).await;
     }
 
-    /// Apply one probe result. Returns true when the app must restart.
-    async fn record_health(&self, ok: bool, detail: Option<String>) -> bool {
+    /// Apply one probe result and decide what to do next.
+    async fn record_health(&self, ok: bool, detail: Option<String>) -> HealthAction {
         let Some(check) = self.opts.health_check.clone() else {
-            return false;
+            return HealthAction::None;
         };
         let retries = check.retries.max(1);
         let target = check.target();
         let mut recovered = false;
-        let (failures, should_restart) = {
+        let (failures, restarts, action) = {
             let mut snap = self.snap.write().await;
-            let report = snap.health.get_or_insert_with(|| HealthReport {
-                kind: check.kind,
-                target: target.clone(),
-                ..Default::default()
-            });
-            report.checks += 1;
-            report.last_check_at = now_ms();
-            if ok {
-                recovered = report.status == HealthStatus::Unhealthy;
-                report.status = HealthStatus::Healthy;
-                report.failures = 0;
-                report.last_ok_at = Some(report.last_check_at);
-                report.detail = None;
-                (0, false)
-            } else {
-                report.status = HealthStatus::Unhealthy;
-                report.failures += 1;
-                report.detail = detail.clone();
-                let failures = report.failures;
-                (failures, check.restart && failures >= retries)
+            let mut restarts = snap.health_restarts;
+            // Both are set by the inner block on every path.
+            let action;
+            let failures;
+            {
+                let report = snap.health.get_or_insert_with(|| HealthReport {
+                    kind: check.kind,
+                    target: target.clone(),
+                    restarts,
+                    ..Default::default()
+                });
+                report.checks += 1;
+                report.last_check_at = now_ms();
+                if ok {
+                    recovered = report.status == HealthStatus::Unhealthy;
+                }
+                let (new_failures, new_restarts, step) = health_step(
+                    ok,
+                    report.failures,
+                    restarts,
+                    retries,
+                    self.opts.max_restarts,
+                    check.restart,
+                );
+                failures = new_failures;
+                restarts = new_restarts;
+                action = step;
+                if ok {
+                    report.status = HealthStatus::Healthy;
+                    report.failures = 0;
+                    report.last_ok_at = Some(report.last_check_at);
+                    report.detail = None;
+                } else {
+                    report.status = HealthStatus::Unhealthy;
+                    report.failures = new_failures;
+                    report.detail = detail.clone();
+                }
+                report.restarts = restarts;
             }
+            snap.health_restarts = restarts;
+            (failures, restarts, action)
         };
         if recovered {
             self.log_internal(&format!("health check for {target} recovered"))
@@ -346,18 +403,37 @@ impl Supervisor {
             self.log_internal(&format!("health check for {target} failed: {error}"))
                 .await;
         }
-        if should_restart {
-            self.log_internal(&format!("health check failed {failures} times, restarting"))
+        match action {
+            HealthAction::Restart => {
+                self.log_internal(&format!(
+                    "health check failed {failures} times, restarting ({restarts}/{})",
+                    self.opts.max_restarts
+                ))
                 .await;
-            self.event(
-                "health-failed",
-                None,
-                None,
-                None,
-                Some(detail.unwrap_or_default()),
-            );
+                self.event(
+                    "health-failed",
+                    None,
+                    None,
+                    None,
+                    Some(detail.unwrap_or_default()),
+                );
+            }
+            HealthAction::GiveUp => {
+                self.log_internal(&format!(
+                    "health check failed {failures} times and {restarts} restarts did not help, giving up"
+                ))
+                .await;
+                self.event(
+                    "health-failed",
+                    None,
+                    None,
+                    None,
+                    Some(detail.unwrap_or_default()),
+                );
+            }
+            HealthAction::None => {}
         }
-        should_restart
+        action
     }
 
     /// App environment plus the secrets the app asks for.
@@ -590,9 +666,26 @@ impl Supervisor {
                             .await;
                     }
                     Internal::HealthProbe { ok, detail } => {
-                        if self.record_health(ok, detail).await {
-                            self.restart(&mut running, &mut exit_rx, &exit_tx, &mut int_rx, None)
+                        match self.record_health(ok, detail).await {
+                            HealthAction::Restart => {
+                                self.restart(
+                                    &mut running,
+                                    &mut exit_rx,
+                                    &exit_tx,
+                                    &mut int_rx,
+                                    None,
+                                )
                                 .await;
+                            }
+                            HealthAction::GiveUp => {
+                                // Keep the report after the stop, so `fe
+                                // describe` still shows why the app gave up.
+                                let health = self.snap.read().await.health.clone();
+                                self.stop_all(&mut running, &mut exit_rx).await;
+                                self.set_status(ProcStatus::Errored, None).await;
+                                self.snap.write().await.health = health;
+                            }
+                            HealthAction::None => {}
                         }
                     }
                     Internal::CronRestart => {
@@ -728,6 +821,8 @@ impl Supervisor {
                         break;
                     }
                     Ctl::Restart { env, reply } => {
+                        // A manual restart gets a fresh health budget.
+                        self.snap.write().await.health_restarts = 0;
                         self.restart(&mut running, &mut exit_rx, &exit_tx, &mut int_rx, env)
                             .await;
                         let _ = reply.send(());
@@ -764,6 +859,11 @@ impl Supervisor {
                             snap.exit_code = None;
                             snap.exit_signal = None;
                             snap.history.clear();
+                            snap.health_restarts = 0;
+                            if let Some(report) = snap.health.as_mut() {
+                                report.failures = 0;
+                                report.restarts = 0;
+                            }
                         }
                         let _ = reply.send(());
                     }
@@ -1291,9 +1391,11 @@ impl Supervisor {
             };
             snap.current_task = None;
             // Every start begins with a fresh, unchecked health report.
+            let restarts = snap.health_restarts;
             snap.health = self.opts.health_check.as_ref().map(|check| HealthReport {
                 kind: check.kind,
                 target: check.target(),
+                restarts,
                 ..Default::default()
             });
         }
@@ -2059,5 +2161,50 @@ mod tests {
         assert_eq!(snap.status, ProcStatus::Stopped);
         assert!(snap.pid.is_none());
         assert!(snap.history.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod health_step_tests {
+    use super::*;
+
+    #[test]
+    fn a_healthy_probe_resets_the_counters() {
+        assert_eq!(
+            health_step(true, 2, 3, 3, 16, true),
+            (0, 0, HealthAction::None)
+        );
+    }
+
+    #[test]
+    fn failures_below_the_retry_budget_do_nothing() {
+        assert_eq!(
+            health_step(false, 1, 0, 3, 16, true),
+            (2, 0, HealthAction::None)
+        );
+    }
+
+    #[test]
+    fn the_retry_budget_triggers_one_restart() {
+        assert_eq!(
+            health_step(false, 2, 0, 3, 16, true),
+            (3, 1, HealthAction::Restart)
+        );
+    }
+
+    #[test]
+    fn max_restarts_stops_the_loop() {
+        assert_eq!(
+            health_step(false, 2, 1, 3, 1, true),
+            (3, 1, HealthAction::GiveUp)
+        );
+    }
+
+    #[test]
+    fn restart_off_never_restarts() {
+        assert_eq!(
+            health_step(false, 99, 0, 3, 16, false),
+            (100, 0, HealthAction::None)
+        );
     }
 }

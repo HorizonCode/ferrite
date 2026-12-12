@@ -33,8 +33,12 @@ async fn run(
     // A very short interval would only load the machine; one check per second
     // is the floor.
     let interval = Duration::from_millis(check.interval.max(1000));
+    // The first probe runs soon after the app is online, so `fe describe`
+    // shows a result without waiting for a full interval.
+    let mut wait = interval.min(Duration::from_secs(1));
     loop {
-        tokio::time::sleep(interval).await;
+        tokio::time::sleep(wait).await;
+        wait = interval;
         if tx.is_closed() {
             return;
         }
