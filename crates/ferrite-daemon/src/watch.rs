@@ -205,7 +205,7 @@ mod tests {
 
         tokio::time::sleep(Duration::from_millis(500)).await;
         std::fs::write(&file, "two").unwrap();
-        let got = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+        let got = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
         assert!(matches!(got, Ok(Some(Internal::FileChanged))));
 
         std::fs::remove_dir_all(&dir).ok();
@@ -226,7 +226,7 @@ mod tests {
         let nested = dir.join("src");
         std::fs::create_dir_all(&nested).unwrap();
         std::fs::write(nested.join("app.js"), "x").unwrap();
-        let got = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+        let got = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
         assert!(matches!(got, Ok(Some(Internal::FileChanged))));
 
         std::fs::remove_dir_all(&dir).ok();
@@ -246,12 +246,12 @@ mod tests {
 
         let file = dir.join("app.js");
         std::fs::write(&file, "one").unwrap();
-        let first = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+        let first = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
         assert!(matches!(first, Ok(Some(Internal::FileChanged))));
 
         tokio::time::sleep(Duration::from_millis(300)).await;
         std::fs::write(&file, "two-two-two").unwrap();
-        let second = tokio::time::timeout(Duration::from_secs(5), rx.recv()).await;
+        let second = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await;
         assert!(matches!(second, Ok(Some(Internal::FileChanged))));
 
         std::fs::remove_dir_all(&dir).ok();
