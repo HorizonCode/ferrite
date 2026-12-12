@@ -31,7 +31,30 @@
 
   let { open = $bindable(false), onCreated, onError }: Props = $props();
 
-  type Mode = "custom" | "ecosystem";
+  type Mode = "custom" | "container" | "ecosystem";
+  type ContainerForm = {
+    image: string;
+    name: string;
+    command: string;
+    ports: string;
+    healthcheck: string;
+    healthInterval: string;
+    memory: string;
+    cpus: string;
+  };
+
+  function blankContainer(): ContainerForm {
+    return {
+      image: "",
+      name: "",
+      command: "",
+      ports: "",
+      healthcheck: "",
+      healthInterval: "30s",
+      memory: "",
+      cpus: "",
+    };
+  }
   type BrowseTarget = "script" | "cwd" | "ecosystem";
   type EnvRow = { key: string; value: string };
   type TaskRow = { name: string; commands: string };
@@ -95,6 +118,16 @@
     post_update: string;
     vizion: boolean;
     module: boolean;
+    healthOn: boolean;
+    healthKind: string;
+    healthUrl: string;
+    healthPort: string;
+    healthCommand: string;
+    healthInterval: string;
+    healthTimeout: string;
+    healthRetries: string;
+    healthRestart: boolean;
+    secrets: string[];
   };
 
   function blankForm(): FormState {
@@ -156,6 +189,16 @@
       post_update: "",
       vizion: true,
       module: false,
+      healthOn: false,
+      healthKind: "http",
+      healthUrl: "",
+      healthPort: "",
+      healthCommand: "",
+      healthInterval: "10000",
+      healthTimeout: "2000",
+      healthRetries: "3",
+      healthRestart: true,
+      secrets: [],
     };
   }
 
@@ -165,6 +208,62 @@
   let advancedOpen = $state(false);
   let submitting = $state(false);
   let error = $state("");
+  let secretOptions = $state<string[]>([]);
+  let container = $state<ContainerForm>(blankContainer());
+
+  function toggleSecret(name: string) {
+    form.secrets = form.secrets.includes(name)
+      ? form.secrets.filter((entry) => entry !== name)
+      : [...form.secrets, name];
+  }
+
+  function healthPayload(): Record<string, unknown> | null {
+    const interval = Number.parseInt(form.healthInterval, 10);
+    const timeout = Number.parseInt(form.healthTimeout, 10);
+    const retries = Number.parseInt(form.healthRetries, 10);
+    if (!Number.isFinite(interval) || interval < 100) {
+      error = "The health interval must be at least 100 ms.";
+      return null;
+    }
+    if (!Number.isFinite(timeout) || timeout < 100) {
+      error = "The health timeout must be at least 100 ms.";
+      return null;
+    }
+    if (!Number.isFinite(retries) || retries < 1) {
+      error = "The health check needs at least one retry.";
+      return null;
+    }
+    const payload: Record<string, unknown> = {
+      kind: form.healthKind,
+      interval,
+      timeout,
+      retries,
+      restart: form.healthRestart,
+    };
+    if (form.healthKind === "http") {
+      const url = form.healthUrl.trim();
+      if (!/^https?:\/\//i.test(url)) {
+        error = "The health URL must start with http:// or https://.";
+        return null;
+      }
+      payload.url = url;
+    } else if (form.healthKind === "tcp") {
+      const port = Number.parseInt(form.healthPort, 10);
+      if (!Number.isFinite(port) || port < 1 || port > 65535) {
+        error = "The health port must be a number from 1 to 65535.";
+        return null;
+      }
+      payload.port = port;
+    } else {
+      const command = form.healthCommand.trim();
+      if (!command) {
+        error = "A command health check needs a command.";
+        return null;
+      }
+      payload.command = command;
+    }
+    return payload;
+  }
 
   let browseTarget = $state<BrowseTarget | null>(null);
   let browsePath = $state("");
@@ -318,6 +417,44 @@
 
     const env = parseEnv();
     if (Object.keys(env).length > 0) app.env = env;
+
+    if (form.healthOn) {
+      const health = healthPayload();
+      if (!health) return null;
+      app.health_check = health;
+    }
+    if (form.secrets.length > 0) app.secrets = form.secrets;
+    return app;
+  }
+
+  function buildContainerApp(): Record<string, unknown> | null {
+    const image = container.image.trim();
+    if (!image) {
+      error = "Enter a container image, such as redis:7-alpine.";
+      return null;
+    }
+    const cpus = container.cpus.trim();
+    if (cpus && (!Number.isFinite(Number(cpus)) || Number(cpus) <= 0)) {
+      error = "The CPU limit must be a number such as 0.5.";
+      return null;
+    }
+
+    const spec: Record<string, unknown> = { image };
+    setText(spec, "name", container.name);
+    setText(spec, "command", container.command);
+    setText(spec, "healthcheck", container.healthcheck);
+    setText(spec, "health_interval", container.healthInterval);
+    setText(spec, "memory", container.memory);
+    setText(spec, "cpus", cpus);
+    const ports = splitList(container.ports);
+    if (ports.length > 0) spec.ports = ports;
+
+    const app: Record<string, unknown> = {
+      containers: [spec],
+      namespace: form.namespace.trim() || "default",
+    };
+    setText(app, "name", form.name);
+    if (form.secrets.length > 0) app.secrets = form.secrets;
     return app;
   }
 
@@ -339,6 +476,10 @@
         only: splitList(ecosystem.only),
         force: ecosystem.force,
       };
+    } else if (mode === "container") {
+      const app = buildContainerApp();
+      if (!app) return;
+      payload = { mode: "custom", app, force: form.force };
     } else {
       const app = buildCustomApp();
       if (!app) return;
@@ -501,12 +642,48 @@
       mode = "custom";
       advancedOpen = false;
       error = "";
+      form.secrets = [];
+      container = blankContainer();
+      void api
+        .secrets()
+        .then((store) => (secretOptions = [...store.names].sort()))
+        .catch(() => (secretOptions = []));
     } else {
       browseTarget = null;
       error = "";
     }
   });
 </script>
+
+{#snippet secretsPicker()}
+  {#if secretOptions.length > 0}
+    <div class="create-field">
+      <p class="create-label">Secrets</p>
+      <div class="mt-1 flex flex-wrap gap-1">
+        {#each secretOptions as name (name)}
+          <button
+            type="button"
+            class="rounded-full border px-2 py-0.5 font-mono text-[11px]"
+            class:border-[var(--accent)]={form.secrets.includes(name)}
+            class:bg-[var(--accent-soft)]={form.secrets.includes(name)}
+            class:text-[var(--accent)]={form.secrets.includes(name)}
+            class:border-[var(--line)]={!form.secrets.includes(name)}
+            class:text-[var(--muted)]={!form.secrets.includes(name)}
+            aria-pressed={form.secrets.includes(name)}
+            onclick={() => toggleSecret(name)}
+          >
+            {name}
+          </button>
+        {/each}
+      </div>
+      <p class="create-hint">
+        Values come from the secrets store when the process starts. Manage them in Settings.
+      </p>
+    </div>
+  {:else}
+    <p class="create-hint">No secrets saved yet. Add them in Settings.</p>
+  {/if}
+{/snippet}
 
 <Dialog.Root bind:open>
   <Dialog.Content class="create-dialog">
@@ -602,6 +779,7 @@
           <Tabs.Root bind:value={mode} class="create-tabs">
             <Tabs.List class="create-tabs-list">
               <Tabs.Trigger value="custom">Custom process</Tabs.Trigger>
+              <Tabs.Trigger value="container">Container image</Tabs.Trigger>
               <Tabs.Trigger value="ecosystem">Ecosystem file</Tabs.Trigger>
             </Tabs.List>
 
@@ -687,6 +865,8 @@
                 <Button variant="outline" size="sm" onclick={addEnv}>
                   <Plus /> Add variable
                 </Button>
+
+                {@render secretsPicker()}
               </section>
 
               <section class="create-section">
@@ -733,6 +913,71 @@
                   <SwitchField label="Wait for ready" hint="Wait for the app to report readiness." bind:checked={form.wait_ready} />
                   <SwitchField label="Shutdown message" hint="Send a shutdown message instead of a signal." bind:checked={form.shutdown_with_message} />
                 </div>
+              </section>
+
+              <section class="create-section">
+                <div class="create-section-head">
+                  <h3>Health check</h3>
+                  <p>Probe the app while it runs, and restart it when the probe keeps failing.</p>
+                </div>
+                <SwitchField
+                  label="Check this process"
+                  hint="The daemon probes it about a second after start, then on the interval."
+                  bind:checked={form.healthOn}
+                />
+                {#if form.healthOn}
+                  <div class="create-grid">
+                    <CreateField label="Check type">
+                      <Select.Root bind:value={form.healthKind}>
+                        <Select.Trigger><Select.Value placeholder="HTTP" /></Select.Trigger>
+                        <Select.Content>
+                          <Select.Item value="http">HTTP</Select.Item>
+                          <Select.Item value="tcp">TCP port</Select.Item>
+                          <Select.Item value="command">Command</Select.Item>
+                        </Select.Content>
+                      </Select.Root>
+                    </CreateField>
+                    {#if form.healthKind === "http"}
+                      <CreateField label="URL" hint="A status code from 200 to 399 is healthy.">
+                        <Input
+                          bind:value={form.healthUrl}
+                          placeholder="http://127.0.0.1:3000/health"
+                        />
+                      </CreateField>
+                    {:else if form.healthKind === "tcp"}
+                      <CreateField label="Port" hint="An open TCP port is healthy.">
+                        <Input bind:value={form.healthPort} inputmode="numeric" placeholder="3000" />
+                      </CreateField>
+                    {:else}
+                      <CreateField
+                        label="Command"
+                        hint="Exit code 0 is healthy; it runs in the app's folder."
+                      >
+                        <Input
+                          bind:value={form.healthCommand}
+                          placeholder="curl -fsS localhost:3000/health"
+                        />
+                      </CreateField>
+                    {/if}
+                    <CreateField label="Interval (ms)">
+                      <Input bind:value={form.healthInterval} inputmode="numeric" />
+                    </CreateField>
+                    <CreateField label="Timeout (ms)">
+                      <Input bind:value={form.healthTimeout} inputmode="numeric" />
+                    </CreateField>
+                    <CreateField
+                      label="Retries"
+                      hint="Failed checks in a row before the app counts as unhealthy."
+                    >
+                      <Input bind:value={form.healthRetries} inputmode="numeric" />
+                    </CreateField>
+                  </div>
+                  <SwitchField
+                    label="Restart when unhealthy"
+                    hint="Restarts count against max restarts; after that the app is errored."
+                    bind:checked={form.healthRestart}
+                  />
+                {/if}
               </section>
 
               <section class="create-section">
@@ -921,7 +1166,81 @@
               </Collapsible.Root>
             </Tabs.Content>
 
-            <Tabs.Content value="ecosystem">
+            <Tabs.Content value="container">
+            <section class="create-section">
+              <div class="create-section-head">
+                <h3>Container image</h3>
+                <p>
+                  Ferrite runs the image with Docker, Podman or nerdctl, streams its logs and
+                  removes it on stop.
+                </p>
+              </div>
+              <div class="create-grid">
+                <CreateField
+                  label="Image"
+                  hint="Such as redis:7-alpine, nginx:1.27 or ghcr.io/acme/api:1.4."
+                  class="create-span-2"
+                >
+                  <Input bind:value={container.image} placeholder="redis:7-alpine" />
+                </CreateField>
+                <CreateField label="Process name" hint="Optional; the daemon derives it from the image.">
+                  <Input bind:value={form.name} placeholder="redis" />
+                </CreateField>
+                <CreateField label="Namespace">
+                  <Input bind:value={form.namespace} placeholder="default" />
+                </CreateField>
+                <CreateField label="Container name" hint="Optional; defaults to fe-<id>-<app>.">
+                  <Input bind:value={container.name} placeholder="optional" />
+                </CreateField>
+                <CreateField label="Command" hint="Optional; replaces the image command.">
+                  <Input bind:value={container.command} placeholder="redis-server --appendonly yes" />
+                </CreateField>
+                <CreateField label="Ports" hint="Comma-separated, host:container." class="create-span-2">
+                  <Input bind:value={container.ports} placeholder="6379:6379" />
+                </CreateField>
+              </div>
+            </section>
+
+            <section class="create-section">
+              <div class="create-section-head">
+                <h3>Container limits</h3>
+                <p>Passed to the engine when the container starts.</p>
+              </div>
+              <div class="create-grid">
+                <CreateField
+                  label="Health command"
+                  hint="The engine runs it inside the container; exit 0 means healthy."
+                  class="create-span-2"
+                >
+                  <Input bind:value={container.healthcheck} placeholder="redis-cli ping" />
+                </CreateField>
+                <CreateField label="Health interval" hint="Such as 30s or 1m.">
+                  <Input bind:value={container.healthInterval} />
+                </CreateField>
+                <CreateField label="Memory limit" hint="Such as 512m or 1g.">
+                  <Input bind:value={container.memory} placeholder="512m" />
+                </CreateField>
+                <CreateField label="CPU limit" hint="Such as 0.5 or 2.">
+                  <Input bind:value={container.cpus} placeholder="0.5" />
+                </CreateField>
+              </div>
+            </section>
+
+            <section class="create-section">
+              <div class="create-section-head">
+                <h3>Access</h3>
+                <p>Secrets and start options for this container.</p>
+              </div>
+              {@render secretsPicker()}
+              <SwitchField
+                label="Force start"
+                hint="Replace an existing process with the same name."
+                bind:checked={form.force}
+              />
+            </section>
+          </Tabs.Content>
+
+          <Tabs.Content value="ecosystem">
               <section class="create-section">
                 <div class="create-section-head">
                   <h3>Ecosystem file</h3>
@@ -960,7 +1279,11 @@
           <Button variant="outline" onclick={() => (open = false)}>Cancel</Button>
           <Button type="submit" disabled={submitting}>
             {#if submitting}<LoaderCircle class="spin" />{:else}<Plus />{/if}
-            {mode === "ecosystem" ? "Start ecosystem" : "Create process"}
+            {mode === "ecosystem"
+              ? "Start ecosystem"
+              : mode === "container"
+                ? "Start container"
+                : "Create process"}
           </Button>
         </div>
       </form>

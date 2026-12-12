@@ -21,6 +21,89 @@ export interface VcsInfo {
   last_commit: string | null;
 }
 
+export type HealthStatus = "unknown" | "healthy" | "unhealthy";
+export type HealthKind = "http" | "tcp" | "command";
+
+export interface HealthReport {
+  status: HealthStatus;
+  kind: HealthKind;
+  target: string;
+  checks: number;
+  failures: number;
+  restarts: number;
+  last_check_at: number;
+  last_ok_at: number | null;
+  detail: string | null;
+}
+
+export interface SettingInfo {
+  key: string;
+  default: string;
+  description: string;
+}
+
+export interface ConfigSnapshot {
+  values: Record<string, string>;
+  settings: SettingInfo[];
+}
+
+export interface ConfigWrite {
+  ok: boolean;
+  restart_required: boolean;
+}
+
+export interface DoctorCheck {
+  level: "ok" | "warn" | "fail";
+  name: string;
+  text: string;
+}
+
+export interface DoctorReport {
+  checks: DoctorCheck[];
+}
+
+export interface PortEntry {
+  id: number;
+  name: string;
+  host: number;
+  container: number | null;
+  source: "container" | "env";
+  state: "listening" | "closed" | "stopped";
+}
+
+export interface PortReport {
+  ports: PortEntry[];
+}
+
+export interface LogLine {
+  err: boolean;
+  line: string;
+}
+
+export interface LogSearch {
+  lines: LogLine[];
+  total: number;
+}
+
+export interface ContainerSpec {
+  image: string;
+  engine: string | null;
+  name: string | null;
+  command: string[];
+  ports: string[];
+  volumes: string[];
+  network: string | null;
+  pull: string | null;
+  workdir: string | null;
+  user: string | null;
+  healthcheck: string | null;
+  health_interval: string | null;
+  memory: string | null;
+  cpus: string | null;
+  depends_on: string[];
+  extra_args: string[];
+}
+
 export interface ProcessRecord {
   id: number;
   name: string;
@@ -71,6 +154,8 @@ export interface ProcessRecord {
   user: string | null;
   exit_code: number | null;
   exit_signal: string | null;
+  containers?: ContainerSpec[];
+  health?: HealthReport;
   history?: HistorySample[];
 }
 
@@ -257,6 +342,32 @@ export const api = {
   logUrl(id: number): string {
     return withToken(`/api/logs/${id}`);
   },
+  searchLogs: (id: number, query: { grep: string; lines: number; errors: boolean }) => {
+    const params = new URLSearchParams();
+    if (query.grep.trim()) params.set("grep", query.grep.trim());
+    params.set("lines", String(query.lines));
+    if (query.errors) params.set("errors", "1");
+    return request<LogSearch>(`/api/logs/${id}/search?${params.toString()}`);
+  },
+  secrets: () => request<{ names: string[] }>("/api/secrets"),
+  setSecret: (name: string, value: string) =>
+    request<{ ok: boolean }>("/api/secrets", {
+      method: "POST",
+      body: JSON.stringify({ name, value }),
+    }),
+  deleteSecret: (name: string) =>
+    request<{ ok: boolean }>("/api/secrets/delete", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
+  config: () => request<ConfigSnapshot>("/api/config"),
+  setConfig: (key: string, value: string) =>
+    request<ConfigWrite>("/api/config", {
+      method: "POST",
+      body: JSON.stringify({ key, value }),
+    }),
+  doctor: () => request<DoctorReport>("/api/doctor"),
+  ports: () => request<PortReport>("/api/ports"),
   eventsUrl(): string {
     return withToken("/api/events");
   },

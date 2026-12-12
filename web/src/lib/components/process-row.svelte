@@ -33,6 +33,31 @@
   let { record, selected, busy, onOpen, onToggleOutput, onAction }: Props = $props();
 
   const spark = $derived(sparkHeights(record));
+
+  const health = $derived(record.health);
+  const healthOn = $derived(
+    health !== undefined && (health.target !== "" || health.last_check_at > 0),
+  );
+  const healthLabel = $derived(
+    health?.status === "healthy"
+      ? "healthy"
+      : health?.status === "unhealthy"
+        ? `failing${health.failures > 1 ? ` x${health.failures}` : ""}`
+        : "checking",
+  );
+  const healthTitle = $derived(
+    health
+      ? [
+          `health ${health.status}`,
+          `${health.kind} ${health.target}`,
+          `${health.checks} checks`,
+          health.restarts > 0 ? `${health.restarts} restarts` : "",
+          health.detail ?? "",
+        ]
+          .filter(Boolean)
+          .join(" / ")
+      : "",
+  );
 </script>
 
 <article
@@ -57,6 +82,26 @@
         </a>
       </h3>
       <span class="process-status status-text-{record.status}">{statusLabel(record.status)}</span>
+      {#if healthOn}
+        <span
+          class="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide"
+          class:bg-[var(--green-soft)]={health?.status === "healthy"}
+          class:text-[var(--green)]={health?.status === "healthy"}
+          class:bg-[var(--red-soft)]={health?.status === "unhealthy"}
+          class:text-[var(--red)]={health?.status === "unhealthy"}
+          class:bg-[var(--surface-muted)]={health?.status === "unknown"}
+          class:text-[var(--muted)]={health?.status === "unknown"}
+          title={healthTitle}
+        >
+          <span
+            class="h-1.5 w-1.5 rounded-full"
+            class:bg-[var(--green)]={health?.status === "healthy"}
+            class:bg-[var(--red)]={health?.status === "unhealthy"}
+            class:bg-[var(--muted)]={health?.status === "unknown"}
+          ></span>
+          {healthLabel}
+        </span>
+      {/if}
       {#if record.current_task}
         <span class="process-task">{record.current_task}</span>
       {/if}

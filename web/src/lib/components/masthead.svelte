@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { KeyRound, RefreshCw } from "@lucide/svelte";
+  import { KeyRound, RefreshCw, SlidersHorizontal } from "@lucide/svelte";
 
   import { formatClock } from "$lib/format";
   import ThemePicker from "$lib/components/theme-picker.svelte";
@@ -16,6 +16,7 @@
     onThemeChange: (mode: ThemeMode) => void;
     onRefresh: () => void;
     onApplyToken: () => void;
+    onOpenSettings: () => void;
   };
 
   let {
@@ -29,6 +30,7 @@
     onThemeChange,
     onRefresh,
     onApplyToken,
+    onOpenSettings,
   }: Props = $props();
 </script>
 
@@ -70,6 +72,16 @@
 
       <div class="masthead-actions">
         <ThemePicker mode={themeMode} onChange={onThemeChange} />
+        <button
+          class="quiet-button"
+          type="button"
+          aria-label="Settings"
+          title="Settings"
+          onclick={onOpenSettings}
+        >
+          <SlidersHorizontal />
+          <span class="button-label">Settings</span>
+        </button>
         <button
           class="quiet-button"
           type="button"

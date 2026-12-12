@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { LoaderCircle, Send, X } from "@lucide/svelte";
+  import { LoaderCircle, Search, Send, X } from "@lucide/svelte";
 
   import { api, type LogEvent, type ProcessRecord } from "$lib/api";
   import { isRunning, statusLabel } from "$lib/format";
@@ -26,7 +26,38 @@
   let commandSending = $state(false);
   let commandNote = $state("");
   let commandError = $state("");
+  let search = $state("");
+  let searchLines = $state("200");
+  let searchErrors = $state(false);
+  let searchBusy = $state(false);
+  let matches = $state<{ text: string; err: boolean }[] | null>(null);
   const streamId = $derived(record.id);
+  const shown = $derived(matches ?? logLines);
+
+  async function runSearch(event: SubmitEvent) {
+    event.preventDefault();
+    if (searchBusy) return;
+    searchBusy = true;
+    commandError = "";
+    const asked = Number.parseInt(searchLines, 10);
+    try {
+      const result = await api.searchLogs(record.id, {
+        grep: search,
+        lines: Number.isFinite(asked) ? asked : 200,
+        errors: searchErrors,
+      });
+      matches = result.lines.map((line) => ({ text: line.line, err: line.err }));
+    } catch (value) {
+      commandError = onError(value);
+    } finally {
+      searchBusy = false;
+    }
+  }
+
+  function clearSearch() {
+    matches = null;
+    search = "";
+  }
 
   async function sendInput() {
     const line = commandDraft.trim();
@@ -89,7 +120,7 @@
   });
 
   $effect(() => {
-    if (logBox && logLines.length > 0) {
+    if (logBox && shown.length > 0) {
       logBox.scrollTop = logBox.scrollHeight;
     }
   });
@@ -118,8 +149,12 @@
         <p class="log-script" title={record.script}>{record.script}</p>
       </div>
       <div class="log-tools">
-        <span class="stream-chip" class:is-live={logStreaming}>
-          <span></span>{logStreaming ? "streaming" : "idle"}
+        <span class="stream-chip" class:is-live={logStreaming && !matches}>
+          <span></span>{matches
+            ? `${matches.length} ${matches.length === 1 ? "match" : "matches"}`
+            : logStreaming
+              ? "streaming"
+              : "idle"}
         </span>
         <button
           class="icon-button"
@@ -133,16 +168,59 @@
       </div>
     </header>
 
+    <form
+      class="stdin-form log-search"
+      onsubmit={runSearch}
+      aria-label="Search the log files"
+    >
+      <Search class="h-3.5 w-3.5 shrink-0 text-[var(--muted)]" aria-hidden="true" />
+      <input
+        class="stdin-input"
+        bind:value={search}
+        type="search"
+        aria-label="Text to find in the last lines"
+        placeholder="Find in the last lines…"
+        autocomplete="off"
+        spellcheck="false"
+      />
+      <input
+        class="log-search-lines"
+        bind:value={searchLines}
+        type="number"
+        min="1"
+        max="5000"
+        aria-label="How many lines to search"
+        title="Lines to search"
+      />
+      <label class="log-search-toggle">
+        <input type="checkbox" bind:checked={searchErrors} />
+        errors
+      </label>
+      <button class="send-button" type="submit" disabled={searchBusy} title="Search">
+        {#if searchBusy}<LoaderCircle class="spin" />{:else}<Search />{/if}
+        <span>Search</span>
+      </button>
+      {#if matches}
+        <button type="button" class="send-button" onclick={clearSearch} title="Back to the live stream">
+          <X />
+          <span>Live</span>
+        </button>
+      {/if}
+    </form>
+
     <div
       bind:this={logBox}
       class="terminal"
       aria-live="polite"
       aria-label={`Logs for ${record.name}`}
     >
-      {#if logLines.length === 0}
-        <p class="terminal-empty"><span class="terminal-prompt">$</span> Waiting for output…</p>
+      {#if shown.length === 0}
+        <p class="terminal-empty">
+          <span class="terminal-prompt">$</span>
+          {matches ? "No line matches that search." : "Waiting for output…"}
+        </p>
       {:else}
-        {#each logLines as line, lineIndex}
+        {#each shown as line, lineIndex}
           <p class="terminal-line" class:is-error={line.err}>
             <span class="line-number">{String(lineIndex + 1).padStart(3, "0")}</span>
             <span class="line-text">{line.text}</span>
@@ -188,7 +266,11 @@
 
     <footer class="log-foot">
       <span>stdout + stderr / enter sends a line</span>
-      <span>{logLines.length} lines buffered</span>
+      <span>
+        {matches
+          ? `${matches.length} ${matches.length === 1 ? "match" : "matches"} in the last ${searchLines} lines of each file`
+          : `${logLines.length} lines buffered`}
+      </span>
     </footer>
   </div>
 </dialog>

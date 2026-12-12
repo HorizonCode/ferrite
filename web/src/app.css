@@ -1786,6 +1786,35 @@ html.dark .logo-dark {
   color: #f0a08d;
 }
 
+.log-search {
+  border-top: 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.log-search-lines {
+  flex: 0 0 auto;
+  width: 68px;
+  height: 38px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  padding: 0 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.log-search-toggle {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 10px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 .stdin-form {
   display: flex;
   align-items: center;

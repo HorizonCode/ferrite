@@ -44,5 +44,15 @@ cargo build        # embeds the built files
   `/api/processes/:id/input` (JSON `{"line": "…"}`), and logs at
   `/api/logs/:id` (SSE). Process lifecycle events stream from `/api/events`
   (SSE); polling remains the fallback.
+- Settings panel: `GET /api/secrets` lists names, `POST /api/secrets` (JSON
+  `{"name", "value"}`) adds one and `POST /api/secrets/delete` (JSON `{"name"}`)
+  removes one. `GET /api/config` returns stored values plus every known setting
+  and `POST /api/config` (JSON `{"key", "value"}`) writes one. `GET /api/doctor`
+  runs the same checks as `fe doctor` and `GET /api/ports` lists declared ports
+  with their state. `GET /api/logs/:id/search?grep=&lines=&errors=1` searches the
+  log files; the output dialog uses it for the Find box.
+- Health: every record carries a `health` object (`status`, `kind`, `target`,
+  `checks`, `failures`, `restarts`, `detail`). The list shows a health chip, the
+  process page shows the details, and the new-process dialog can set a check.
 - The log stream opens in a dialog; the command field sends one line to the
   running app's stdin and shows the daemon's error if stdin is unavailable.

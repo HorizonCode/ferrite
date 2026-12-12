@@ -11,6 +11,7 @@
   import ProcessActionDialog from "$lib/components/process-action-dialog.svelte";
   import ProcessDetail from "$lib/components/process-detail.svelte";
   import ProcessPanel from "$lib/components/process-panel.svelte";
+  import SettingsDialog from "$lib/components/settings-dialog.svelte";
   import SetupDialog from "$lib/components/setup-dialog.svelte";
   import {
     api,
@@ -53,6 +54,7 @@
   let showCreate = $state(false);
   let setupStatus = $state<SetupStatus | null>(null);
   let showSetup = $state(false);
+  let showSettings = $state(false);
   let themeMode = $state<ThemeMode>(initialThemeMode());
   let lastSync = $state<Date | null>(null);
   let authState = $state<AuthState>(getToken() ? "checking" : "signed-out");
@@ -423,6 +425,7 @@
         onThemeChange={applyThemeMode}
         onRefresh={refresh}
         onApplyToken={applyToken}
+        onOpenSettings={() => (showSettings = true)}
       />
 
       <main class="app-main">
@@ -485,6 +488,8 @@
             />
           </div>
         {/if}
+
+        <SettingsDialog bind:open={showSettings} onError={handleError} />
 
         <CreateProcessDialog
           bind:open={showCreate}

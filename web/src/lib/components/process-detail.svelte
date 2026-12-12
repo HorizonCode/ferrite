@@ -151,6 +151,31 @@
       { label: "cron tasks", value: taskLines(r.cron_tasks), mono: true },
     ];
 
+    const health = r.health;
+    if (health && (health.target !== "" || health.last_check_at > 0)) {
+      supervision.push(
+        { label: "health", value: health.status, mono: true },
+        { label: "health check", value: `${health.kind} ${health.target}`.trim(), mono: true },
+        { label: "health checks", value: String(health.checks), mono: true },
+        {
+          label: "health failures",
+          value: String(health.failures),
+          mono: true,
+        },
+        {
+          label: "health restarts",
+          value: String(health.restarts),
+          mono: true,
+        },
+        {
+          label: "last ok",
+          value: health.last_ok_at ? formatTimestamp(health.last_ok_at) : "—",
+          mono: true,
+        },
+        { label: "health error", value: health.detail ?? "—", mono: true },
+      );
+    }
+
     const outputs: DeclarationRow[] = [
       { label: "watching", value: r.watching ? "yes" : "no", mono: true },
       {
@@ -169,6 +194,40 @@
       { title: "Supervision", rows: supervision },
       { title: "Watch and output", rows: outputs },
     ];
+
+    const containers = r.containers ?? [];
+    if (containers.length > 0) {
+      const rows: DeclarationRow[] = [];
+      for (const [index, container] of containers.entries()) {
+        const prefix = containers.length > 1 ? `container ${index + 1} ` : "";
+        rows.push({ label: `${prefix}image`, value: container.image, mono: true });
+        rows.push({ label: `${prefix}engine`, value: container.engine ?? "auto", mono: true });
+        rows.push({ label: `${prefix}name`, value: container.name ?? "—", mono: true });
+        rows.push({
+          label: `${prefix}ports`,
+          value: container.ports.length ? container.ports.join(", ") : "—",
+          mono: true,
+        });
+        rows.push({
+          label: `${prefix}volumes`,
+          value: container.volumes.length ? container.volumes.join(", ") : "—",
+          mono: true,
+        });
+        rows.push({ label: `${prefix}memory limit`, value: container.memory ?? "none", mono: true });
+        rows.push({ label: `${prefix}cpu limit`, value: container.cpus ?? "none", mono: true });
+        rows.push({
+          label: `${prefix}healthcheck`,
+          value: container.healthcheck ?? "none",
+          mono: true,
+        });
+        rows.push({
+          label: `${prefix}health interval`,
+          value: container.health_interval ?? "—",
+          mono: true,
+        });
+      }
+      result.push({ title: "Container", rows });
+    }
 
     if (r.vcs) {
       result.push({
@@ -377,6 +436,16 @@
               </section>
             {/each}
           </div>
+          {#if record.health &&
+            record.health.status === "unhealthy" &&
+            record.status === "errored" &&
+            record.max_restarts > 0 &&
+            record.health.restarts >= record.max_restarts}
+            <p class="detail-empty-copy">
+              Health restarts reached max restarts ({record.max_restarts}), so Ferrite stopped
+              restarting the app. Fix the check, then restart or reset the process.
+            </p>
+          {/if}
         </section>
       </div>
 
