@@ -277,8 +277,10 @@ pub fn plan_launch(
     let needs_wrapper = uses_ipc(opts);
 
     if let Some(interp) = interpreter {
-        // The wrapper is a Unix helper (`fe-runtime`).
-        if cfg!(unix) && needs_wrapper && has_wrapper(interp) {
+        // The wrapper runs on every platform Ferrite supports: Node's cluster
+        // module and Bun's `Bun.spawn` work on Windows too. A stop on Windows
+        // ends the wrapper with `taskkill /T`, which reaches the workers.
+        if needs_wrapper && has_wrapper(interp) {
             let mut config = serde_json::json!({
                 "mode": if opts.exec_mode.is_cluster() { "cluster" } else { "fork" },
                 "instances": instances,
