@@ -1214,6 +1214,46 @@ pub const SETTINGS: &[Setting] = &[
         default: "",
         description: "Discord webhook URL; posts an embed per alert",
     },
+    Setting {
+        key: "alert:embed:title",
+        default: "{app} · {event}",
+        description: "Discord embed title template",
+    },
+    Setting {
+        key: "alert:embed:description",
+        default: "{message}",
+        description: "Discord embed description template",
+    },
+    Setting {
+        key: "alert:embed:footer",
+        default: "Ferrite",
+        description: "Discord embed footer text",
+    },
+    Setting {
+        key: "alert:embed:fields",
+        default: "app,event,code,host",
+        description: "Discord embed fields, in order",
+    },
+    Setting {
+        key: "alert:embed:thumbnail",
+        default: "",
+        description: "Discord embed thumbnail URL",
+    },
+    Setting {
+        key: "alert:embed:color:error",
+        default: "E5484D",
+        description: "colour for error and health-failed",
+    },
+    Setting {
+        key: "alert:embed:color:restart",
+        default: "F5A524",
+        description: "colour for restart events",
+    },
+    Setting {
+        key: "alert:embed:color:other",
+        default: "5B8DEF",
+        description: "colour for other events",
+    },
 ];
 
 /// Global settings stored in `~/.ferrite/config`.

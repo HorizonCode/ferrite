@@ -330,6 +330,14 @@ it and keeps the process list.
 | `alert:command` | empty | Shell command to run on an event |
 | `alert:events` | `error,restart,memory-restart,health-failed` | Events that alert |
 | `alert:discord` | empty | Discord webhook URL that receives an embed |
+| `alert:embed:title` | `{app} · {event}` | Embed title template |
+| `alert:embed:description` | `{message}` | Embed description template |
+| `alert:embed:footer` | `Ferrite` | Embed footer text |
+| `alert:embed:fields` | `app,event,code,host` | Embed fields, in order |
+| `alert:embed:thumbnail` | empty | Embed thumbnail URL |
+| `alert:embed:color:error` | `E5484D` | Colour for `error` and `health-failed` |
+| `alert:embed:color:restart` | `F5A524` | Colour for `restart` and `memory-restart` |
+| `alert:embed:color:other` | `5B8DEF` | Colour for other events |
 
 ## Secrets
 
@@ -371,6 +379,14 @@ fe set alert:events error,restart,memory-restart,health-failed
   event, the exit code and the host, plus the message. The request needs
   `curl` and stops after 10 seconds. The same settings dialog in the dashboard
   has a field for the webhook.
+- The embed design is yours to change with the `alert:embed:*` settings. The
+  dashboard shows an editor with a live preview in Settings → Alerts.
+  `{app}`, `{event}`, `{code}`, `{message}`, `{host}`, `{id}` and `{time}` are
+  replaced in the title, the description, the footer and the thumbnail URL. An
+  unknown placeholder stays as typed. An empty title, description or footer is
+  left out. The colours take `#e5484d` or `e5484d`; anything else keeps the
+  default. The daemon reads the design for each alert, so a change applies at
+  once.
 - `error` means the app gave up after `max_restarts`. `restart` means Ferrite
   restarts it after a crash. `memory-restart` means `max_memory_restart` fired.
   `health-failed` means a health check failed `retries` times.

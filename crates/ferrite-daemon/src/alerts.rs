@@ -28,6 +28,15 @@ const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(10);
 /// leave room for any multibyte character.
 const MAX_TEXT: usize = 3500;
 
+/// What the embed shows when the `alert:embed:*` settings are not set.
+const DEFAULT_TITLE: &str = "{app} · {event}";
+const DEFAULT_DESCRIPTION: &str = "{message}";
+const DEFAULT_FOOTER: &str = "Ferrite";
+const DEFAULT_FIELDS: &str = "app,event,code,host";
+const DEFAULT_ERROR_COLOR: u32 = 0xE5_48_4D;
+const DEFAULT_RESTART_COLOR: u32 = 0xF5_A5_24;
+const DEFAULT_OTHER_COLOR: u32 = 0x5B_8D_EF;
+
 /// Start the alert worker. It ends with the daemon.
 pub fn spawn(events: broadcast::Receiver<Event>, paths: Paths) {
     tokio::spawn(run(events, paths));
@@ -43,38 +52,199 @@ pub struct Alert {
     pub message: String,
 }
 
+/// How the embed looks. Read from the `alert:embed:*` settings for each
+/// alert, so a change in the dashboard applies at once.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EmbedStyle {
+    /// Title template. `{app}`, `{event}`, `{code}`, `{message}`, `{host}`,
+    /// `{id}` and `{time}` are replaced. An unknown name stays as typed.
+    pub title: String,
+    pub description: String,
+    pub footer: String,
+    /// Fields to show, in this order: `app`, `event`, `code`, `host`.
+    pub fields: Vec<String>,
+    /// Image shown at the top right; empty hides it.
+    pub thumbnail: String,
+    pub error_color: u32,
+    pub restart_color: u32,
+    pub other_color: u32,
+}
+
+impl Default for EmbedStyle {
+    fn default() -> Self {
+        EmbedStyle {
+            title: DEFAULT_TITLE.to_string(),
+            description: DEFAULT_DESCRIPTION.to_string(),
+            footer: DEFAULT_FOOTER.to_string(),
+            fields: DEFAULT_FIELDS.split(',').map(str::to_string).collect(),
+            thumbnail: String::new(),
+            error_color: DEFAULT_ERROR_COLOR,
+            restart_color: DEFAULT_RESTART_COLOR,
+            other_color: DEFAULT_OTHER_COLOR,
+        }
+    }
+}
+
+impl EmbedStyle {
+    pub fn from_config(config: &GlobalConfig) -> Self {
+        let defaults = EmbedStyle::default();
+        EmbedStyle {
+            title: template(config, "alert:embed:title", &defaults.title),
+            description: template(config, "alert:embed:description", &defaults.description),
+            footer: template(config, "alert:embed:footer", &defaults.footer),
+            fields: field_list(config),
+            thumbnail: template(config, "alert:embed:thumbnail", ""),
+            error_color: color(config, "alert:embed:color:error", defaults.error_color),
+            restart_color: color(config, "alert:embed:color:restart", defaults.restart_color),
+            other_color: color(config, "alert:embed:color:other", defaults.other_color),
+        }
+    }
+}
+
+/// A template setting. An empty value hides that part of the embed, so only a
+/// missing key takes the default.
+fn template(config: &GlobalConfig, key: &str, default: &str) -> String {
+    match config.lookup(key) {
+        Some(value) => value.trim().to_string(),
+        None => default.to_string(),
+    }
+}
+
+/// The fields to show: known names only, in the order typed, without repeats.
+fn field_list(config: &GlobalConfig) -> Vec<String> {
+    let text = config
+        .lookup("alert:embed:fields")
+        .unwrap_or_else(|| DEFAULT_FIELDS.to_string());
+    let mut out: Vec<String> = Vec::new();
+    for item in text.split([',', ' ']) {
+        let name = match item.trim().to_ascii_lowercase().as_str() {
+            "exit" | "exit-code" | "exit_code" | "code" => "code".to_string(),
+            "name" | "app" => "app".to_string(),
+            other => other.to_string(),
+        };
+        if matches!(name.as_str(), "app" | "event" | "code" | "host") && !out.contains(&name) {
+            out.push(name);
+        }
+    }
+    out
+}
+
+fn color(config: &GlobalConfig, key: &str, fallback: u32) -> u32 {
+    config
+        .lookup(key)
+        .map(|value| parse_color(&value, fallback))
+        .unwrap_or(fallback)
+}
+
+/// `#e5484d`, `e5484d` and `0xe5484d` all work. Anything else keeps the
+/// default, so one bad setting cannot break the alert.
+fn parse_color(text: &str, fallback: u32) -> u32 {
+    let hex = text
+        .trim()
+        .trim_start_matches('#')
+        .trim_start_matches("0x")
+        .trim_start_matches("0X");
+    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+        u32::from_str_radix(hex, 16).unwrap_or(fallback)
+    } else {
+        fallback
+    }
+}
+
 /// The body of `POST` to a Discord webhook: one rich embed.
-pub fn embed(alert: &Alert) -> Value {
-    let mut fields = vec![
-        json!({ "name": "App", "value": clip(&alert.name, 256), "inline": true }),
-        json!({ "name": "Event", "value": clip(&alert.event, 256), "inline": true }),
-    ];
-    if let Some(code) = alert.code {
-        fields.push(json!({ "name": "Exit code", "value": code.to_string(), "inline": true }));
+pub fn embed(alert: &Alert, style: &EmbedStyle) -> Value {
+    let time = jiff::Timestamp::now().to_string();
+    let host = host_label();
+    let host = host.as_deref();
+    let title = clip(render(&style.title, alert, host, &time).trim(), 256);
+    let description = clip(
+        render(&style.description, alert, host, &time).trim(),
+        MAX_TEXT,
+    );
+    let footer = clip(render(&style.footer, alert, host, &time).trim(), 2048);
+    let thumbnail = render(&style.thumbnail, alert, host, &time)
+        .trim()
+        .to_string();
+
+    let mut fields = Vec::new();
+    for name in &style.fields {
+        let field = match name.as_str() {
+            "app" => Some(("App", alert.name.clone())),
+            "event" => Some(("Event", alert.event.clone())),
+            "code" => alert.code.map(|code| ("Exit code", code.to_string())),
+            "host" => host.map(|host| ("Host", host.to_string())),
+            _ => None,
+        };
+        if let Some((label, value)) = field {
+            fields.push(json!({ "name": label, "value": clip(value.trim(), 256), "inline": true }));
+        }
     }
-    if let Some(host) = host_label() {
-        fields.push(json!({ "name": "Host", "value": clip(&host, 256), "inline": true }));
-    }
+
     let mut embed = json!({
-        "title": clip(&format!("{} · {}", alert.name, alert.event), 256),
-        "color": color_for(&alert.event),
+        "color": color_for(&alert.event, style),
         "fields": fields,
-        "footer": { "text": "Ferrite" },
-        "timestamp": jiff::Timestamp::now().to_string(),
+        "timestamp": time,
     });
-    let message = alert.message.trim();
-    if !message.is_empty() {
-        embed["description"] = json!(clip(message, MAX_TEXT));
+    if !title.is_empty() {
+        embed["title"] = json!(title);
+    }
+    if !description.is_empty() {
+        embed["description"] = json!(description);
+    }
+    if !footer.is_empty() {
+        embed["footer"] = json!({ "text": footer });
+    }
+    if !thumbnail.is_empty() {
+        embed["thumbnail"] = json!({ "url": thumbnail });
     }
     json!({ "embeds": [embed] })
 }
 
-/// Red for a failure, amber for a restart, blue for anything else.
-fn color_for(event: &str) -> u32 {
+/// Fill `{name}` with the alert value. An unknown name, or a value the event
+/// does not have (no exit code), stays as typed.
+fn render(template: &str, alert: &Alert, host: Option<&str>, time: &str) -> String {
+    fn value(name: &str, alert: &Alert, host: Option<&str>, time: &str) -> Option<String> {
+        match name {
+            "app" | "name" => Some(alert.name.clone()),
+            "event" => Some(alert.event.clone()),
+            "code" => alert.code.map(|code| code.to_string()),
+            "message" => Some(alert.message.clone()),
+            "host" => host.map(str::to_string),
+            "id" => Some(alert.id.to_string()),
+            "time" | "timestamp" => Some(time.to_string()),
+            _ => None,
+        }
+    }
+    let mut out = String::with_capacity(template.len());
+    let mut rest = template;
+    while let Some(start) = rest.find('{') {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        match tail.find('}') {
+            Some(end) => {
+                match value(&tail[1..end], alert, host, time) {
+                    Some(found) => out.push_str(&found),
+                    None => out.push_str(&tail[..=end]),
+                }
+                rest = &tail[end + 1..];
+            }
+            None => {
+                out.push_str(tail);
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The error colour for a failure, the restart colour for a restart and the
+/// other colour for anything else.
+fn color_for(event: &str, style: &EmbedStyle) -> u32 {
     match event {
-        "error" | "health-failed" => 0xE5_48_4D,
-        "restart" | "memory-restart" => 0xF5_A5_24,
-        _ => 0x5B_8D_EF,
+        "error" | "health-failed" => style.error_color,
+        "restart" | "memory-restart" => style.restart_color,
+        _ => style.other_color,
     }
 }
 
@@ -199,17 +369,18 @@ async fn run(mut events: broadcast::Receiver<Event>, paths: Paths) {
             code,
             message: message.unwrap_or_default(),
         };
+        let style = EmbedStyle::from_config(&config);
         match (command, webhook) {
             (Some(command), Some(webhook)) => {
                 // Both channels run together: a slow command must not delay
                 // the webhook.
                 tokio::join!(
                     run_command(&command, &alert),
-                    send_discord(&webhook, &alert)
+                    send_discord(&webhook, &alert, &style)
                 );
             }
             (Some(command), None) => run_command(&command, &alert).await,
-            (None, Some(webhook)) => send_discord(&webhook, &alert).await,
+            (None, Some(webhook)) => send_discord(&webhook, &alert, &style).await,
             (None, None) => {}
         }
     }
@@ -252,8 +423,8 @@ async fn run_command(command: &str, alert: &Alert) {
 }
 
 /// Post the embed to a Discord webhook.
-async fn send_discord(webhook: &str, alert: &Alert) {
-    if let Err(error) = post_webhook(webhook, embed(alert).to_string()).await {
+async fn send_discord(webhook: &str, alert: &Alert, style: &EmbedStyle) {
+    if let Err(error) = post_webhook(webhook, embed(alert, style).to_string()).await {
         // The URL is a secret: name the app and event, not the webhook.
         eprintln!(
             "ferrite: discord alert for {} ({}) failed: {error}",
@@ -421,10 +592,10 @@ mod tests {
 
     #[test]
     fn the_embed_holds_the_app_event_and_code() {
-        let body = embed(&alert("error"));
+        let body = embed(&alert("error"), &EmbedStyle::default());
         let embed = &body["embeds"][0];
         assert_eq!(embed["title"], "api · error");
-        assert_eq!(embed["color"], color_for("error"));
+        assert_eq!(embed["color"], color_for("error", &EmbedStyle::default()));
         let fields = embed["fields"].as_array().unwrap();
         assert!(fields
             .iter()
@@ -443,7 +614,7 @@ mod tests {
     fn the_description_is_clipped() {
         let mut long = alert("health-failed");
         long.message = "x".repeat(MAX_TEXT + 50);
-        let body = embed(&long);
+        let body = embed(&long, &EmbedStyle::default());
         let text = body["embeds"][0]["description"].as_str().unwrap();
         assert_eq!(text.chars().count(), MAX_TEXT);
         assert!(text.ends_with('…'));
@@ -451,8 +622,92 @@ mod tests {
 
     #[test]
     fn a_restart_has_its_own_colour() {
-        assert_ne!(color_for("error"), color_for("restart"));
-        assert_eq!(color_for("restart"), color_for("memory-restart"));
+        let style = EmbedStyle::default();
+        assert_ne!(color_for("error", &style), color_for("restart", &style));
+        assert_eq!(
+            color_for("restart", &style),
+            color_for("memory-restart", &style)
+        );
+        assert_eq!(color_for("stop", &style), style.other_color);
+    }
+
+    #[test]
+    fn the_style_comes_from_the_settings() {
+        let set = config(
+            r##"{
+                "alert:embed:title": "🚨 {app} {event}",
+                "alert:embed:footer": "",
+                "alert:embed:fields": "app, code",
+                "alert:embed:color:error": "#00ff00",
+                "alert:embed:thumbnail": " https://example.test/a.png "
+            }"##,
+        );
+        let style = EmbedStyle::from_config(&set);
+        assert_eq!(style.title, "🚨 {app} {event}");
+        assert_eq!(style.footer, "");
+        assert_eq!(style.fields, vec!["app", "code"]);
+        assert_eq!(style.error_color, 0x00_FF_00);
+        assert_eq!(style.restart_color, DEFAULT_RESTART_COLOR);
+        assert_eq!(style.thumbnail, "https://example.test/a.png");
+    }
+
+    #[test]
+    fn placeholders_are_filled_and_unknown_ones_stay() {
+        let mut sample = alert("error");
+        sample.code = Some(7);
+        assert_eq!(
+            render(
+                "🚨 {app} {event} {code} {nope}",
+                &sample,
+                Some("web-01"),
+                "now"
+            ),
+            "🚨 api error 7 {nope}"
+        );
+        sample.code = None;
+        assert_eq!(
+            render("{code} {host}", &sample, None, "now"),
+            "{code} {host}"
+        );
+        assert_eq!(render("a {day", &sample, None, "now"), "a {day");
+    }
+
+    #[test]
+    fn a_custom_title_and_hidden_parts() {
+        let style = EmbedStyle {
+            title: "{app} failed".into(),
+            description: String::new(),
+            footer: String::new(),
+            fields: vec!["app".into()],
+            thumbnail: String::new(),
+            ..EmbedStyle::default()
+        };
+        let body = embed(&alert("error"), &style);
+        let embed = &body["embeds"][0];
+        assert_eq!(embed["title"], "api failed");
+        assert_eq!(embed["fields"].as_array().unwrap().len(), 1);
+        assert!(embed.get("description").is_none());
+        assert!(embed.get("footer").is_none());
+        assert!(embed.get("thumbnail").is_none());
+    }
+
+    #[test]
+    fn a_custom_colour_reaches_the_embed() {
+        let style = EmbedStyle {
+            error_color: 0x12_34_56,
+            ..EmbedStyle::default()
+        };
+        let body = embed(&alert("error"), &style);
+        assert_eq!(body["embeds"][0]["color"], 0x12_34_56);
+    }
+
+    #[test]
+    fn colour_text_takes_a_hash_and_falls_back() {
+        assert_eq!(parse_color("#112233", 0), 0x11_22_33);
+        assert_eq!(parse_color("112233", 0), 0x11_22_33);
+        assert_eq!(parse_color("0x112233", 0), 0x11_22_33);
+        assert_eq!(parse_color("nope", 5), 5);
+        assert_eq!(parse_color("#12345", 5), 5);
     }
 
     #[tokio::test]

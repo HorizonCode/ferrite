@@ -8,6 +8,7 @@
     type DoctorReport,
     type PortReport,
   } from "$lib/api";
+  import AlertEmbedEditor from "$lib/components/alert-embed-editor.svelte";
   import Button from "$lib/components/ui/button/button.svelte";
   import * as Dialog from "$lib/components/ui/dialog/index";
 
@@ -27,12 +28,15 @@
     { id: "ports", label: "Ports" },
   ];
 
+  const EMPTY_VALUES: Record<string, string> = {};
+
   let tab = $state<Tab>("alerts");
   let error = $state("");
   let loading = $state(false);
   let saving = $state(false);
 
   let config = $state<ConfigSnapshot | null>(null);
+  let configRevision = $state(0);
   let alertCommand = $state("");
   let alertEvents = $state("");
   let alertDiscord = $state("");
@@ -79,6 +83,7 @@
   async function loadConfig() {
     const snapshot = await api.config();
     config = snapshot;
+    configRevision += 1;
     alertCommand = snapshot.values["alert:command"] ?? "";
     alertEvents = snapshot.values["alert:events"] ?? "";
     alertDiscord = snapshot.values["alert:discord"] ?? "";
@@ -202,7 +207,7 @@
 </script>
 
 <Dialog.Root bind:open>
-  <Dialog.Content class="max-w-2xl">
+  <Dialog.Content class={tab === "alerts" ? "max-w-4xl" : "max-w-2xl"}>
     <div class="max-h-[85vh] space-y-4 overflow-y-auto p-6">
       <Dialog.Header>
         <Dialog.Title>Settings</Dialog.Title>
@@ -322,6 +327,22 @@
               </Button>
             </div>
           </form>
+
+          <div class="space-y-2 border-t border-[var(--line)] pt-4">
+            <div>
+              <p class="text-xs font-semibold text-[var(--ink)]">Embed design</p>
+              <p class="text-[11px] text-[var(--muted)]">
+                Change how the Discord alerts look. The preview uses sample data and updates as you
+                type. The daemon reads these values for each alert.
+              </p>
+            </div>
+            <AlertEmbedEditor
+              values={config?.values ?? EMPTY_VALUES}
+              revision={configRevision}
+              {onError}
+              onSaved={loadConfig}
+            />
+          </div>
 
           <p class="rounded-md bg-[var(--surface-muted)] p-2 text-[11px] text-[var(--muted)]">
             One run at a time, stopped after 30 seconds. A webhook request stops after 10 seconds.
