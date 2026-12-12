@@ -1,13 +1,16 @@
-# Build target\release and then the Ferrite .exe installer with Inno Setup 6.
+# Build target\release and then the Ferrite .exe installer with NSIS 3.
 [CmdletBinding()]
 param(
     [string]$Version = "",
+    [string]$From = "",
+    [string]$Dist = "",
     [switch]$NoBuild
 )
 
 $ErrorActionPreference = "Stop"
 $root = Resolve-Path (Join-Path $PSScriptRoot "..\..")
-$target = Join-Path $root "target\release"
+if (-not $Dist) { $Dist = Join-Path $root "dist" }
+if ($From) { $target = $From } else { $target = Join-Path $root "target\release" }
 
 if (-not $Version) {
     $line = Get-Content (Join-Path $root "Cargo.toml") |
@@ -26,28 +29,31 @@ if (-not $NoBuild) {
     if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 }
 
+if (Test-Path $target) { $target = (Resolve-Path $target).Path }
+
 foreach ($binary in @("fe.exe", "fe-daemon.exe", "fe-runtime.exe")) {
     if (-not (Test-Path (Join-Path $target $binary))) {
         throw "missing $(Join-Path $target $binary)"
     }
 }
 
-$iscc = (Get-Command ISCC.exe -ErrorAction SilentlyContinue).Source
-if (-not $iscc) {
+$makensis = (Get-Command makensis.exe -ErrorAction SilentlyContinue).Source
+if (-not $makensis) {
     $candidates = @(
-        (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
-        (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe")
+        (Join-Path ${env:ProgramFiles(x86)} "NSIS\makensis.exe"),
+        (Join-Path $env:ProgramFiles "NSIS\makensis.exe")
     )
     foreach ($candidate in $candidates) {
-        if (Test-Path $candidate) { $iscc = $candidate; break }
+        if (Test-Path $candidate) { $makensis = $candidate; break }
     }
 }
-if (-not $iscc) {
-    throw "Inno Setup 6 not found. Install it from https://jrsoftware.org/isdl.php"
+if (-not $makensis) {
+    throw "NSIS not found. Install it from https://nsis.sourceforge.io or run 'choco install nsis'."
 }
 
-New-Item -ItemType Directory -Force -Path (Join-Path $root "dist") | Out-Null
-& $iscc "/DMyAppVersion=$Version" "/DSourceDir=$target" (Join-Path $PSScriptRoot "ferrite.iss")
-if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed" }
+New-Item -ItemType Directory -Force -Path $Dist | Out-Null
+& $makensis "/DVERSION=$Version" "/DBIN_DIR=$target" "/DOUT_DIR=$Dist" `
+    (Join-Path $PSScriptRoot "ferrite.nsi")
+if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
 
-Write-Host "created $(Join-Path $root "dist\Ferrite-Setup-$Version.exe")"
+Write-Host "created $(Join-Path $Dist "Ferrite-Setup-$Version.exe")"
