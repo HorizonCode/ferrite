@@ -155,7 +155,7 @@ export interface ProcessRecord {
   exit_code: number | null;
   exit_signal: string | null;
   containers?: ContainerSpec[];
-  health?: HealthReport;
+  health?: HealthReport | null;
   history?: HistorySample[];
 }
 

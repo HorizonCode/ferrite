@@ -20,7 +20,7 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      "/api": "http://127.0.0.1:9615",
+      "/api": process.env.FERRITE_DAEMON_URL ?? "http://127.0.0.1:9615",
     },
   },
 });

@@ -34,9 +34,9 @@
 
   const spark = $derived(sparkHeights(record));
 
-  const health = $derived(record.health);
+  const health = $derived(record.health ?? null);
   const healthOn = $derived(
-    health !== undefined && (health.target !== "" || health.last_check_at > 0),
+    health !== null && (health.target !== "" || health.last_check_at > 0),
   );
   const healthLabel = $derived(
     health?.status === "healthy"
