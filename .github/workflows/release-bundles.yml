@@ -60,6 +60,29 @@ jobs:
           fi
           bash packaging/build-release.sh "${args[@]}"
 
+      # The .pkg is built by build-release.sh on macOS. The Windows installer
+      # is built here, because it needs NSIS on a Windows host.
+      - name: Install NSIS
+        if: contains(matrix.target, 'windows')
+        shell: pwsh
+        run: choco install nsis -y --no-progress
+
+      - name: Build Windows installer
+        if: contains(matrix.target, 'windows')
+        shell: pwsh
+        env:
+          VERSION: ${{ steps.version.outputs.value }}
+        run: |
+          $version = $env:VERSION
+          if (-not $version) {
+            $line = Get-Content Cargo.toml |
+              Where-Object { $_ -match '^version\s*=\s*"([^"]+)"' } |
+              Select-Object -First 1
+            if ($line -match '^version\s*=\s*"([^"]+)"') { $version = $Matches[1] }
+          }
+          ./packaging/windows/build-installer.ps1 -NoBuild -Version $version `
+            -From "target/${{ matrix.target }}/release" -Dist dist
+
       - uses: actions/upload-artifact@v7
         with:
           name: ferrite-${{ matrix.target }}
@@ -67,6 +90,7 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/*.pkg
+            dist/*.exe
             dist/*.sha256
           if-no-files-found: error
 
