@@ -368,6 +368,8 @@ fe set alert:events error,restart,memory-restart,health-failed
   `health-failed` means a health check failed `retries` times.
 - The command runs once per event, one at a time, and is stopped after
   30 seconds. Its error output goes to `~/.ferrite/ferrite.log`.
+- The same app and event alert at most once in 10 seconds, so a crash loop
+  cannot flood a webhook.
 - An empty `alert:events` turns alerts off. `fe set alert:command ''` removes
   the command.
 

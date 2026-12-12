@@ -1,7 +1,8 @@
 //! Alert commands: run a shell command when an app restarts, fails or misses a
 //! health check.
 
-use std::time::Duration;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use ferrite_proto::config::GlobalConfig;
 use ferrite_proto::events::Event;
@@ -13,12 +14,41 @@ const DEFAULT_EVENTS: &str = "error,restart,memory-restart,health-failed";
 
 const ALERT_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// At most one alert per app and event in this window. A crash loop would
+/// otherwise send a request every restart.
+const ALERT_GAP: Duration = Duration::from_secs(10);
+
 /// Start the alert worker. It ends with the daemon.
 pub fn spawn(events: broadcast::Receiver<Event>, paths: Paths) {
     tokio::spawn(run(events, paths));
 }
 
+/// Remembers when each app and event last alerted.
+#[derive(Default)]
+struct Throttle {
+    last: HashMap<(String, String), Instant>,
+}
+
+impl Throttle {
+    fn allow(&mut self, name: &str, event: &str, now: Instant) -> bool {
+        let key = (name.to_string(), event.to_string());
+        match self.last.get(&key) {
+            Some(at) if now.duration_since(*at) < ALERT_GAP => false,
+            _ => {
+                self.last.insert(key, now);
+                // Forget old entries so a long run cannot grow for ever.
+                if self.last.len() > 1024 {
+                    self.last
+                        .retain(|_, at| now.duration_since(*at) < ALERT_GAP);
+                }
+                true
+            }
+        }
+    }
+}
+
 async fn run(mut events: broadcast::Receiver<Event>, paths: Paths) {
+    let mut throttle = Throttle::default();
     loop {
         let event = match events.recv().await {
             Ok(event) => event,
@@ -47,6 +77,9 @@ async fn run(mut events: broadcast::Receiver<Event>, paths: Paths) {
             continue;
         };
         if !wanted(&config, &event) {
+            continue;
+        }
+        if !throttle.allow(&name, &event, Instant::now()) {
             continue;
         }
         let code = code.map(|code| code.to_string()).unwrap_or_default();
@@ -134,6 +167,18 @@ mod tests {
         assert!(wanted(&custom, "error"));
         assert!(wanted(&custom, "stop"));
         assert!(!wanted(&custom, "restart"));
+    }
+
+    #[test]
+    fn a_crash_loop_alerts_once_per_window() {
+        let mut throttle = Throttle::default();
+        let start = Instant::now();
+        assert!(throttle.allow("api", "restart", start));
+        assert!(!throttle.allow("api", "restart", start + Duration::from_secs(1)));
+        assert!(throttle.allow("api", "restart", start + ALERT_GAP));
+        // A different app or event keeps its own window.
+        assert!(throttle.allow("worker", "restart", start + Duration::from_secs(2)));
+        assert!(throttle.allow("api", "error", start + Duration::from_secs(2)));
     }
 
     #[test]
