@@ -1186,6 +1186,16 @@ pub const SETTINGS: &[Setting] = &[
         default: "true",
         description: "ask to migrate on first run",
     },
+    Setting {
+        key: "alert:command",
+        default: "",
+        description: "shell command to run on an event",
+    },
+    Setting {
+        key: "alert:events",
+        default: "error,restart,memory-restart,health-failed",
+        description: "events that run alert:command",
+    },
 ];
 
 /// Global settings stored in `~/.ferrite/config`.

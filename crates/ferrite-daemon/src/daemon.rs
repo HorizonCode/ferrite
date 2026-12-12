@@ -129,6 +129,7 @@ impl Daemon {
         let rotation = config.rotation();
         let wrapper_path = paths.home().join("lib").join("wrapper.js");
         write_wrapper(&wrapper_path);
+        crate::alerts::spawn(events.subscribe(), paths.clone());
         Arc::new(Daemon {
             paths,
             started_at: now_ms(),

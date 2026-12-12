@@ -315,6 +315,27 @@ it and keeps the process list.
 | `web:port` | `9615` | Dashboard port |
 | `web:enabled` | `true` | Dashboard and HTTP API |
 | `setup:prompt` | `true` | Ask to migrate on first run |
+| `alert:command` | empty | Shell command to run on an event |
+| `alert:events` | `error,restart,memory-restart,health-failed` | Events that run `alert:command` |
+
+## Alerts
+
+Alerts run a shell command when an app fails. No service is needed.
+
+```sh
+fe set alert:command 'curl -fsS -X POST $WEBHOOK -d "$FERRITE_NAME $FERRITE_EVENT"'
+fe set alert:events error,restart,memory-restart,health-failed
+```
+
+- The command gets `FERRITE_EVENT`, `FERRITE_ID`, `FERRITE_NAME`,
+  `FERRITE_CODE` and `FERRITE_MESSAGE` in its environment.
+- `error` means the app gave up after `max_restarts`. `restart` means Ferrite
+  restarts it after a crash. `memory-restart` means `max_memory_restart` fired.
+  `health-failed` means a health check failed `retries` times.
+- The command runs once per event, one at a time, and is stopped after
+  30 seconds. Its error output goes to `~/.ferrite/ferrite.log`.
+- An empty `alert:events` turns alerts off. `fe set alert:command ''` removes
+  the command.
 
 ## Signals and messaging
 

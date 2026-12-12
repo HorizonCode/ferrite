@@ -573,6 +573,7 @@ impl Supervisor {
                     }
                     Internal::MemoryLimit => {
                         self.log_internal("memory limit exceeded, restarting").await;
+                        self.event("memory-restart", None, None, None, None);
                         self.restart(&mut running, &mut exit_rx, &exit_tx, &mut int_rx, None)
                             .await;
                     }
