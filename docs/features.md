@@ -214,7 +214,8 @@ See [Ecosystem files](ecosystem.md).
 - A group of containers is one app, started in `depends_on` order and stopped in
   reverse.
 - Keys: `image`, `name`, `command`, `ports`, `volumes`, `network`, `pull`,
-  `workdir`, `user`, `extra_args`.
+  `workdir`, `user`, `healthcheck`, `health_interval`, `memory`, `cpus`,
+  `extra_args`.
 - A Compose file runs as it is: `fe start compose.yaml` or `fe start` in a
   directory with one.
 - Ferrite finds `docker`, then `podman`, then `nerdctl`.

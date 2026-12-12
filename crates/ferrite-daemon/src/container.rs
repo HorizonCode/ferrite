@@ -209,6 +209,14 @@ pub fn container_name(opts: &StartOptions, id: i64, index: usize) -> String {
 }
 
 /// Build the `run` invocation for one member.
+/// A trimmed, non-empty option value.
+fn flag(value: &Option<String>) -> Option<&str> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+}
+
 pub fn run_args(
     opts: &StartOptions,
     id: i64,
@@ -290,6 +298,22 @@ pub fn run_args(
     {
         args.push("--user".to_string());
         args.push(user.to_string());
+    }
+    if let Some(healthcheck) = flag(&spec.healthcheck) {
+        args.push("--health-cmd".to_string());
+        args.push(healthcheck.to_string());
+    }
+    if let Some(interval) = flag(&spec.health_interval) {
+        args.push("--health-interval".to_string());
+        args.push(interval.to_string());
+    }
+    if let Some(memory) = flag(&spec.memory) {
+        args.push("--memory".to_string());
+        args.push(memory.to_string());
+    }
+    if let Some(cpus) = flag(&spec.cpus) {
+        args.push("--cpus".to_string());
+        args.push(cpus.to_string());
     }
     args.extend(spec.extra_args.iter().cloned());
     args.push(image.to_string());
@@ -719,6 +743,28 @@ mod tests {
             ),
         ];
         opts
+    }
+
+    #[test]
+    fn limits_and_health_flags_reach_the_engine() {
+        let mut opts = StartOptions::new("");
+        opts.name = Some("cache".into());
+        let mut member = spec("redis:7-alpine", Some("cache"), &[]);
+        member.healthcheck = Some("redis-cli ping".into());
+        member.health_interval = Some("10s".into());
+        member.memory = Some("128m".into());
+        member.cpus = Some("1.5".into());
+        // Empty values must not add a flag.
+        member.network = Some("  ".into());
+        opts.containers = vec![member];
+
+        let (_engine, args) = run_args(&opts, 1, 0, &BTreeMap::new()).unwrap();
+        let line = args.join(" ");
+        assert!(line.contains("--health-cmd redis-cli ping"), "{line}");
+        assert!(line.contains("--health-interval 10s"), "{line}");
+        assert!(line.contains("--memory 128m"), "{line}");
+        assert!(line.contains("--cpus 1.5"), "{line}");
+        assert!(!line.contains("--network"), "{line}");
     }
 
     #[test]

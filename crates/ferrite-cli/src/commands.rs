@@ -214,6 +214,10 @@ fn apply_flags(opts: &mut StartOptions, args: &StartArgs) -> Result<()> {
         || args.pull.is_some()
         || args.container_name.is_some()
         || args.container_workdir.is_some()
+        || args.container_healthcheck.is_some()
+        || args.container_health_interval.is_some()
+        || args.container_memory.is_some()
+        || args.container_cpus.is_some()
     {
         let mut spec = opts.containers.first().cloned().unwrap_or_default();
         if let Some(image) = &args.image {
@@ -236,6 +240,18 @@ fn apply_flags(opts: &mut StartOptions, args: &StartArgs) -> Result<()> {
         }
         if let Some(name) = &args.container_name {
             spec.name = Some(name.clone());
+        }
+        if let Some(healthcheck) = &args.container_healthcheck {
+            spec.healthcheck = Some(healthcheck.clone());
+        }
+        if let Some(interval) = &args.container_health_interval {
+            spec.health_interval = Some(interval.clone());
+        }
+        if let Some(memory) = &args.container_memory {
+            spec.memory = Some(memory.clone());
+        }
+        if let Some(cpus) = &args.container_cpus {
+            spec.cpus = Some(cpus.clone());
         }
         if let Some(workdir) = &args.container_workdir {
             spec.workdir = Some(workdir.clone());

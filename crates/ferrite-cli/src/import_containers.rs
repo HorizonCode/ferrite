@@ -261,6 +261,34 @@ fn container_spec(value: &Value, engine: &str) -> ContainerSpec {
             .map(str::trim)
             .filter(|user| !user.is_empty())
             .map(str::to_string),
+        healthcheck: config["Healthcheck"]["Test"]
+            .as_array()
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect::<Vec<_>>()
+            })
+            .filter(|items| !items.is_empty() && items[0] != "NONE")
+            .map(|items| {
+                if items[0] == "CMD" || items[0] == "CMD-SHELL" {
+                    items[1..].join(" ")
+                } else {
+                    items.join(" ")
+                }
+            }),
+        health_interval: None,
+        // Limits come from the host config; bytes and nanocpus are valid
+        // values for `--memory` and `--cpus`.
+        memory: value["HostConfig"]["Memory"]
+            .as_u64()
+            .filter(|limit| *limit > 0)
+            .map(|limit| limit.to_string()),
+        cpus: value["HostConfig"]["NanoCpus"]
+            .as_u64()
+            .filter(|limit| *limit > 0)
+            .map(|limit| format!("{:.2}", limit as f64 / 1e9)),
         depends_on: Vec::new(),
         extra_args,
     }

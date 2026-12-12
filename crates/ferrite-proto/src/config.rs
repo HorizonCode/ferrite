@@ -347,6 +347,14 @@ pub struct ContainerSpec {
     pub pull: Option<String>,
     pub workdir: Option<String>,
     pub user: Option<String>,
+    /// Command the engine runs inside the container to check its health.
+    pub healthcheck: Option<String>,
+    /// Interval for the health check (`30s`, `1m`).
+    pub health_interval: Option<String>,
+    /// Memory limit, passed as `--memory` (`512m`, `1g`).
+    pub memory: Option<String>,
+    /// CPU limit, passed as `--cpus` (`1.5`).
+    pub cpus: Option<String>,
     /// Members of the group that must start before this one.
     #[serde(deserialize_with = "de_args")]
     pub depends_on: Vec<String>,

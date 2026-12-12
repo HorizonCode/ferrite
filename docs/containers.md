@@ -25,6 +25,15 @@ fe stop api
 | `--pull POLICY` | `always`, `missing` or `never`. |
 | `--container-name NAME` | Container name. Defaults to `fe-<id>-<app>`. |
 | `--container-workdir DIR` | Working directory inside the container. |
+| `--container-healthcheck CMD` | Health command the engine runs inside the container. |
+| `--container-health-interval DUR` | Interval for that check (`30s`, `1m`). |
+| `--container-memory LIMIT` | Memory limit (`512m`, `1g`), passed as `--memory`. |
+| `--container-cpus N` | CPU limit (`1.5`), passed as `--cpus`. |
+
+The same keys work in the `containers` array of an ecosystem file
+(`healthcheck`, `health_interval`, `memory`, `cpus`). The engine enforces them:
+Docker, Podman and nerdctl accept all four flags. `fe import-containers` copies
+the limits and the health check of the source container.
 
 Arguments after `--` become the container command:
 

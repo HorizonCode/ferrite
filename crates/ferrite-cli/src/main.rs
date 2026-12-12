@@ -204,6 +204,18 @@ pub struct StartArgs {
     /// Working directory inside the container
     #[arg(long = "container-workdir")]
     pub container_workdir: Option<String>,
+    /// Health command the engine runs inside the container
+    #[arg(long = "container-healthcheck", value_name = "COMMAND")]
+    pub container_healthcheck: Option<String>,
+    /// Container health check interval (`30s`, `1m`)
+    #[arg(long = "container-health-interval", value_name = "INTERVAL")]
+    pub container_health_interval: Option<String>,
+    /// Container memory limit (`512m`, `1g`)
+    #[arg(long = "container-memory", value_name = "LIMIT")]
+    pub container_memory: Option<String>,
+    /// Container CPU limit (`1.5`)
+    #[arg(long = "container-cpus", value_name = "CPUS")]
+    pub container_cpus: Option<String>,
     /// Arguments passed to the app (after `--`)
     #[arg(last = true)]
     pub args: Vec<String>,
