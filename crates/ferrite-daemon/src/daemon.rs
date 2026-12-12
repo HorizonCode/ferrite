@@ -18,6 +18,9 @@ use tokio::sync::{broadcast, mpsc, oneshot, Mutex, RwLock};
 
 use crate::dump::{self, DumpApp};
 use crate::logs::LogRegistry;
+
+/// How long a shutdown may wait for the apps to stop, in total.
+const SHUTDOWN_BUDGET_SECS: u64 = 15;
 use crate::supervisor::{Ctl, Internal, Supervisor};
 use crate::{metrics, proc};
 
@@ -455,11 +458,19 @@ impl Daemon {
 
     pub async fn shutdown_all(&self) {
         let apps = self.app_list().await;
+        // Ask every app to stop at the same time, then wait for all of them
+        // inside one budget: one slow app must not delay the rest, and the
+        // daemon must go down even when a child ignores the stop request.
+        let mut waits = Vec::new();
         for app in apps {
             let (tx, rx) = oneshot::channel();
             if app.ctl.send(Ctl::Stop { reply: tx }).await.is_ok() {
-                let _ = tokio::time::timeout(Duration::from_secs(30), rx).await;
+                waits.push(rx);
             }
+        }
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(SHUTDOWN_BUDGET_SECS);
+        for mut rx in waits {
+            let _ = tokio::time::timeout_at(deadline, &mut rx).await;
         }
         let _ = self.shutdown.send(());
     }

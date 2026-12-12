@@ -662,8 +662,9 @@ pub async fn kill(global: &Global) -> Result<()> {
     client.kill_daemon().await?;
     // A following command must not reach the daemon while it is still going
     // down; `fe kill` returns only when the socket is closed.
+    // The daemon gives its apps up to 15s to stop in total.
     client
-        .wait_for_shutdown(std::time::Duration::from_secs(10))
+        .wait_for_shutdown(std::time::Duration::from_secs(20))
         .await?;
     if !global.silent {
         render::done(
