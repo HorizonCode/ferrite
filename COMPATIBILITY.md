@@ -57,7 +57,7 @@ rejected with an error.
 
 | Feature | Status | Notes |
 | --- | --- | --- |
-| `logs` (merged stream, prefixes) | supported | Also available over the event socket and the HTTP SSE endpoint. |
+| `logs` (merged stream, prefixes) | supported | Also available over the event socket and the HTTP SSE endpoint. `--grep`, `--lines` and `--errors` search the files instead of streaming them (extension). |
 | `flush`, `reloadLogs` | supported | `reloadLogs` reopens handles for external logrotate and reloads the config. |
 | Built-in rotation (`ferrite-logrotate`) | partial | `max_size`, `retain`, `compress` and `workerInterval` are implemented; `rotateInterval` (cron-driven rotation) is parsed but rotation is size-based only. |
 | `log_date_format`, `time` | supported | PM2 token subset: `YYYY`, `YY`, `MM`, `DD`, `HH`, `mm`, `ss`, `SSS`, `Z`, `ZZ`. |

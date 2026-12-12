@@ -788,7 +788,14 @@ pub async fn report(global: &Global) -> Result<()> {
     Ok(())
 }
 
-pub async fn logs(targets: Vec<String>, global: &Global) -> Result<()> {
+pub async fn logs(
+    targets: Vec<String>,
+    filter: crate::logsearch::LogFilter,
+    global: &Global,
+) -> Result<()> {
+    if filter.is_active() {
+        return search_logs(targets, filter, global).await;
+    }
     let client = connect(global).await?;
     let mut ids = Vec::new();
     let mut names = Vec::new();
@@ -816,6 +823,63 @@ pub async fn logs(targets: Vec<String>, global: &Global) -> Result<()> {
             }
         }
     }
+}
+
+/// Search the log files instead of following the live stream. This reads the
+/// files of the selected apps, so it also shows lines written before the
+/// command started.
+async fn search_logs(
+    targets: Vec<String>,
+    filter: crate::logsearch::LogFilter,
+    global: &Global,
+) -> Result<()> {
+    use crate::logsearch;
+
+    let mut client = connect(global).await?;
+    let records = client.list_with_modules(true).await?;
+    let selected: Vec<_> = records
+        .iter()
+        .filter(|record| {
+            targets.is_empty()
+                || targets.iter().any(|token| {
+                    token.eq_ignore_ascii_case("all")
+                        || token
+                            .parse::<i64>()
+                            .map(|id| id == record.id)
+                            .unwrap_or(false)
+                        || token.eq_ignore_ascii_case(&record.name)
+                })
+        })
+        .collect();
+    if selected.is_empty() {
+        anyhow::bail!("no matching app; use `fe list` to see the names");
+    }
+    let color = global.color();
+    let mut printed = 0usize;
+    for record in selected {
+        let files: Vec<(std::path::PathBuf, bool)> = if filter.errors {
+            vec![(std::path::PathBuf::from(&record.err_log_path), true)]
+        } else {
+            vec![
+                (std::path::PathBuf::from(&record.out_log_path), false),
+                (std::path::PathBuf::from(&record.err_log_path), true),
+            ]
+        };
+        for (path, is_err) in files {
+            let lines = logsearch::read_tail(&path);
+            for line in logsearch::filter(lines, filter.grep.as_deref(), filter.lines) {
+                print_log(color, record.id, &record.name, &line, is_err);
+                printed += 1;
+            }
+        }
+    }
+    if printed == 0 && !global.silent {
+        render::hint(
+            "No line matched. Remove `--grep` or raise `--lines`.",
+            color,
+        );
+    }
+    Ok(())
 }
 
 fn print_log(color: bool, id: i64, name: &str, line: &str, is_err: bool) {

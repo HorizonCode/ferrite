@@ -4,6 +4,7 @@ mod color;
 mod commands;
 mod doctor;
 mod import_containers;
+mod logsearch;
 mod monit;
 mod ports;
 mod render;
@@ -282,11 +283,20 @@ pub enum Cmd {
     Doctor,
     /// Show the ports of every app
     Ports,
-    /// Stream logs
+    /// Stream logs, or search the log files
     #[command(visible_alias = "log")]
     Logs {
         #[arg(value_name = "TARGET")]
         targets: Vec<String>,
+        /// Only lines that contain this text (case-insensitive)
+        #[arg(long, value_name = "TEXT")]
+        grep: Option<String>,
+        /// Print only the last N lines of each file
+        #[arg(long, value_name = "N")]
+        lines: Option<usize>,
+        /// Read the error log files only
+        #[arg(long)]
+        errors: bool,
     },
     /// Truncate log files
     #[command(visible_alias = "flushLogs")]
@@ -744,7 +754,19 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
         Cmd::Id { name } => c::id(name, global).await,
         Cmd::Ping => c::ping(global).await,
         Cmd::Report => c::report(global).await,
-        Cmd::Logs { targets } => c::logs(targets, global).await,
+        Cmd::Logs {
+            targets,
+            grep,
+            lines,
+            errors,
+        } => {
+            let filter = logsearch::LogFilter {
+                grep,
+                lines,
+                errors,
+            };
+            c::logs(targets, filter, global).await
+        }
         Cmd::Flush { targets } => c::flush(targets, global).await,
         Cmd::ReloadLogs => c::reload_logs(global).await,
         Cmd::Install { spec, name } => c::install(spec, name, global).await,

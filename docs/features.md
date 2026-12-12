@@ -174,6 +174,10 @@ fe start ./api --health-check "cmd:pg_isready -h 127.0.0.1" --health-retries 5
 - Built-in rotation: `ferrite-logrotate:max_size`, `retain`, `compress` and
   `workerInterval`. `fe install ferrite-logrotate` adds the module form.
 - `fe logs` streams all apps or selected apps with prefixes.
+- `fe logs --grep <text> --lines <n> --errors` searches the log files instead
+  of following them. `--grep` ignores case, `--lines` keeps the last n lines of
+  each file, and `--errors` reads only the error logs. A search reads at most
+  the last 8 MiB of a file.
 - `fe flush` empties the log files. `fe reloadLogs` reopens them, for external
   log rotation.
 
