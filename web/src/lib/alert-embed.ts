@@ -61,9 +61,8 @@ function template(values: Record<string, string>, key: string, fallback: string)
 
 function color(values: Record<string, string>, key: string, fallback: string): string {
   const value = (values[key] ?? "").trim();
-  return /^#?[0-9a-f]{6}$/i.test(value)
-    ? (value.startsWith("#") ? value : `#${value}`).toLowerCase()
-    : fallback;
+  const hex = value.replace(/^#/, "").replace(/^0x/i, "");
+  return /^[0-9a-f]{6}$/i.test(hex) ? `#${hex.toLowerCase()}` : fallback;
 }
 
 function fields(values: Record<string, string>): string[] {
@@ -71,14 +70,15 @@ function fields(values: Record<string, string>): string[] {
   if (raw === undefined) return [...DEFAULT_STYLE.fields];
   const out: string[] = [];
   for (const part of raw.split(/[,\s]+/)) {
-    const name = part
-      .trim()
-      .toLowerCase()
-      .replace("exit_code", "code")
-      .replace("exit-code", "code")
-      .replace("exit", "code");
-    if ((name === "app" || name === "event" || name === "code" || name === "host") && !out.includes(name)) {
-      out.push(name);
+    const name = part.trim().toLowerCase();
+    const id =
+      name === "name"
+        ? "app"
+        : name === "exit" || name === "exit-code" || name === "exit_code"
+          ? "code"
+          : name;
+    if ((id === "app" || id === "event" || id === "code" || id === "host") && !out.includes(id)) {
+      out.push(id);
     }
   }
   return out;
@@ -120,7 +120,7 @@ function fill(text: string, sample: EmbedSample, time: string): string {
       case "event":
         return sample.event;
       case "code":
-        return sample.code === null ? whole : String(sample.code);
+        return sample.code === null ? "" : String(sample.code);
       case "message":
         return sample.message;
       case "host":
@@ -149,6 +149,7 @@ export function colorFor(style: EmbedStyle, event: string): string {
 
 export function renderEmbed(style: EmbedStyle, sample: EmbedSample, time: string): EmbedPreview {
   const fields: { label: string; value: string }[] = [];
+  const rawThumbnail = fill(style.thumbnail, sample, time).trim();
   for (const name of style.fields) {
     if (name === "app") fields.push({ label: "App", value: clip(sample.name, MAX_TITLE) });
     if (name === "event") fields.push({ label: "Event", value: clip(sample.event, MAX_TITLE) });
@@ -160,7 +161,9 @@ export function renderEmbed(style: EmbedStyle, sample: EmbedSample, time: string
     title: clip(fill(style.title, sample, time).trim(), MAX_TITLE),
     description: clip(fill(style.description, sample, time).trim(), MAX_TEXT),
     footer: clip(fill(style.footer, sample, time).trim(), MAX_TITLE),
-    thumbnail: fill(style.thumbnail, sample, time).trim(),
+    // The daemon drops an image that is not a web URL, because Discord would
+    // reject the whole message.
+    thumbnail: /^https?:\/\//i.test(rawThumbnail) ? rawThumbnail : "",
     fields,
   };
 }

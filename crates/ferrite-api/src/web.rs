@@ -25,7 +25,7 @@
 //!   POST /api/secrets                set one secret (JSON)
 //!   POST /api/secrets/delete         remove one secret (JSON)
 //!   GET  /api/config                 stored settings and the known keys
-//!   POST /api/config                 set or clear one setting (JSON)
+//!   POST /api/config                 set one setting (JSON)
 //!   GET  /api/ports                  ports each app declares, with a probe
 //!   GET  /api/doctor                 the checks of `fe doctor`
 //!   GET  /api/logs/:id/search        search the log files of one app
@@ -1091,11 +1091,10 @@ async fn handle(mut stream: TcpStream, token: Option<String>) -> Result<()> {
                 .map_err(|error| format!("cannot lock {}: {error}", lock_path.display()))?
                 .ok_or_else(|| "another Ferrite process is changing the settings".to_string())?;
             let mut config = GlobalConfig::load(&file);
-            if value.trim().is_empty() {
-                config.unset(&edit_key);
-            } else {
-                config.set(&edit_key, serde_json::Value::String(value));
-            }
+            // Store the value as typed, as `fe set` does. An empty value turns
+            // the feature off; `fe unset` is what removes a key. Unsetting on
+            // empty would bring back the default of an empty embed title.
+            config.set(&edit_key, serde_json::Value::String(value));
             config
                 .save(&file)
                 .map_err(|error| format!("cannot write {}: {error}", file.display()))

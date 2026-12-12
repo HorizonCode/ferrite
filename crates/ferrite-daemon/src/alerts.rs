@@ -194,22 +194,29 @@ pub fn embed(alert: &Alert, style: &EmbedStyle) -> Value {
     if !footer.is_empty() {
         embed["footer"] = json!({ "text": footer });
     }
-    if !thumbnail.is_empty() {
+    if is_web_url(&thumbnail) {
         embed["thumbnail"] = json!({ "url": thumbnail });
     }
     json!({ "embeds": [embed] })
 }
 
-/// Fill `{name}` with the alert value. An unknown name, or a value the event
-/// does not have (no exit code), stays as typed.
+/// A thumbnail must be a URL. Discord rejects the whole message otherwise, so
+/// a wrong value drops the image and keeps the alert.
+fn is_web_url(text: &str) -> bool {
+    let lower = text.trim().to_ascii_lowercase();
+    lower.starts_with("https://") || lower.starts_with("http://")
+}
+
+/// Fill `{name}` with the alert value. An unknown name stays as typed. A known
+/// name with no value becomes empty, so a title never keeps its braces.
 fn render(template: &str, alert: &Alert, host: Option<&str>, time: &str) -> String {
     fn value(name: &str, alert: &Alert, host: Option<&str>, time: &str) -> Option<String> {
         match name {
             "app" | "name" => Some(alert.name.clone()),
             "event" => Some(alert.event.clone()),
-            "code" => alert.code.map(|code| code.to_string()),
+            "code" => Some(alert.code.map(|code| code.to_string()).unwrap_or_default()),
             "message" => Some(alert.message.clone()),
-            "host" => host.map(str::to_string),
+            "host" => Some(host.unwrap_or_default().to_string()),
             "id" => Some(alert.id.to_string()),
             "time" | "timestamp" => Some(time.to_string()),
             _ => None,
@@ -665,10 +672,7 @@ mod tests {
             "🚨 api error 7 {nope}"
         );
         sample.code = None;
-        assert_eq!(
-            render("{code} {host}", &sample, None, "now"),
-            "{code} {host}"
-        );
+        assert_eq!(render("{code} {host}", &sample, None, "now"), " ");
         assert_eq!(render("a {day", &sample, None, "now"), "a {day");
     }
 
@@ -699,6 +703,26 @@ mod tests {
         };
         let body = embed(&alert("error"), &style);
         assert_eq!(body["embeds"][0]["color"], 0x12_34_56);
+    }
+
+    #[test]
+    fn a_thumbnail_needs_a_web_url() {
+        let style = EmbedStyle {
+            thumbnail: "example.test/logo.png".into(),
+            ..EmbedStyle::default()
+        };
+        let body = embed(&alert("error"), &style);
+        assert!(body["embeds"][0].get("thumbnail").is_none());
+
+        let style = EmbedStyle {
+            thumbnail: "https://example.test/logo.png".into(),
+            ..EmbedStyle::default()
+        };
+        let body = embed(&alert("error"), &style);
+        assert_eq!(
+            body["embeds"][0]["thumbnail"]["url"],
+            "https://example.test/logo.png"
+        );
     }
 
     #[test]

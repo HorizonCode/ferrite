@@ -383,10 +383,13 @@ fe set alert:events error,restart,memory-restart,health-failed
   dashboard shows an editor with a live preview in Settings → Alerts.
   `{app}`, `{event}`, `{code}`, `{message}`, `{host}`, `{id}` and `{time}` are
   replaced in the title, the description, the footer and the thumbnail URL. An
-  unknown placeholder stays as typed. An empty title, description or footer is
-  left out. The colours take `#e5484d` or `e5484d`; anything else keeps the
-  default. The daemon reads the design for each alert, so a change applies at
-  once.
+  unknown placeholder stays as typed, and a value the event does not have
+  becomes empty. An empty title, description or footer is left out. The colours
+  take `#e5484d`, `e5484d` or `0xe5484d`; anything else keeps the default. The
+  thumbnail needs an `http://` or `https://` URL, or it is left out. The daemon
+  reads the design for each alert, so a change applies at once. An empty value
+  turns the part off, as `fe set alert:embed:title ''` stores an empty title.
+  `fe unset` removes a key and brings back its default.
 - `error` means the app gave up after `max_restarts`. `restart` means Ferrite
   restarts it after a crash. `memory-restart` means `max_memory_restart` fired.
   `health-failed` means a health check failed `retries` times.
