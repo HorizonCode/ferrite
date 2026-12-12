@@ -1082,20 +1082,41 @@ async fn handle(mut stream: TcpStream, token: Option<String>) -> Result<()> {
         }
         let paths = Paths::new();
         let file = paths.config_file();
-        let mut config = GlobalConfig::load(&file);
+        let lock_path = paths.home().join("config.lock");
         let value = request.value;
-        if value.trim().is_empty() {
-            config.unset(&key);
-        } else {
-            config.set(&key, serde_json::Value::String(value));
+        let edit_key = key.clone();
+        // The CLI takes the same lock: two writers must not lose a setting.
+        let saved = tokio::task::spawn_blocking(move || -> Result<(), String> {
+            let _lock = FileLock::try_acquire(&lock_path)
+                .map_err(|error| format!("cannot lock {}: {error}", lock_path.display()))?
+                .ok_or_else(|| "another Ferrite process is changing the settings".to_string())?;
+            let mut config = GlobalConfig::load(&file);
+            if value.trim().is_empty() {
+                config.unset(&edit_key);
+            } else {
+                config.set(&edit_key, serde_json::Value::String(value));
+            }
+            config
+                .save(&file)
+                .map_err(|error| format!("cannot write {}: {error}", file.display()))
+        })
+        .await;
+        match saved {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return respond_error(&mut stream, 400, error).await,
+            Err(_) => {
+                return respond_error(
+                    &mut stream,
+                    400,
+                    "the settings file is not writable".to_string(),
+                )
+                .await
+            }
         }
-        if let Err(error) = config.save(&file) {
-            return respond_error(
-                &mut stream,
-                400,
-                format!("cannot write {}: {error}", file.display()),
-            )
-            .await;
+        // The log settings are read when the daemon starts: tell it to reread
+        // them, as `fe set` does.
+        if let Ok(mut client) = Client::connect_existing().await {
+            let _ = client.request(Command::ReloadLogs).await;
         }
         let restart_required = matches!(key.as_str(), "web:host" | "web:port" | "web:enabled");
         return respond_json(
