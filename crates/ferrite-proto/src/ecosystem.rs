@@ -132,7 +132,10 @@ impl Ecosystem {
                         path.display()
                     ));
                 }
-            } else if !Path::new(&opts.script).is_absolute() {
+            } else if !opts.shell && !Path::new(&opts.script).is_absolute() {
+                // A shell app's `script` is a command line, not a file: leave
+                // it alone (`sh -c` runs it in `cwd`, which is the file's
+                // directory).
                 let resolved = base_dir.join(&opts.script);
                 opts.script = resolved.to_string_lossy().to_string();
             }
@@ -307,5 +310,41 @@ mod tests {
         let dir = path.parent().unwrap();
         let found = Ecosystem::find_in_dir(dir).unwrap();
         assert_eq!(found.file_name().unwrap(), "ecosystem.config.json");
+    }
+}
+
+#[cfg(test)]
+mod shell_tests {
+    use super::*;
+
+    #[test]
+    fn a_shell_app_keeps_its_command_line() {
+        let dir = std::env::temp_dir().join(format!(
+            "ferrite-eco-shell-{}-{}",
+            std::process::id(),
+            crate::util::now_ms()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ecosystem.config.json");
+
+        std::fs::write(
+            &path,
+            r#"{"apps":[{"name":"api","script":"sh -c 'echo hi'","shell":true}]}"#,
+        )
+        .unwrap();
+        let eco = Ecosystem::load(&path).unwrap();
+        assert_eq!(eco.apps[0].script, "sh -c 'echo hi'");
+        assert_eq!(
+            eco.apps[0].cwd.as_deref(),
+            Some(dir.to_string_lossy().as_ref())
+        );
+
+        // A normal script is still resolved against the file's directory.
+        std::fs::write(&path, r#"{"apps":[{"name":"web","script":"./server.js"}]}"#).unwrap();
+        let eco = Ecosystem::load(&path).unwrap();
+        assert!(Path::new(&eco.apps[0].script).is_absolute());
+        assert!(eco.apps[0].script.ends_with("server.js"));
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }
