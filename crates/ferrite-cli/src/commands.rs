@@ -890,7 +890,7 @@ pub fn secret_unset(name: String, global: &Global) -> Result<()> {
 
 pub async fn logs(
     targets: Vec<String>,
-    filter: crate::logsearch::LogFilter,
+    filter: ferrite_proto::logsearch::LogFilter,
     global: &Global,
 ) -> Result<()> {
     if filter.is_active() {
@@ -930,10 +930,10 @@ pub async fn logs(
 /// command started.
 async fn search_logs(
     targets: Vec<String>,
-    filter: crate::logsearch::LogFilter,
+    filter: ferrite_proto::logsearch::LogFilter,
     global: &Global,
 ) -> Result<()> {
-    use crate::logsearch;
+    use ferrite_proto::logsearch;
 
     let mut client = connect(global).await?;
     let records = client.list_with_modules(true).await?;

@@ -4,7 +4,6 @@ mod color;
 mod commands;
 mod doctor;
 mod import_containers;
-mod logsearch;
 mod monit;
 mod ports;
 mod render;
@@ -791,7 +790,7 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
             lines,
             errors,
         } => {
-            let filter = logsearch::LogFilter {
+            let filter = ferrite_proto::logsearch::LogFilter {
                 grep,
                 lines,
                 errors,

@@ -1,4 +1,5 @@
-//! Reading and filtering log files for `fe logs --grep` and `fe logs --lines`.
+//! Reading and filtering log files for `fe logs --grep` and the dashboard
+//! log search.
 
 use std::path::Path;
 
@@ -96,7 +97,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!(
             "ferrite-logsearch-{}-{}",
             std::process::id(),
-            ferrite_proto::util::now_ms()
+            crate::util::now_ms()
         ));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("app-out.log");

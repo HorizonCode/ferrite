@@ -21,6 +21,14 @@
 //!   GET  /api/events                 SSE process-event stream
 //!   GET  /api/logs/:id               SSE log stream
 //!   GET  /api/fs?path=...            list a server directory
+//!   GET  /api/secrets                secret names (never values)
+//!   POST /api/secrets                set one secret (JSON)
+//!   POST /api/secrets/delete         remove one secret (JSON)
+//!   GET  /api/config                 stored settings and the known keys
+//!   POST /api/config                 set or clear one setting (JSON)
+//!   GET  /api/ports                  ports each app declares, with a probe
+//!   GET  /api/doctor                 the checks of `fe doctor`
+//!   GET  /api/logs/:id/search        search the log files of one app
 //!
 //! `/processes...` and `/logs/:id` remain as aliases for older clients. Static
 //! assets are embedded in the binary by `ferrite-assets`; requests without a
@@ -37,11 +45,16 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
+use ferrite_proto::config::{GlobalConfig, SETTINGS};
+use ferrite_proto::doctor::{Check, Level as CheckLevel};
 use ferrite_proto::ecosystem::Ecosystem;
 use ferrite_proto::events::Subscription;
 use ferrite_proto::lock::FileLock;
+use ferrite_proto::logsearch;
 use ferrite_proto::paths::Paths;
-use ferrite_proto::rpc::Command;
+use ferrite_proto::record::ProcStatus;
+use ferrite_proto::rpc::{Command, Reply};
+use ferrite_proto::secrets;
 use ferrite_proto::setup;
 use ferrite_proto::util::now_ms;
 use serde::{Deserialize, Serialize};
@@ -912,6 +925,187 @@ async fn handle(mut stream: TcpStream, token: Option<String>) -> Result<()> {
         .await;
     }
 
+    if api_path == "/secrets" && info.method == "GET" {
+        let names = tokio::task::spawn_blocking(|| {
+            let paths = Paths::new();
+            secrets::load(&paths).into_keys().collect::<Vec<String>>()
+        })
+        .await
+        .unwrap_or_default();
+        return respond_json(&mut stream, 200, serde_json::json!({ "names": names })).await;
+    }
+
+    if api_path == "/secrets" && info.method == "POST" {
+        #[derive(Deserialize)]
+        struct SecretRequest {
+            name: String,
+            value: String,
+        }
+        let request: SecretRequest = match serde_json::from_slice(&info.body) {
+            Ok(request) => request,
+            Err(error) => {
+                return respond_error(&mut stream, 400, format!("invalid request: {error}")).await
+            }
+        };
+        let name = request.name.trim().to_string();
+        if !secrets::valid_name(&name) {
+            return respond_error(
+                &mut stream,
+                400,
+                "a secret name starts with a letter or _ and uses letters, digits and _"
+                    .to_string(),
+            )
+            .await;
+        }
+        if request.value.is_empty() {
+            return respond_error(&mut stream, 400, "a secret value is required".to_string()).await;
+        }
+        let value = request.value;
+        let result = tokio::task::spawn_blocking(move || {
+            let paths = Paths::new();
+            let mut values = secrets::load(&paths);
+            values.insert(name, value);
+            secrets::save(&paths, &values)
+        })
+        .await;
+        return match result {
+            Ok(Ok(())) => respond_json(&mut stream, 200, serde_json::json!({ "ok": true })).await,
+            Ok(Err(error)) => {
+                respond_error(
+                    &mut stream,
+                    400,
+                    format!("cannot write the secrets file: {error}"),
+                )
+                .await
+            }
+            Err(_) => {
+                respond_error(
+                    &mut stream,
+                    400,
+                    "the secrets file is not writable".to_string(),
+                )
+                .await
+            }
+        };
+    }
+
+    if api_path == "/secrets/delete" && info.method == "POST" {
+        #[derive(Deserialize)]
+        struct SecretRequest {
+            name: String,
+        }
+        let request: SecretRequest = match serde_json::from_slice(&info.body) {
+            Ok(request) => request,
+            Err(error) => {
+                return respond_error(&mut stream, 400, format!("invalid request: {error}")).await
+            }
+        };
+        let name = request.name.trim().to_string();
+        let result = tokio::task::spawn_blocking(move || {
+            let paths = Paths::new();
+            let mut values = secrets::load(&paths);
+            if values.remove(&name).is_none() {
+                return Ok(false);
+            }
+            secrets::save(&paths, &values).map(|()| true)
+        })
+        .await;
+        return match result {
+            Ok(Ok(true)) => respond_json(&mut stream, 200, serde_json::json!({ "ok": true })).await,
+            Ok(Ok(false)) => respond_error(&mut stream, 404, "unknown secret".to_string()).await,
+            Ok(Err(error)) => {
+                respond_error(
+                    &mut stream,
+                    400,
+                    format!("cannot write the secrets file: {error}"),
+                )
+                .await
+            }
+            Err(_) => {
+                respond_error(
+                    &mut stream,
+                    400,
+                    "the secrets file is not writable".to_string(),
+                )
+                .await
+            }
+        };
+    }
+
+    if api_path == "/config" && info.method == "GET" {
+        let paths = Paths::new();
+        let config = GlobalConfig::load(&paths.config_file());
+        let values: BTreeMap<String, String> = config
+            .values
+            .iter()
+            .map(|(key, value)| {
+                let text = match value {
+                    serde_json::Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                (key.clone(), text)
+            })
+            .collect();
+        let settings: Vec<serde_json::Value> = SETTINGS
+            .iter()
+            .map(|setting| {
+                serde_json::json!({
+                    "key": setting.key,
+                    "default": setting.default,
+                    "description": setting.description,
+                })
+            })
+            .collect();
+        return respond_json(
+            &mut stream,
+            200,
+            serde_json::json!({ "values": values, "settings": settings }),
+        )
+        .await;
+    }
+
+    if api_path == "/config" && info.method == "POST" {
+        #[derive(Deserialize)]
+        struct ConfigRequest {
+            key: String,
+            value: String,
+        }
+        let request: ConfigRequest = match serde_json::from_slice(&info.body) {
+            Ok(request) => request,
+            Err(error) => {
+                return respond_error(&mut stream, 400, format!("invalid request: {error}")).await
+            }
+        };
+        let key = request.key.trim().to_string();
+        if !SETTINGS.iter().any(|setting| setting.key == key) {
+            return respond_error(&mut stream, 400, format!("unknown setting `{key}`")).await;
+        }
+        let paths = Paths::new();
+        let file = paths.config_file();
+        let mut config = GlobalConfig::load(&file);
+        let value = request.value;
+        if value.trim().is_empty() {
+            config.unset(&key);
+        } else {
+            config.set(&key, serde_json::Value::String(value));
+        }
+        if let Err(error) = config.save(&file) {
+            return respond_error(
+                &mut stream,
+                400,
+                format!("cannot write {}: {error}", file.display()),
+            )
+            .await;
+        }
+        let restart_required = matches!(key.as_str(), "web:host" | "web:port" | "web:enabled");
+        return respond_json(
+            &mut stream,
+            200,
+            serde_json::json!({ "ok": true, "restart_required": restart_required }),
+        )
+        .await;
+    }
+
     let mut client = match Client::connect_existing().await {
         Ok(client) => client,
         Err(e) => {
@@ -925,6 +1119,92 @@ async fn handle(mut stream: TcpStream, token: Option<String>) -> Result<()> {
             .await
         }
     };
+
+    if api_path == "/ports" && info.method == "GET" {
+        let records = client.list_with_modules(true).await.unwrap_or_default();
+        let mut rows = Vec::new();
+        for record in &records {
+            let running = matches!(
+                record.status,
+                ProcStatus::Online | ProcStatus::Launching | ProcStatus::Building
+            );
+            for port in ferrite_proto::ports::declared(record) {
+                rows.push((port, running));
+            }
+        }
+        let mut wanted: Vec<u16> = rows
+            .iter()
+            .filter(|(_, running)| *running)
+            .map(|(port, _)| port.host)
+            .collect();
+        wanted.sort_unstable();
+        wanted.dedup();
+        let mut tasks = Vec::with_capacity(wanted.len());
+        for port in wanted {
+            tasks.push(tokio::spawn(async move { (port, port_open(port).await) }));
+        }
+        let mut listening = std::collections::HashSet::new();
+        for task in tasks {
+            if let Ok((port, true)) = task.await {
+                listening.insert(port);
+            }
+        }
+        rows.sort_by(|left, right| {
+            left.0
+                .id
+                .cmp(&right.0.id)
+                .then(left.0.host.cmp(&right.0.host))
+        });
+        let ports: Vec<serde_json::Value> = rows
+            .iter()
+            .map(|(port, running)| {
+                let state = if !*running {
+                    "stopped"
+                } else if listening.contains(&port.host) {
+                    "listening"
+                } else {
+                    "closed"
+                };
+                serde_json::json!({
+                    "id": port.id,
+                    "name": port.name,
+                    "host": port.host,
+                    "container": port.container,
+                    "source": port.source.as_str(),
+                    "state": state,
+                })
+            })
+            .collect();
+        return respond_json(&mut stream, 200, serde_json::json!({ "ports": ports })).await;
+    }
+
+    if api_path == "/doctor" && info.method == "GET" {
+        let paths = Paths::new();
+        let mut checks = ferrite_proto::doctor::run(&paths).await;
+        if let Some(token) = ferrite_proto::doctor::token_check(&paths) {
+            checks.push(token);
+        }
+        let daemon = match client.request(Command::Info).await {
+            Ok((Reply::Json { value }, _)) => Check::new(
+                CheckLevel::Ok,
+                "daemon",
+                format!(
+                    "running, pid {}, {}, {} app{}",
+                    value["pid"],
+                    value["version"].as_str().unwrap_or("unknown version"),
+                    value["apps"],
+                    if value["apps"].as_u64() == Some(1) {
+                        ""
+                    } else {
+                        "s"
+                    }
+                ),
+            ),
+            _ => Check::new(CheckLevel::Warn, "daemon", "the daemon did not answer"),
+        };
+        checks.push(daemon);
+        return respond_json(&mut stream, 200, serde_json::json!({ "checks": checks })).await;
+    }
 
     if api_path == "/processes" && info.method == "GET" {
         let records = client.list_with_modules(true).await.unwrap_or_default();
@@ -1075,6 +1355,62 @@ async fn handle(mut stream: TcpStream, token: Option<String>) -> Result<()> {
     }
 
     if let Some(rest) = api_path.strip_prefix("/logs/") {
+        if let Some(id_part) = rest.strip_suffix("/search") {
+            let id: i64 = id_part.parse().unwrap_or(-1);
+            let limit = query_param(&info.query, "lines")
+                .and_then(|value| value.trim().parse::<usize>().ok())
+                .unwrap_or(200)
+                .clamp(1, 5000);
+            let errors_only = query_param(&info.query, "errors")
+                .map(|value| matches!(value.trim(), "1" | "true" | "yes"))
+                .unwrap_or(false);
+            let grep = query_param(&info.query, "grep").filter(|text| !text.trim().is_empty());
+            let record = client
+                .describe(vec![id.to_string()])
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .next();
+            let Some(record) = record else {
+                return respond_json(
+                    &mut stream,
+                    200,
+                    serde_json::json!({ "lines": [], "total": 0 }),
+                )
+                .await;
+            };
+            let files: Vec<(String, bool)> = if errors_only {
+                vec![(record.err_log_path.clone(), true)]
+            } else {
+                vec![
+                    (record.out_log_path.clone(), false),
+                    (record.err_log_path.clone(), true),
+                ]
+            };
+            let entries = tokio::task::spawn_blocking(move || {
+                let mut entries: Vec<(bool, String)> = Vec::new();
+                for (path, is_err) in files {
+                    let lines = logsearch::read_tail(Path::new(&path));
+                    for line in logsearch::filter(lines, grep.as_deref(), Some(limit)) {
+                        entries.push((is_err, line));
+                    }
+                }
+                entries
+            })
+            .await
+            .unwrap_or_default();
+            let lines: Vec<serde_json::Value> = entries
+                .iter()
+                .map(|(is_err, line)| serde_json::json!({ "err": is_err, "line": line }))
+                .collect();
+            let total = lines.len();
+            return respond_json(
+                &mut stream,
+                200,
+                serde_json::json!({ "lines": lines, "total": total }),
+            )
+            .await;
+        }
         let id: i64 = rest.parse().unwrap_or(-1);
         let sub = Subscription::for_targets(vec![id], vec![]);
         let bus = match client.subscribe(sub).await {
@@ -1312,6 +1648,27 @@ async fn serve_static(stream: &mut TcpStream, path: &str) -> Result<()> {
         "no-store",
     )
     .await
+}
+
+async fn respond_json(stream: &mut TcpStream, status: u16, value: serde_json::Value) -> Result<()> {
+    let body = serde_json::to_vec_pretty(&value).unwrap_or_default();
+    respond(stream, status, "application/json", body, "no-store").await
+}
+
+async fn respond_error(stream: &mut TcpStream, status: u16, message: String) -> Result<()> {
+    respond_json(stream, status, serde_json::json!({ "error": message })).await
+}
+
+/// A short TCP connect: a listening port answers, a closed one does not.
+async fn port_open(port: u16) -> bool {
+    matches!(
+        tokio::time::timeout(
+            Duration::from_millis(300),
+            TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port))
+        )
+        .await,
+        Ok(Ok(_))
+    )
 }
 
 async fn respond(

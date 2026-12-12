@@ -1,6 +1,7 @@
 pub mod compose;
 pub mod config;
 pub mod cron;
+pub mod doctor;
 pub mod ecosystem;
 pub mod endpoint;
 pub mod error;
@@ -8,8 +9,10 @@ pub mod events;
 pub mod framing;
 pub mod glob;
 pub mod lock;
+pub mod logsearch;
 pub mod paths;
 pub mod pm2;
+pub mod ports;
 pub mod record;
 pub mod rpc;
 pub mod secrets;

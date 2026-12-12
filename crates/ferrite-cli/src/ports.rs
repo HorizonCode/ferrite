@@ -10,6 +10,7 @@ use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use anyhow::Result;
+use ferrite_proto::ports::Source;
 use ferrite_proto::record::{ProcStatus, ProcessRecord};
 use tokio::net::TcpStream;
 
@@ -23,22 +24,6 @@ const PROBE_TIMEOUT: Duration = Duration::from_millis(300);
 const MAX_PROBES: usize = 64;
 const GAP: &str = "  ";
 const NO_VALUE: &str = "—";
-
-/// Where a port comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Source {
-    Container,
-    Env,
-}
-
-impl Source {
-    fn label(self) -> &'static str {
-        match self {
-            Source::Container => "container",
-            Source::Env => "env",
-        }
-    }
-}
 
 /// What a probe found.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -138,94 +123,26 @@ pub async fn run(global: &Global) -> Result<()> {
 
 /// Every port of one app, with the state of a stopped app already known.
 fn app_ports(record: &ProcessRecord) -> Vec<PortRow> {
-    let running = matches!(record.status, ProcStatus::Online | ProcStatus::Launching);
+    let running = matches!(
+        record.status,
+        ProcStatus::Online | ProcStatus::Launching | ProcStatus::Building
+    );
     let state = if running {
         State::Unchecked
     } else {
         State::Stopped
     };
-    let mut rows = Vec::new();
-    for container in &record.containers {
-        for spec in &container.ports {
-            let Some((host, target)) = container_port(spec) else {
-                continue;
-            };
-            rows.push(PortRow {
-                app: record.name.clone(),
-                id: record.id,
-                host,
-                target,
-                source: Source::Container,
-                state,
-            });
-        }
-    }
-    if record.containers.is_empty() {
-        for (key, value) in &record.env {
-            let Some(port) = env_port(key, value) else {
-                continue;
-            };
-            rows.push(PortRow {
-                app: record.name.clone(),
-                id: record.id,
-                host: port,
-                target: None,
-                source: Source::Env,
-                state,
-            });
-        }
-    }
-    // One row per host port; a spec with a container port wins over a bare one.
-    rows.sort_by(|a, b| {
-        a.host
-            .cmp(&b.host)
-            .then(a.target.is_none().cmp(&b.target.is_none()))
-    });
-    rows.dedup_by(|a, b| a.host == b.host);
-    rows
-}
-
-/// Read a published port spec: `80`, `8080:80`, `127.0.0.1:5432:5432`,
-/// `8080:80/udp`. Ranges and IPv6 forms are not shown.
-fn container_port(spec: &str) -> Option<(u16, Option<u16>)> {
-    let spec = spec.trim();
-    let spec = spec
-        .split_once('/')
-        .map(|(ports, _)| ports)
-        .unwrap_or(spec)
-        .trim();
-    if spec.is_empty() || spec.contains('[') || spec.contains('-') {
-        return None;
-    }
-    let parts: Vec<&str> = spec.split(':').collect();
-    let (host, target) = match parts.as_slice() {
-        [port] => (*port, None),
-        [host, target] => (*host, Some(*target)),
-        // An IPv4 bind address in front of the pair is not a port.
-        [_, host, target] => (*host, Some(*target)),
-        _ => return None,
-    };
-    let host = host.trim().parse::<u16>().ok().filter(|port| *port != 0)?;
-    let target = match target {
-        Some(target) => Some(
-            target
-                .trim()
-                .parse::<u16>()
-                .ok()
-                .filter(|port| *port != 0)?,
-        ),
-        None => None,
-    };
-    Some((host, target))
-}
-
-/// `PORT`, `port` and `HTTP_PORT` hold the port of a script app.
-fn env_port(key: &str, value: &str) -> Option<u16> {
-    let key = key.trim().to_ascii_uppercase();
-    if key != "PORT" && !key.ends_with("_PORT") {
-        return None;
-    }
-    value.trim().parse::<u16>().ok().filter(|port| *port != 0)
+    ferrite_proto::ports::declared(record)
+        .into_iter()
+        .map(|port| PortRow {
+            app: port.name,
+            id: port.id,
+            host: port.host,
+            target: port.container,
+            source: port.source,
+            state,
+        })
+        .collect()
 }
 
 /// Probe the running apps, at most [`MAX_PROBES`] ports in total.
@@ -348,7 +265,7 @@ fn print_rows(rows: &[PortRow], color: bool) {
             color,
         );
         let source = render::paint(
-            format!("{:<width$}", row.source.label(), width = source_width),
+            format!("{:<width$}", row.source.as_str(), width = source_width),
             render::FAINT,
             color,
         );
@@ -374,38 +291,6 @@ mod tests {
     }
 
     #[test]
-    fn reads_published_port_specs() {
-        assert_eq!(container_port("8080:80"), Some((8080, Some(80))));
-        assert_eq!(container_port("80"), Some((80, None)));
-        assert_eq!(
-            container_port("127.0.0.1:5432:5432"),
-            Some((5432, Some(5432)))
-        );
-        assert_eq!(container_port("8080:80/udp"), Some((8080, Some(80))));
-        assert_eq!(container_port(" 9000:9000 "), Some((9000, Some(9000))));
-    }
-
-    #[test]
-    fn skips_port_specs_it_cannot_read() {
-        assert_eq!(container_port("8000-8005:8000-8005"), None);
-        assert_eq!(container_port("[::1]:8080:80"), None);
-        assert_eq!(container_port("0:80"), None);
-        assert_eq!(container_port(""), None);
-        assert_eq!(container_port("http:80"), None);
-    }
-
-    #[test]
-    fn finds_env_ports() {
-        assert_eq!(env_port("PORT", "3000"), Some(3000));
-        assert_eq!(env_port("HTTP_PORT", "8080"), Some(8080));
-        assert_eq!(env_port("port", " 5000 "), Some(5000));
-        assert_eq!(env_port("PORT", "not-a-port"), None);
-        assert_eq!(env_port("PORT", "0"), None);
-        assert_eq!(env_port("DATABASE_URL", "5432"), None);
-        assert_eq!(env_port("IMPORT", "5432"), None);
-    }
-
-    #[test]
     fn stopped_apps_are_not_probed() {
         let mut rec = record("api", ProcStatus::Stopped);
         rec.env.insert("PORT".into(), "3000".into());
@@ -419,24 +304,6 @@ mod tests {
         let mut rec = record("api", ProcStatus::Online);
         rec.env.insert("PORT".into(), "3000".into());
         assert_eq!(app_ports(&rec)[0].state, State::Unchecked);
-    }
-
-    #[test]
-    fn container_apps_use_published_ports() {
-        let mut rec = record("cache", ProcStatus::Online);
-        rec.env.insert("PORT".into(), "9999".into());
-        rec.containers = vec![ferrite_proto::config::ContainerSpec {
-            image: "redis:7".into(),
-            ports: vec!["6379:6379".into(), "6379".into()],
-            ..Default::default()
-        }];
-        // `6379:6379` and `6379` name the same host port: one row remains,
-        // and it keeps the container port.
-        let rows = app_ports(&rec);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].host, 6379);
-        assert_eq!(rows[0].target, Some(6379));
-        assert_eq!(rows[0].source, Source::Container);
     }
 
     #[test]
