@@ -170,9 +170,7 @@ pub fn detect_interpreter(opts: &StartOptions) -> Result<Option<String>, String>
 }
 
 fn interpreter_name(interpreter: &str) -> Option<&str> {
-    Path::new(interpreter)
-        .file_name()
-        .and_then(|n| n.to_str())
+    Path::new(interpreter).file_name().and_then(|n| n.to_str())
 }
 
 pub fn is_node_interpreter(interpreter: &str) -> bool {
@@ -738,9 +736,14 @@ mod tests {
                 assert_eq!(interpreter, "bun");
                 assert!(wrapper.ends_with("wrapper.js"));
                 assert_eq!(config["instances"], 3);
-                let preload = config["preload"].as_str().expect("bun cluster sets a preload");
+                let preload = config["preload"]
+                    .as_str()
+                    .expect("bun cluster sets a preload");
                 assert!(preload.ends_with("http_share.js"));
-                assert!(preload.starts_with("/tmp/"), "the preload sits beside the wrapper");
+                assert!(
+                    preload.starts_with("/tmp/"),
+                    "the preload sits beside the wrapper"
+                );
             }
             other => panic!("expected the wrapper, got {other:?}"),
         }

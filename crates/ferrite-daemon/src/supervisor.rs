@@ -19,8 +19,8 @@ use tokio::sync::{broadcast, mpsc, oneshot, Mutex, RwLock};
 
 use crate::container;
 use crate::logs::LogRegistry;
-pub use crate::proc::uses_ipc;
 use crate::proc;
+pub use crate::proc::uses_ipc;
 use crate::watch::{self, WatchConfig};
 
 /// A task must finish within this time, so a hung build cannot block stop and

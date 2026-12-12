@@ -37,8 +37,14 @@ mod tests {
     #[test]
     fn wrapper_handles_node_and_bun() {
         assert!(WRAPPER.contains("cluster"));
-        assert!(WRAPPER.contains("Bun.spawn"), "fork mode needs the Bun path");
-        assert!(WRAPPER.contains("child_process"), "fork mode needs the Node path");
+        assert!(
+            WRAPPER.contains("Bun.spawn"),
+            "fork mode needs the Bun path"
+        );
+        assert!(
+            WRAPPER.contains("child_process"),
+            "fork mode needs the Node path"
+        );
         assert!(WRAPPER.contains("\\u001eFE:") || WRAPPER.contains("SENTINEL"));
     }
 
