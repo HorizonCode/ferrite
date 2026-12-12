@@ -328,7 +328,8 @@ it and keeps the process list.
 | `web:enabled` | `true` | Dashboard and HTTP API |
 | `setup:prompt` | `true` | Ask to migrate on first run |
 | `alert:command` | empty | Shell command to run on an event |
-| `alert:events` | `error,restart,memory-restart,health-failed` | Events that run `alert:command` |
+| `alert:events` | `error,restart,memory-restart,health-failed` | Events that alert |
+| `alert:discord` | empty | Discord webhook URL that receives an embed |
 
 ## Secrets
 
@@ -354,15 +355,22 @@ fe start ./server.js --secret all
 
 ## Alerts
 
-Alerts run a shell command when an app fails. No service is needed.
+Alerts run a shell command and post to Discord when an app fails. No service
+is needed.
 
 ```sh
 fe set alert:command 'curl -fsS -X POST $WEBHOOK -d "$FERRITE_NAME $FERRITE_EVENT"'
+fe set alert:discord 'https://discord.com/api/webhooks/1234/abcdef'
 fe set alert:events error,restart,memory-restart,health-failed
 ```
 
 - The command gets `FERRITE_EVENT`, `FERRITE_ID`, `FERRITE_NAME`,
   `FERRITE_CODE` and `FERRITE_MESSAGE` in its environment.
+- `alert:discord` posts one embed for each event: a title with the app and the
+  event, red for a failure and amber for a restart, and fields for the app, the
+  event, the exit code and the host, plus the message. The request needs
+  `curl` and stops after 10 seconds. The same settings dialog in the dashboard
+  has a field for the webhook.
 - `error` means the app gave up after `max_restarts`. `restart` means Ferrite
   restarts it after a crash. `memory-restart` means `max_memory_restart` fired.
   `health-failed` means a health check failed `retries` times.
@@ -371,7 +379,7 @@ fe set alert:events error,restart,memory-restart,health-failed
 - The same app and event alert at most once in 10 seconds, so a crash loop
   cannot flood a webhook.
 - An empty `alert:events` turns alerts off. `fe set alert:command ''` removes
-  the command.
+  the command and `fe set alert:discord ''` removes the webhook.
 
 ## Signals and messaging
 

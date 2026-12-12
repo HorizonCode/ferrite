@@ -1207,7 +1207,12 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "alert:events",
         default: "error,restart,memory-restart,health-failed",
-        description: "events that run alert:command",
+        description: "events that alert",
+    },
+    Setting {
+        key: "alert:discord",
+        default: "",
+        description: "Discord webhook URL; posts an embed per alert",
     },
 ];
 

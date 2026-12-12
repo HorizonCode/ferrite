@@ -35,6 +35,7 @@
   let config = $state<ConfigSnapshot | null>(null);
   let alertCommand = $state("");
   let alertEvents = $state("");
+  let alertDiscord = $state("");
   let restartHint = $state(false);
 
   let names = $state<string[]>([]);
@@ -80,6 +81,7 @@
     config = snapshot;
     alertCommand = snapshot.values["alert:command"] ?? "";
     alertEvents = snapshot.values["alert:events"] ?? "";
+    alertDiscord = snapshot.values["alert:discord"] ?? "";
   }
 
   async function loadSecrets() {
@@ -255,8 +257,7 @@
               />
               <span>
                 A shell command that runs on an event. FERRITE_NAME, FERRITE_EVENT,
-                FERRITE_STATUS, FERRITE_EXIT_CODE, FERRITE_EVENT_JSON are set. Empty turns
-                alerts off.
+                FERRITE_ID, FERRITE_CODE and FERRITE_MESSAGE are set. Empty turns alerts off.
               </span>
             </label>
             <div class="flex justify-end">
@@ -283,8 +284,36 @@
                 spellcheck="false"
               />
               <span>
-                Comma-separated. The default is error,restart,memory-restart,health-failed. An
-                empty list turns alerts off.
+                Comma-separated. The default is error,restart,memory-restart,health-failed. The
+                command and the Discord webhook both use this list. An empty list turns alerts off.
+              </span>
+            </label>
+            <div class="flex justify-end">
+              <Button size="sm" type="submit" disabled={saving}>
+                {#if saving}<LoaderCircle class="spin" />{/if} Save
+              </Button>
+            </div>
+          </form>
+
+          <form
+            class="space-y-1"
+            onsubmit={(event) => {
+              event.preventDefault();
+              void saveSetting("alert:discord", alertDiscord);
+            }}
+          >
+            <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="alert-discord">
+              <span class="font-semibold text-[var(--ink)]">Discord webhook</span>
+              <input
+                id="alert-discord"
+                class="text-input w-full font-mono"
+                bind:value={alertDiscord}
+                placeholder="https://discord.com/api/webhooks/…"
+                spellcheck="false"
+              />
+              <span>
+                Ferrite posts one embed per event, with the app, the event, the exit code and the
+                message. Empty turns Discord alerts off.
               </span>
             </label>
             <div class="flex justify-end">
@@ -295,8 +324,9 @@
           </form>
 
           <p class="rounded-md bg-[var(--surface-muted)] p-2 text-[11px] text-[var(--muted)]">
-            One run at a time, stopped after 30 seconds. The same app and event alert at most once
-            in 10 seconds, so a crash loop cannot flood the endpoint.
+            One run at a time, stopped after 30 seconds. A webhook request stops after 10 seconds.
+            The same app and event alert at most once in 10 seconds, so a crash loop cannot flood
+            the endpoint.
           </p>
 
           {#if restartHint}
