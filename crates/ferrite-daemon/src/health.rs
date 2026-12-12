@@ -230,15 +230,28 @@ mod tests {
 
     #[tokio::test]
     async fn tcp_probe_reports_a_closed_port() {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        drop(listener);
-        let check = HealthCheck {
-            kind: HealthKind::Tcp,
-            port,
-            ..Default::default()
-        };
-        assert!(probe(&check, Path::new(".")).await.is_err());
+        // Port 0 gives a free port, but a test that runs at the same time can
+        // take the port again after the listener closes. Try a few ports so the
+        // test does not fail by chance.
+        let mut answered = Vec::new();
+        for _ in 0..8 {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            drop(listener);
+            let check = HealthCheck {
+                kind: HealthKind::Tcp,
+                port,
+                ..Default::default()
+            };
+            match probe(&check, Path::new(".")).await {
+                Err(error) => {
+                    assert!(error.contains(&port.to_string()), "{error}");
+                    return;
+                }
+                Ok(()) => answered.push(port),
+            }
+        }
+        panic!("every closed port answered: {answered:?}");
     }
 
     #[tokio::test]
