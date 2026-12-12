@@ -11,5 +11,6 @@ pub mod proc;
 pub mod server;
 pub mod supervisor;
 pub mod watch;
+pub mod watch_native;
 
 pub use daemon::Daemon;

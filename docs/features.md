@@ -161,7 +161,10 @@ fe start ./api --health-check "cmd:pg_isready -h 127.0.0.1" --health-retries 5
   changes.
 - `ignore_watch` skips paths such as `node_modules` and `*.log`.
 - `watch_delay` debounces a burst of changes into one restart.
-- The watcher polls file times. It does not use inotify or FSEvents.
+- On Linux and the BSDs the kernel reports the changed directories (inotify,
+  kqueue), so Ferrite scans only when something happens. macOS also scans file
+  times once a second, because kqueue does not report an in-place write.
+  Windows still scans on a timer.
 
 ## Logs
 
@@ -393,11 +396,14 @@ fe set alert:events error,restart,memory-restart,health-failed
 - Windows uses loopback TCP with a token file instead of Unix sockets, and
   `startup` writes a Task Scheduler task that starts the daemon and restores
   the dump. The daemon, apps, tasks, logs,
-  metrics, the web UI and save/resurrect work. The Node wrapper is Unix-only,
-  so cluster mode, `wait_ready`, `shutdown_with_message`, `trigger` and
-  `reload` are not available; log compression needs `gzip` on PATH.
+  metrics, the web UI and save/resurrect work. Cluster mode, `wait_ready`,
+  `shutdown_with_message`, `trigger` and `reload` start the Node wrapper on
+  Windows too, but this has not been run on a real Windows machine yet; a stop
+  ends the tree with `taskkill /T`. Log compression needs `gzip` on PATH.
 - PM2 Plus and Keymetrics are not supported.
-- The file watcher polls. Very large trees are slower than inotify.
+- The file watcher rescans the tree when the kernel reports a change. On
+  macOS a write inside an existing file waits for the one-second scan. Windows
+  scans on a timer. A tree above 20 000 files is cut off.
 - Cluster apps show one row. Workers are reached through the Node or Bun wrapper.
 - Triggers and `shutdown_with_message` need Node.
 - Other cluster apps need `SO_REUSEPORT` or their own load balancing. Bun cluster `http` apps share one port through a bundled preload; `https` and `Bun.serve` apps still reach one worker off Linux.
