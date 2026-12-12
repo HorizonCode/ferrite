@@ -37,7 +37,10 @@ Commands:
   id                 Print ids for a name
   ping               Check whether the daemon is alive
   report             Print a diagnostic bundle
-  logs               Stream logs [alias: log]
+  doctor             Check the local Ferrite setup
+  ports              Show the ports of every app
+  secret             Store and remove secrets outside the ecosystem file
+  logs               Stream logs, or search the log files [alias: log]
   flush              Truncate log files [alias: flushLogs]
   reloadLogs         Reopen log files (for external logrotate) [alias: reload-logs]
   install            Install a module or a built-in module
@@ -184,6 +187,17 @@ Options:
   -h, --help
           Print help
 ```
+
+Flags added after this block was generated, so the list is complete:
+
+- Container: `--image`, `--engine`, `--port`, `--volume`, `--network`, `--pull`,
+  `--container-name`, `--container-workdir`, `--container-healthcheck`,
+  `--container-health-interval`, `--container-memory`, `--container-cpus`.
+- Health: `--health-check SPEC`, `--health-interval MS`, `--health-timeout MS`,
+  `--health-retries N`, `--no-health-restart`.
+- Secrets: `--secret NAME` (repeatable, `all` for every secret).
+
+See [Features](features.md) and [Containers](containers.md).
 
 ## fe stop
 
@@ -481,15 +495,12 @@ Options:
   -h, --help                   Print help
 ```
 
-## fe logs
+## fe doctor
 
 ```
-Stream logs
+Check the local Ferrite setup
 
-Usage: fe logs [OPTIONS] [TARGET]...
-
-Arguments:
-  [TARGET]...  
+Usage: fe doctor [OPTIONS]
 
 Options:
       --no-color               Disable colored output
@@ -498,6 +509,82 @@ Options:
       --namespace <NAMESPACE>  Namespace used when starting apps
   -h, --help                   Print help
 ```
+
+`fe doctor` checks the home and log directories, the daemon and its version,
+the saved dump, the web token mode, `node`, `bun`, `python3`, the container
+engine and the temp directory. A failed check exits 1; a warning keeps 0.
+
+## fe ports
+
+```
+Show the ports of every app
+
+Usage: fe ports [OPTIONS]
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+`fe ports` prints one row per host port: the app, its id, the host port, the
+container port when there is one, the source (`container` or `env`) and the
+state (`listening`, `closed` or `stopped`). A running app is probed on
+`127.0.0.1`; a stopped app is not. Compose apps are listed separately, because
+their ports live in the Compose file.
+
+## fe secret
+
+```
+Store and remove secrets outside the ecosystem file
+
+Usage: fe secret [OPTIONS] <COMMAND>
+
+Commands:
+  set    Store a secret; without VALUE it is read from stdin
+  list   List the names of the stored secrets [alias: ls]
+  unset  Remove a secret [alias: rm]
+  help   Print this message or the help of the given subcommand(s)
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+Secrets are stored in `~/.ferrite/secrets.json` with mode 0600. An app gets one
+only when it names it: `fe start ./api.js --secret DATABASE_URL`, or
+`--secret all` for every secret. The ecosystem key is `secrets`. Values are
+never printed by `fe secret list`, `fe describe` or the dashboard.
+
+## fe logs
+
+```
+Stream logs, or search the log files
+
+Usage: fe logs [OPTIONS] [TARGET]...
+
+Arguments:
+  [TARGET]...  
+
+Options:
+      --grep <TEXT>            Only lines that contain this text (case-insensitive)
+      --no-color               Disable colored output
+      --lines <N>              Print only the last N lines of each file
+  -s, --silent                 Suppress informational output
+      --errors                 Read the error log files only
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+Without `--grep`, `--lines` or `--errors` the command follows the live stream.
+With one of them it searches the log files instead, so lines written before the
+command started are included. A search reads at most the last 8 MiB of a file.
 
 ## fe flush
 
