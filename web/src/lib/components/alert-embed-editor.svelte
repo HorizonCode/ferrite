@@ -3,6 +3,7 @@
 
   import {
     BUILTINS,
+    colorFor,
     DEFAULT_STYLE,
     PLACEHOLDERS,
     parseFields,
@@ -100,6 +101,10 @@
     }, 150);
     return () => clearTimeout(timer);
   });
+
+  // The colour the card uses now: the accent, or the colour of the event.
+  // When the accent is empty the card follows the event, so an error is red.
+  const accentColour = $derived(style.cardAccent || colorFor(style, previewEvent));
 
   const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
   const preview = $derived(
@@ -313,42 +318,52 @@
                 spellcheck="false"
               />
             </label>
-            <div class="grid grid-cols-2 gap-1.5">
-              <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-card-bg">
-                <span class="text-[var(--ink)]">Back</span>
+            <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-card-bg">
+              <span class="text-[var(--ink)]">Back colour</span>
+              <span class="flex h-6 items-center gap-1.5">
                 <input
                   id="embed-card-bg"
                   type="color"
-                  class="h-6 w-full cursor-pointer rounded border border-[var(--line)] bg-transparent p-0"
+                  class="h-6 w-10 cursor-pointer rounded border border-[var(--line)] bg-transparent p-0"
                   bind:value={style.cardBackground}
                   aria-label="Card background colour"
                 />
-              </label>
-              <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-card-accent">
-                <span class="text-[var(--ink)]">Accent</span>
-                <input
-                  id="embed-card-accent"
-                  type="color"
-                  class="h-6 w-full cursor-pointer rounded border border-[var(--line)] bg-transparent p-0"
-                  value={style.cardAccent || style.errorColor}
-                  oninput={(event) => (style.cardAccent = event.currentTarget.value)}
-                  aria-label="Card accent colour"
-                />
-              </label>
+                <span class="font-mono text-[10px] uppercase">{style.cardBackground}</span>
+              </span>
+            </label>
+          </div>
+          <div class="space-y-1 rounded-md border border-[var(--line)] px-2 py-1.5">
+            <label class="flex cursor-pointer items-start gap-1.5 text-[11px]">
+              <input
+                type="checkbox"
+                class="mt-0.5 h-3 w-3"
+                checked={!style.cardAccent}
+                onchange={(event) => {
+                  style.cardAccent = event.currentTarget.checked ? "" : accentColour;
+                }}
+              />
+              <span>
+                <span class="text-[var(--ink)]">Accent follows the event colour</span>
+                <span class="block text-[10px] leading-snug text-[var(--muted)]">
+                  An error is red, a restart amber, other events blue. Turn this off to use one
+                  colour for every event.
+                </span>
+              </span>
+            </label>
+            <div class="flex items-center gap-2 text-[11px] text-[var(--muted)]">
+              <span class="w-20 text-[var(--ink)]">Accent</span>
+              <input
+                id="embed-card-accent"
+                type="color"
+                class="h-6 w-10 cursor-pointer rounded border border-[var(--line)] bg-transparent p-0 disabled:cursor-not-allowed disabled:opacity-40"
+                disabled={!style.cardAccent}
+                value={accentColour}
+                oninput={(event) => (style.cardAccent = event.currentTarget.value)}
+                aria-label="Card accent colour"
+              />
+              <span class="font-mono text-[10px] uppercase">{accentColour}</span>
             </div>
           </div>
-          <label class="flex cursor-pointer items-center gap-1 text-[10px] text-[var(--muted)]">
-            <input
-              type="checkbox"
-              class="h-3 w-3"
-              checked={!style.cardAccent}
-              onchange={(event) => {
-                if (event.currentTarget.checked) style.cardAccent = "";
-                else style.cardAccent = style.errorColor;
-              }}
-            />
-            <span>Accent follows the event colour</span>
-          </label>
         {/if}
       </section>
 
