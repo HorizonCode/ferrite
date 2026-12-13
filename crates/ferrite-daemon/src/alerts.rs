@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use ferrite_card::{color_for, is_web_url, meta_line, picture, EmbedField, EmbedImage, EmbedStyle};
 use ferrite_proto::config::GlobalConfig;
 use ferrite_proto::events::Event;
 use ferrite_proto::paths::Paths;
@@ -28,14 +29,15 @@ const WEBHOOK_TIMEOUT: Duration = Duration::from_secs(10);
 /// leave room for any multibyte character.
 const MAX_TEXT: usize = 3500;
 
-/// What the embed shows when the `alert:embed:*` settings are not set.
-const DEFAULT_TITLE: &str = "{app} · {event}";
-const DEFAULT_DESCRIPTION: &str = "{message}";
-const DEFAULT_FOOTER: &str = "Ferrite";
-const DEFAULT_FIELDS: &str = "app,event,code,host";
-const DEFAULT_ERROR_COLOR: u32 = 0xE5_48_4D;
-const DEFAULT_RESTART_COLOR: u32 = 0xF5_A5_24;
-const DEFAULT_OTHER_COLOR: u32 = 0x5B_8D_EF;
+/// Discord rejects a field value over 1024 characters.
+const MAX_FIELD: usize = 1024;
+
+/// A field with a short value sits next to another one; a long value gets its
+/// own line.
+const INLINE_MAX: usize = 60;
+
+/// The file name of the card in the request, as the embed refers to it.
+const ATTACHMENT: &str = "attachment://alert.png";
 
 /// Start the alert worker. It ends with the daemon.
 pub fn spawn(events: broadcast::Receiver<Event>, paths: Paths) {
@@ -52,159 +54,104 @@ pub struct Alert {
     pub message: String,
 }
 
-/// How the embed looks. Read from the `alert:embed:*` settings for each
-/// alert, so a change in the dashboard applies at once.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct EmbedStyle {
-    /// Title template. `{app}`, `{event}`, `{code}`, `{message}`, `{host}`,
-    /// `{id}` and `{time}` are replaced. An unknown name stays as typed.
-    pub title: String,
-    pub description: String,
-    pub footer: String,
-    /// Fields to show, in this order: `app`, `event`, `code`, `host`.
-    pub fields: Vec<String>,
-    /// Image shown at the top right; empty hides it.
-    pub thumbnail: String,
-    pub error_color: u32,
-    pub restart_color: u32,
-    pub other_color: u32,
-}
-
-impl Default for EmbedStyle {
-    fn default() -> Self {
-        EmbedStyle {
-            title: DEFAULT_TITLE.to_string(),
-            description: DEFAULT_DESCRIPTION.to_string(),
-            footer: DEFAULT_FOOTER.to_string(),
-            fields: DEFAULT_FIELDS.split(',').map(str::to_string).collect(),
-            thumbnail: String::new(),
-            error_color: DEFAULT_ERROR_COLOR,
-            restart_color: DEFAULT_RESTART_COLOR,
-            other_color: DEFAULT_OTHER_COLOR,
-        }
-    }
-}
-
-impl EmbedStyle {
-    pub fn from_config(config: &GlobalConfig) -> Self {
-        let defaults = EmbedStyle::default();
-        EmbedStyle {
-            title: template(config, "alert:embed:title", &defaults.title),
-            description: template(config, "alert:embed:description", &defaults.description),
-            footer: template(config, "alert:embed:footer", &defaults.footer),
-            fields: field_list(config),
-            thumbnail: template(config, "alert:embed:thumbnail", ""),
-            error_color: color(config, "alert:embed:color:error", defaults.error_color),
-            restart_color: color(config, "alert:embed:color:restart", defaults.restart_color),
-            other_color: color(config, "alert:embed:color:other", defaults.other_color),
-        }
-    }
-}
-
-/// A template setting. An empty value hides that part of the embed, so only a
-/// missing key takes the default.
-fn template(config: &GlobalConfig, key: &str, default: &str) -> String {
-    match config.lookup(key) {
-        Some(value) => value.trim().to_string(),
-        None => default.to_string(),
-    }
-}
-
-/// The fields to show: known names only, in the order typed, without repeats.
-fn field_list(config: &GlobalConfig) -> Vec<String> {
-    let text = config
-        .lookup("alert:embed:fields")
-        .unwrap_or_else(|| DEFAULT_FIELDS.to_string());
-    let mut out: Vec<String> = Vec::new();
-    for item in text.split([',', ' ']) {
-        let name = match item.trim().to_ascii_lowercase().as_str() {
-            "exit" | "exit-code" | "exit_code" | "code" => "code".to_string(),
-            "name" | "app" => "app".to_string(),
-            other => other.to_string(),
-        };
-        if matches!(name.as_str(), "app" | "event" | "code" | "host") && !out.contains(&name) {
-            out.push(name);
-        }
-    }
-    out
-}
-
-fn color(config: &GlobalConfig, key: &str, fallback: u32) -> u32 {
-    config
-        .lookup(key)
-        .map(|value| parse_color(&value, fallback))
-        .unwrap_or(fallback)
-}
-
-/// `#e5484d`, `e5484d` and `0xe5484d` all work. Anything else keeps the
-/// default, so one bad setting cannot break the alert.
-fn parse_color(text: &str, fallback: u32) -> u32 {
-    let hex = text
-        .trim()
-        .trim_start_matches('#')
-        .trim_start_matches("0x")
-        .trim_start_matches("0X");
-    if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        u32::from_str_radix(hex, 16).unwrap_or(fallback)
-    } else {
-        fallback
-    }
-}
-
 /// The body of `POST` to a Discord webhook: one rich embed.
 pub fn embed(alert: &Alert, style: &EmbedStyle) -> Value {
     let time = jiff::Timestamp::now().to_string();
     let host = host_label();
     let host = host.as_deref();
-    let title = clip(render(&style.title, alert, host, &time).trim(), 256);
-    let description = clip(
-        render(&style.description, alert, host, &time).trim(),
-        MAX_TEXT,
-    );
-    let footer = clip(render(&style.footer, alert, host, &time).trim(), 2048);
-    let thumbnail = render(&style.thumbnail, alert, host, &time)
-        .trim()
-        .to_string();
+    let fill = |text: &str| render(text, alert, host, &time);
+    let title = clip(fill(&style.title).trim(), 256);
+    let description = clip(fill(&style.description).trim(), MAX_TEXT);
+    let footer = clip(fill(&style.footer).trim(), 2048);
+    let author = clip(fill(&style.author).trim(), 256);
+    let thumbnail = fill(&style.thumbnail).trim().to_string();
+    let author_icon = fill(&style.author_icon).trim().to_string();
+    let author_url = fill(&style.author_url).trim().to_string();
+    let footer_icon = fill(&style.footer_icon).trim().to_string();
+    let link = fill(&style.url).trim().to_string();
 
     let mut fields = Vec::new();
-    for name in &style.fields {
-        let field = match name.as_str() {
-            "app" => Some(("App", alert.name.clone())),
-            "event" => Some(("Event", alert.event.clone())),
-            "code" => alert.code.map(|code| ("Exit code", code.to_string())),
-            "host" => host.map(|host| ("Host", host.to_string())),
-            _ => None,
+    for field in &style.fields {
+        let (label, value) = match field {
+            EmbedField::App => ("App".to_string(), alert.name.clone()),
+            EmbedField::Event => ("Event".to_string(), alert.event.clone()),
+            EmbedField::Code => match alert.code {
+                Some(code) => ("Exit code".to_string(), code.to_string()),
+                None => continue,
+            },
+            EmbedField::Host => match host {
+                Some(host) => ("Host".to_string(), host.to_string()),
+                None => continue,
+            },
+            EmbedField::Custom { label, value } => (
+                clip(fill(label).trim(), 256),
+                clip(fill(value).trim(), MAX_FIELD),
+            ),
         };
-        if let Some((label, value)) = field {
-            fields.push(json!({ "name": label, "value": clip(value.trim(), 256), "inline": true }));
+        let value = value.trim().to_string();
+        if value.is_empty() {
+            continue;
         }
+        // A long value gets its own line, as Discord would wrap it anyway.
+        let inline = value.chars().count() <= INLINE_MAX;
+        fields.push(json!({ "name": label, "value": value, "inline": inline }));
     }
 
     let mut embed = json!({
         "color": color_for(&alert.event, style),
         "fields": fields,
-        "timestamp": time,
     });
+    if style.timestamp {
+        embed["timestamp"] = json!(time);
+    }
     if !title.is_empty() {
         embed["title"] = json!(title);
+    }
+    if is_web_url(&link) {
+        embed["url"] = json!(link);
     }
     if !description.is_empty() {
         embed["description"] = json!(description);
     }
     if !footer.is_empty() {
-        embed["footer"] = json!({ "text": footer });
+        let mut block = json!({ "text": footer });
+        if is_web_url(&footer_icon) {
+            block["icon_url"] = json!(footer_icon);
+        }
+        embed["footer"] = block;
     }
     if is_web_url(&thumbnail) {
         embed["thumbnail"] = json!({ "url": thumbnail });
     }
+    match &style.image {
+        EmbedImage::None => {}
+        EmbedImage::Card => embed["image"] = json!({ "url": ATTACHMENT }),
+        EmbedImage::Url(url) => embed["image"] = json!({ "url": url }),
+    }
+    if !author.is_empty() {
+        let mut block = json!({ "name": author });
+        if is_web_url(&author_url) {
+            block["url"] = json!(author_url);
+        }
+        if is_web_url(&author_icon) {
+            block["icon_url"] = json!(author_icon);
+        }
+        embed["author"] = block;
+    }
     json!({ "embeds": [embed] })
 }
 
-/// A thumbnail must be a URL. Discord rejects the whole message otherwise, so
-/// a wrong value drops the image and keeps the alert.
-fn is_web_url(text: &str) -> bool {
-    let lower = text.trim().to_ascii_lowercase();
-    lower.starts_with("https://") || lower.starts_with("http://")
+/// The card picture of this alert, when the design asks for one.
+pub fn card_png(alert: &Alert, style: &EmbedStyle) -> Option<Vec<u8>> {
+    let time = jiff::Timestamp::now().to_string();
+    let host = host_label();
+    picture(
+        style,
+        &alert.event,
+        &alert.name,
+        &alert.message,
+        &meta_line(host.as_deref(), &time),
+    )
 }
 
 /// Fill `{name}` with the alert value. An unknown name stays as typed. A known
@@ -243,16 +190,6 @@ fn render(template: &str, alert: &Alert, host: Option<&str>, time: &str) -> Stri
     }
     out.push_str(rest);
     out
-}
-
-/// The error colour for a failure, the restart colour for a restart and the
-/// other colour for anything else.
-fn color_for(event: &str, style: &EmbedStyle) -> u32 {
-    match event {
-        "error" | "health-failed" => style.error_color,
-        "restart" | "memory-restart" => style.restart_color,
-        _ => style.other_color,
-    }
 }
 
 /// The machine name, so an alert says which host sent it.
@@ -429,9 +366,12 @@ async fn run_command(command: &str, alert: &Alert) {
     }
 }
 
-/// Post the embed to a Discord webhook.
+/// Post the embed to a Discord webhook, with the card picture when the design
+/// asks for one.
 async fn send_discord(webhook: &str, alert: &Alert, style: &EmbedStyle) {
-    if let Err(error) = post_webhook(webhook, embed(alert, style).to_string()).await {
+    let body = embed(alert, style).to_string();
+    let card = card_png(alert, style);
+    if let Err(error) = post_webhook(webhook, body, card).await {
         // The URL is a secret: name the app and event, not the webhook.
         eprintln!(
             "ferrite: discord alert for {} ({}) failed: {error}",
@@ -440,34 +380,86 @@ async fn send_discord(webhook: &str, alert: &Alert, style: &EmbedStyle) {
     }
 }
 
-/// Send one JSON body to a webhook URL. Ferrite has no TLS client, so `curl`
-/// makes the request, as `fe update` does for downloads.
-async fn post_webhook(url: &str, body: String) -> Result<(), String> {
+/// Send one JSON body to a webhook URL, and the picture with it when there is
+/// one. Ferrite has no TLS client, so `curl` makes the request, as `fe update`
+/// does for downloads.
+async fn post_webhook(url: &str, body: String, picture: Option<Vec<u8>>) -> Result<(), String> {
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("the Discord webhook must start with https://".to_string());
     }
+    // A picture goes as a form upload; without one the body is plain JSON.
+    let mut args: Vec<String> = vec![
+        "--fail".to_string(),
+        "--silent".to_string(),
+        "--show-error".to_string(),
+        "--max-time".to_string(),
+        "10".to_string(),
+    ];
+    let mut upload = None;
+    let mut stdin_body = Some(body);
+    match picture {
+        Some(png) => {
+            let path = temp_png_path();
+            std::fs::write(&path, &png)
+                .map_err(|error| format!("cannot write the card picture: {error}"))?;
+            let body = stdin_body.take().unwrap_or_default();
+            args.push("--form".to_string());
+            args.push(format!("payload_json={body}"));
+            args.push("--form".to_string());
+            // The name must match the `attachment://` link in the embed.
+            args.push(format!(
+                "files[0]=@{};filename=alert.png;type=image/png",
+                path.display()
+            ));
+            upload = Some(path);
+        }
+        None => {
+            args.extend([
+                "--header".to_string(),
+                "Content-Type: application/json".to_string(),
+                "--data-binary".to_string(),
+                "@-".to_string(),
+            ]);
+        }
+    }
+    args.push(url.to_string());
+    let result = run_curl(&args, stdin_body.as_deref()).await;
+    if let Some(path) = upload {
+        let _ = std::fs::remove_file(path);
+    }
+    result
+}
+
+/// A private file for the card, removed after the request.
+fn temp_png_path() -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNT: AtomicU64 = AtomicU64::new(0);
+    let stamp = jiff::Timestamp::now().as_nanosecond();
+    let count = COUNT.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!(
+        "ferrite-alert-{}-{stamp}-{count}.png",
+        std::process::id()
+    ))
+}
+
+/// Run `curl` with these arguments, writing `body` to its stdin when there is
+/// one.
+async fn run_curl(args: &[String], body: Option<&str>) -> Result<(), String> {
     let mut child = tokio::process::Command::new("curl")
-        .args([
-            "--fail",
-            "--silent",
-            "--show-error",
-            "--max-time",
-            "10",
-            "--header",
-            "Content-Type: application/json",
-            "--data-binary",
-            "@-",
-            url,
-        ])
-        .stdin(Stdio::piped())
+        .args(args)
+        .stdin(if body.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .kill_on_drop(true)
         .spawn()
         .map_err(|error| format!("`curl` is needed to send it: {error}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
+    if let (Some(text), Some(mut stdin)) = (body, child.stdin.take()) {
         // Closing stdin tells curl the body is complete.
-        if let Err(error) = stdin.write_all(body.as_bytes()).await {
+        if let Err(error) = stdin.write_all(text.as_bytes()).await {
             return Err(format!("cannot write the request body: {error}"));
         }
         drop(stdin);
@@ -639,26 +631,6 @@ mod tests {
     }
 
     #[test]
-    fn the_style_comes_from_the_settings() {
-        let set = config(
-            r##"{
-                "alert:embed:title": "🚨 {app} {event}",
-                "alert:embed:footer": "",
-                "alert:embed:fields": "app, code",
-                "alert:embed:color:error": "#00ff00",
-                "alert:embed:thumbnail": " https://example.test/a.png "
-            }"##,
-        );
-        let style = EmbedStyle::from_config(&set);
-        assert_eq!(style.title, "🚨 {app} {event}");
-        assert_eq!(style.footer, "");
-        assert_eq!(style.fields, vec!["app", "code"]);
-        assert_eq!(style.error_color, 0x00_FF_00);
-        assert_eq!(style.restart_color, DEFAULT_RESTART_COLOR);
-        assert_eq!(style.thumbnail, "https://example.test/a.png");
-    }
-
-    #[test]
     fn placeholders_are_filled_and_unknown_ones_stay() {
         let mut sample = alert("error");
         sample.code = Some(7);
@@ -682,8 +654,9 @@ mod tests {
             title: "{app} failed".into(),
             description: String::new(),
             footer: String::new(),
-            fields: vec!["app".into()],
+            fields: vec![EmbedField::App],
             thumbnail: String::new(),
+            image: EmbedImage::None,
             ..EmbedStyle::default()
         };
         let body = embed(&alert("error"), &style);
@@ -693,6 +666,7 @@ mod tests {
         assert!(embed.get("description").is_none());
         assert!(embed.get("footer").is_none());
         assert!(embed.get("thumbnail").is_none());
+        assert!(embed.get("image").is_none());
     }
 
     #[test]
@@ -703,6 +677,100 @@ mod tests {
         };
         let body = embed(&alert("error"), &style);
         assert_eq!(body["embeds"][0]["color"], 0x12_34_56);
+    }
+
+    #[test]
+    fn the_header_and_the_links_come_from_the_settings() {
+        let set = config(
+            r#"{
+                "alert:embed:author": "Ferrite on {host}",
+                "alert:embed:author:icon": "https://example.test/i.png",
+                "alert:embed:author:url": "https://example.test/apps/{app}",
+                "alert:embed:url": "https://example.test/apps/{app}",
+                "alert:embed:footer:icon": "https://example.test/f.png"
+            }"#,
+        );
+        let style = EmbedStyle::from_config(&set);
+        let body = embed(&alert("error"), &style);
+        let embed = &body["embeds"][0];
+        let author = embed["author"]["name"].as_str().unwrap();
+        assert!(author.starts_with("Ferrite on "), "{author}");
+        assert!(!author.contains('{'), "the placeholder is filled: {author}");
+        assert_eq!(embed["author"]["icon_url"], "https://example.test/i.png");
+        assert_eq!(
+            embed["author"]["url"],
+            "https://example.test/apps/api",
+            "placeholders work in a link"
+        );
+        assert_eq!(embed["url"], "https://example.test/apps/api");
+        assert_eq!(embed["footer"]["icon_url"], "https://example.test/f.png");
+        assert_eq!(embed["footer"]["text"], "Ferrite");
+    }
+
+    #[test]
+    fn a_field_of_your_own_takes_a_label_and_a_template() {
+        let set = config(r#"{"alert:embed:fields": "app, event; Message={message}; Exit = {code}"}"#);
+        let style = EmbedStyle::from_config(&set);
+        let mut sample = alert("error");
+        sample.message = "Gave up after 16 restarts, so the app stays down until you start it".into();
+        let body = embed(&sample, &style);
+        let listed = body["embeds"][0]["fields"].as_array().unwrap();
+        assert_eq!(listed.len(), 4);
+        assert_eq!(listed[2]["name"], "Message");
+        assert_eq!(listed[2]["value"], sample.message);
+        assert_eq!(listed[3]["value"], "1");
+        // A short value sits inline, a long one gets its own line.
+        assert_eq!(listed[3]["inline"], true);
+        assert_eq!(listed[2]["inline"], false);
+    }
+
+    #[test]
+    fn the_image_mode_is_off_card_or_a_url() {
+        let style = EmbedStyle::default();
+        let body = embed(&alert("error"), &style);
+        assert_eq!(body["embeds"][0]["image"]["url"], ATTACHMENT);
+
+        let set = config(r#"{"alert:embed:image": "https://example.test/a.png"}"#);
+        let body = embed(&alert("error"), &EmbedStyle::from_config(&set));
+        assert_eq!(
+            body["embeds"][0]["image"]["url"],
+            "https://example.test/a.png"
+        );
+    }
+
+    #[test]
+    fn the_time_and_the_card_style_come_from_the_settings() {
+        let set = config(
+            r##"{
+                "alert:embed:timestamp": "false",
+                "alert:embed:card:size": "800x300",
+                "alert:embed:card:background": "#101014",
+                "alert:embed:card:accent": "0x22cc88"
+            }"##,
+        );
+        let style = EmbedStyle::from_config(&set);
+        assert!(!style.timestamp);
+        assert_eq!(style.card_size, (800, 300));
+        assert_eq!(style.card_background, 0x10_10_14);
+        assert_eq!(style.card_accent, Some(0x22_CC_88));
+        assert!(embed(&alert("error"), &style)["embeds"][0]
+            .get("timestamp")
+            .is_none());
+    }
+
+    #[test]
+    fn the_card_is_a_png_and_only_for_the_card_mode() {
+        let style = EmbedStyle::default();
+        let png = card_png(&alert("restart"), &style).expect("png");
+        assert_eq!(&png[1..4], b"PNG");
+        assert!(card_png(
+            &alert("restart"),
+            &EmbedStyle {
+                image: EmbedImage::None,
+                ..EmbedStyle::default()
+            }
+        )
+        .is_none());
     }
 
     #[test]
@@ -726,17 +794,17 @@ mod tests {
     }
 
     #[test]
-    fn colour_text_takes_a_hash_and_falls_back() {
-        assert_eq!(parse_color("#112233", 0), 0x11_22_33);
-        assert_eq!(parse_color("112233", 0), 0x11_22_33);
-        assert_eq!(parse_color("0x112233", 0), 0x11_22_33);
-        assert_eq!(parse_color("nope", 5), 5);
-        assert_eq!(parse_color("#12345", 5), 5);
+    fn a_card_file_name_matches_the_attachment_link() {
+        let path = temp_png_path();
+        let name = path.file_name().unwrap().to_string_lossy();
+        assert!(name.starts_with("ferrite-alert-"), "{name}");
+        assert!(name.ends_with(".png"), "{name}");
+        assert_ne!(temp_png_path(), temp_png_path());
     }
 
     #[tokio::test]
     async fn a_webhook_without_a_scheme_is_refused() {
-        let error = post_webhook("discord.com/api/webhooks/1/a", "{}".into())
+        let error = post_webhook("discord.com/api/webhooks/1/a", "{}".into(), None)
             .await
             .unwrap_err();
         assert!(error.contains("https://"), "{error}");

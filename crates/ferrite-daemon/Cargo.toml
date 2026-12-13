@@ -14,6 +14,7 @@ path = "src/bin/fe_daemon.rs"
 
 [dependencies]
 ferrite-proto = { path = "../ferrite-proto" }
+ferrite-card = { path = "../ferrite-card" }
 ferrite-assets = { path = "../ferrite-assets" }
 ferrite-api = { path = "../ferrite-api" }
 tokio = { workspace = true }

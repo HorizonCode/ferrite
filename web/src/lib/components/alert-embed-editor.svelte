@@ -2,13 +2,15 @@
   import { LoaderCircle, RotateCcw } from "@lucide/svelte";
 
   import {
+    BUILTINS,
     DEFAULT_STYLE,
-    FIELD_LABELS,
     PLACEHOLDERS,
+    parseFields,
     readStyle,
     renderEmbed,
     styleSettings,
     type EmbedStyle,
+    type ImageMode,
   } from "$lib/alert-embed";
   import { api } from "$lib/api";
   import Button from "$lib/components/ui/button/button.svelte";
@@ -39,27 +41,64 @@
     { id: "health-failed", label: "Health" },
   ];
 
-  const TITLE_HINT = "{app} · {event}";
-  const DESCRIPTION_HINT = "{message}";
+  const IMAGE_MODES: { id: ImageMode; label: string }[] = [
+    { id: "off", label: "Off" },
+    { id: "card", label: "Card" },
+    { id: "url", label: "URL" },
+  ];
 
   function sampleFor(event: string) {
     return SAMPLES[event] ?? { code: 1, message: "" };
   }
 
-  let style = $state<EmbedStyle>({ ...DEFAULT_STYLE, fields: [...DEFAULT_STYLE.fields] });
+  function freshStyle(): EmbedStyle {
+    return {
+      ...DEFAULT_STYLE,
+      builtins: [...DEFAULT_STYLE.builtins],
+      custom: [],
+    };
+  }
+
+  let style = $state<EmbedStyle>(freshStyle());
+  let customText = $state("");
   let previewEvent = $state("error");
+  let cardUrl = $state("");
   let saving = $state(false);
   let error = $state("");
   // The last settings load the editor copied; plain, so it cannot loop.
   let applied = -1;
+
+  function copyFrom(values: Record<string, string>) {
+    style = readStyle(values);
+    customText = style.custom.map((field) => `${field.label} = ${field.value}`).join("\n");
+  }
 
   // The dialog reloads the settings after a save. Follow that load, but leave
   // the edits alone while the user types.
   $effect(() => {
     if (revision !== applied) {
       applied = revision;
-      style = readStyle(values);
+      copyFrom(values);
     }
+  });
+
+  // The daemon draws the card, so the preview is the picture Discord gets.
+  // Wait for a pause in the edits: a colour picker sends many changes.
+  $effect(() => {
+    if (style.imageMode !== "card") return;
+    const query = {
+      event: previewEvent,
+      name: "api",
+      message: sampleFor(previewEvent).message,
+      size: style.cardSize,
+      bg: style.cardBackground,
+      accent: style.cardAccent,
+      revision,
+    };
+    const timer = setTimeout(() => {
+      cardUrl = api.cardUrl(query);
+    }, 150);
+    return () => clearTimeout(timer);
   });
 
   const time = new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -79,15 +118,16 @@
   );
 
   function toggle(id: string, on: boolean) {
-    const order = ["app", "event", "code", "host"];
-    const next = style.fields.filter((field) => field !== id);
-    if (on) next.push(id);
+    const order = BUILTINS.map((field) => field.id) as string[];
+    const next = style.builtins.filter((field) => field !== id);
+    if (on) next.push(id as (typeof BUILTINS)[number]["id"]);
     next.sort((a, b) => order.indexOf(a) - order.indexOf(b));
-    style.fields = next;
+    style.builtins = next;
   }
 
   function reset() {
-    style = { ...DEFAULT_STYLE, fields: [...DEFAULT_STYLE.fields] };
+    style = freshStyle();
+    customText = "";
     error = "";
   }
 
@@ -111,74 +151,239 @@
 
 <div class="space-y-3">
   <div class="grid gap-3 md:grid-cols-[23rem_minmax(0,1fr)]">
-    <div class="space-y-2">
-      <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-title">
-        <span class="font-semibold text-[var(--ink)]">Title</span>
-        <input
-          id="embed-title"
-          class="text-input w-full font-mono"
-          bind:value={style.title}
-          placeholder={TITLE_HINT}
-          spellcheck="false"
-        />
-      </label>
-
-      <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-description">
-        <span class="font-semibold text-[var(--ink)]">Description</span>
-        <Textarea
-          id="embed-description"
-          rows={2}
-          class="text-xs"
-          bind:value={style.description}
-          placeholder={DESCRIPTION_HINT}
-          spellcheck="false"
-        />
-      </label>
-
-      <div class="grid gap-2 sm:grid-cols-2">
-        <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-footer">
-          <span class="font-semibold text-[var(--ink)]">Footer</span>
+    <div class="max-h-[58vh] space-y-3 overflow-y-auto pr-1">
+      <section class="space-y-1.5">
+        <p class="text-[10px] font-semibold uppercase tracking-wide text-[var(--muted)]">Header</p>
+        <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-author">
+          <span class="text-[var(--ink)]">Small text above the title</span>
           <input
-            id="embed-footer"
+            id="embed-author"
             class="text-input w-full font-mono"
-            bind:value={style.footer}
-            placeholder="Ferrite"
+            bind:value={style.author}
+            placeholder={"Ferrite on {host}"}
             spellcheck="false"
           />
         </label>
-        <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-thumbnail">
-          <span class="font-semibold text-[var(--ink)]">Thumbnail URL</span>
+        <div class="grid gap-1.5 sm:grid-cols-2">
+          <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-author-icon">
+            <span class="text-[var(--ink)]">Icon URL</span>
+            <input
+              id="embed-author-icon"
+              class="text-input w-full font-mono"
+              bind:value={style.authorIcon}
+              placeholder="https://…"
+              spellcheck="false"
+            />
+          </label>
+          <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-author-url">
+            <span class="text-[var(--ink)]">Link</span>
+            <input
+              id="embed-author-url"
+              class="text-input w-full font-mono"
+              bind:value={style.authorUrl}
+              placeholder="https://…"
+              spellcheck="false"
+            />
+          </label>
+        </div>
+      </section>
+
+      <section class="space-y-1.5 border-t border-[var(--line)] pt-2">
+        <p class="text-[10px] font-semibold uppercase tracking-wide text-[var(--muted)]">Text</p>
+        <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-title">
+          <span class="text-[var(--ink)]">Title</span>
           <input
-            id="embed-thumbnail"
+            id="embed-title"
             class="text-input w-full font-mono"
-            bind:value={style.thumbnail}
-            placeholder="https://example.test/logo.png"
+            bind:value={style.title}
+            placeholder={"{app} · {event}"}
             spellcheck="false"
           />
         </label>
-      </div>
+        <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-title-url">
+          <span class="text-[var(--ink)]">Title link</span>
+          <input
+            id="embed-title-url"
+            class="text-input w-full font-mono"
+            bind:value={style.titleUrl}
+            placeholder="https://…"
+            spellcheck="false"
+          />
+        </label>
+        <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-description">
+          <span class="text-[var(--ink)]">Description</span>
+          <Textarea
+            id="embed-description"
+            rows={2}
+            class="text-xs"
+            bind:value={style.description}
+            placeholder={"{message}"}
+            spellcheck="false"
+          />
+        </label>
+      </section>
 
-      <div class="space-y-1 text-[11px] text-[var(--muted)]">
-        <span class="font-semibold text-[var(--ink)]">Fields</span>
-        <div class="flex flex-wrap gap-1">
-          {#each FIELD_LABELS as field (field.id)}
+      <section class="space-y-1.5 border-t border-[var(--line)] pt-2">
+        <p class="text-[10px] font-semibold uppercase tracking-wide text-[var(--muted)]">Fields</p>
+        <div class="flex flex-wrap gap-1 text-[11px] text-[var(--muted)]">
+          {#each BUILTINS as field (field.id)}
             <label
               class="flex cursor-pointer items-center gap-1 rounded-md border border-[var(--line)] px-2 py-1"
             >
               <input
                 type="checkbox"
                 class="h-3 w-3"
-                checked={style.fields.includes(field.id)}
+                checked={style.builtins.includes(field.id)}
                 onchange={(event) => toggle(field.id, event.currentTarget.checked)}
               />
               <span>{field.label}</span>
             </label>
           {/each}
         </div>
-      </div>
+        <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-custom">
+          <span class="text-[var(--ink)]">Fields of your own, one per line</span>
+          <Textarea
+            id="embed-custom"
+            rows={2}
+            class="font-mono text-xs"
+            value={customText}
+            placeholder={"Host = {host}"}
+            spellcheck="false"
+            oninput={(event) => {
+              customText = event.currentTarget.value;
+              style.custom = parseFields(customText).custom;
+            }}
+          />
+          <span>Write <code>Label = value</code>. Placeholders work here too.</span>
+        </label>
+      </section>
 
-      <div class="space-y-1 text-[11px] text-[var(--muted)]">
-        <span class="font-semibold text-[var(--ink)]">Colours</span>
+      <section class="space-y-1.5 border-t border-[var(--line)] pt-2">
+        <p class="text-[10px] font-semibold uppercase tracking-wide text-[var(--muted)]">Pictures</p>
+        <div class="flex gap-1">
+          {#each IMAGE_MODES as mode (mode.id)}
+            <button
+              type="button"
+              class="flex-1 rounded-md border border-[var(--line)] px-2 py-1 text-[11px] font-semibold"
+              class:bg-[var(--accent-soft)]={style.imageMode === mode.id}
+              class:text-[var(--ink)]={style.imageMode === mode.id}
+              class:text-[var(--muted)]={style.imageMode !== mode.id}
+              aria-pressed={style.imageMode === mode.id}
+              onclick={() => (style.imageMode = mode.id)}
+            >
+              {mode.label}
+            </button>
+          {/each}
+        </div>
+        <p class="text-[10px] leading-snug text-[var(--muted)]">
+          Card draws a PNG for each alert and sends it with the message. URL shows a picture you
+          host.
+        </p>
+        {#if style.imageMode === "url"}
+          <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-image">
+            <span class="text-[var(--ink)]">Image URL</span>
+            <input
+              id="embed-image"
+              class="text-input w-full font-mono"
+              bind:value={style.imageUrl}
+              placeholder="https://…"
+              spellcheck="false"
+            />
+          </label>
+        {/if}
+        <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-thumbnail">
+          <span class="text-[var(--ink)]">Thumbnail URL</span>
+          <input
+            id="embed-thumbnail"
+            class="text-input w-full font-mono"
+            bind:value={style.thumbnail}
+            placeholder="https://…"
+            spellcheck="false"
+          />
+        </label>
+        {#if style.imageMode === "card"}
+          <div class="grid gap-1.5 sm:grid-cols-2">
+            <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-card-size">
+              <span class="text-[var(--ink)]">Card size</span>
+              <input
+                id="embed-card-size"
+                class="text-input w-full font-mono"
+                bind:value={style.cardSize}
+                placeholder="1200x400"
+                spellcheck="false"
+              />
+            </label>
+            <div class="grid grid-cols-2 gap-1.5">
+              <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-card-bg">
+                <span class="text-[var(--ink)]">Back</span>
+                <input
+                  id="embed-card-bg"
+                  type="color"
+                  class="h-6 w-full cursor-pointer rounded border border-[var(--line)] bg-transparent p-0"
+                  bind:value={style.cardBackground}
+                  aria-label="Card background colour"
+                />
+              </label>
+              <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-card-accent">
+                <span class="text-[var(--ink)]">Accent</span>
+                <input
+                  id="embed-card-accent"
+                  type="color"
+                  class="h-6 w-full cursor-pointer rounded border border-[var(--line)] bg-transparent p-0"
+                  value={style.cardAccent || style.errorColor}
+                  oninput={(event) => (style.cardAccent = event.currentTarget.value)}
+                  aria-label="Card accent colour"
+                />
+              </label>
+            </div>
+          </div>
+          <label class="flex cursor-pointer items-center gap-1 text-[10px] text-[var(--muted)]">
+            <input
+              type="checkbox"
+              class="h-3 w-3"
+              checked={!style.cardAccent}
+              onchange={(event) => {
+                if (event.currentTarget.checked) style.cardAccent = "";
+                else style.cardAccent = style.errorColor;
+              }}
+            />
+            <span>Accent follows the event colour</span>
+          </label>
+        {/if}
+      </section>
+
+      <section class="space-y-1.5 border-t border-[var(--line)] pt-2">
+        <p class="text-[10px] font-semibold uppercase tracking-wide text-[var(--muted)]">Footer</p>
+        <div class="grid gap-1.5 sm:grid-cols-2">
+          <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-footer">
+            <span class="text-[var(--ink)]">Text</span>
+            <input
+              id="embed-footer"
+              class="text-input w-full font-mono"
+              bind:value={style.footer}
+              placeholder="Ferrite"
+              spellcheck="false"
+            />
+          </label>
+          <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-footer-icon">
+            <span class="text-[var(--ink)]">Icon URL</span>
+            <input
+              id="embed-footer-icon"
+              class="text-input w-full font-mono"
+              bind:value={style.footerIcon}
+              placeholder="https://…"
+              spellcheck="false"
+            />
+          </label>
+        </div>
+        <label class="flex cursor-pointer items-center gap-1 text-[11px] text-[var(--muted)]">
+          <input type="checkbox" class="h-3 w-3" bind:checked={style.timestamp} />
+          <span>Show the time</span>
+        </label>
+      </section>
+
+      <section class="space-y-1 border-t border-[var(--line)] pt-2">
+        <p class="text-[10px] font-semibold uppercase tracking-wide text-[var(--muted)]">Colours</p>
         <div class="grid gap-1">
           <label class="flex items-center gap-2 rounded-md border border-[var(--line)] px-2 py-1">
             <input
@@ -211,7 +416,7 @@
             <span class="ml-auto font-mono text-[10px] uppercase">{style.otherColor}</span>
           </label>
         </div>
-      </div>
+      </section>
 
       <p class="text-[10px] leading-snug text-[var(--muted)]">
         Placeholders: {PLACEHOLDERS.join(" ")}. An unknown placeholder stays as typed. An empty
@@ -253,10 +458,26 @@
         <div class="mt-1.5 flex">
           <div class="w-1 shrink-0 rounded-l" style:background={preview.color}></div>
           <div class="min-w-0 flex-1 space-y-1.5 rounded-r bg-[#2b2d31] p-2.5">
+            {#if preview.author}
+              <div class="flex items-center gap-1">
+                {#if preview.authorIcon}
+                  <img class="h-4 w-4 rounded-full object-cover" src={preview.authorIcon} alt="" />
+                {/if}
+                <p class="break-words text-[10px] font-semibold text-[#f2f3f5]">
+                  {preview.author}
+                </p>
+              </div>
+            {/if}
             <div class="flex gap-2">
               <div class="min-w-0 flex-1 space-y-1">
                 {#if preview.title}
-                  <p class="break-words text-xs font-semibold text-[#f2f3f5]">{preview.title}</p>
+                  <p
+                    class="break-words text-xs font-semibold"
+                    class:text-[#00a8fc]={preview.titleUrl}
+                    class:text-[#f2f3f5]={!preview.titleUrl}
+                  >
+                    {preview.title}
+                  </p>
                 {/if}
                 {#if preview.description}
                   <p class="whitespace-pre-wrap break-words text-[11px] leading-snug text-[#dbdee1]">
@@ -272,27 +493,51 @@
                 />
               {/if}
             </div>
+            {#if preview.imageUrl}
+              <img class="w-full rounded object-cover" src={preview.imageUrl} alt="" />
+            {/if}
+            {#if preview.card}
+              {#if cardUrl}
+                <img class="w-full rounded" src={cardUrl} alt="Alert card" />
+              {:else}
+                <div class="h-20 w-full animate-pulse rounded bg-[#232428]"></div>
+              {/if}
+            {/if}
             {#if preview.fields.length > 0}
-              <div class="grid grid-cols-2 gap-x-2 gap-y-1">
-                {#each preview.fields as field (field.label)}
-                  <div class="min-w-0">
+              <div class="grid grid-cols-3 gap-x-2 gap-y-1">
+                {#each preview.fields as field, index (index)}
+                  <div class="min-w-0" class:col-span-3={!field.inline}>
                     <p class="text-[9px] font-semibold uppercase tracking-wide text-[#b5bac1]">
                       {field.label}
                     </p>
-                    <p class="break-words text-[11px] text-[#dbdee1]">{field.value}</p>
+                    <p class="whitespace-pre-wrap break-words text-[11px] text-[#dbdee1]">
+                      {field.value}
+                    </p>
                   </div>
                 {/each}
               </div>
             {/if}
-            {#if preview.footer}
-              <p class="border-t border-[#3f4147] pt-1 text-[9px] text-[#949ba4]">
-                {preview.footer}
-              </p>
+            {#if preview.footer || preview.timestamp}
+              <div class="flex items-center gap-1 border-t border-[#3f4147] pt-1">
+                {#if preview.footerIcon}
+                  <img class="h-3 w-3 rounded-full object-cover" src={preview.footerIcon} alt="" />
+                {/if}
+                {#if preview.footer}
+                  <span class="text-[9px] text-[#949ba4]">{preview.footer}</span>
+                {/if}
+                {#if preview.timestamp}
+                  <span class="text-[9px] text-[#949ba4]">
+                    {preview.footer ? "•" : ""} Today at {time}
+                  </span>
+                {/if}
+              </div>
             {/if}
           </div>
         </div>
       </div>
-      <p class="text-[10px] text-[var(--muted)]">Sample data: app api, host web-01.</p>
+      <p class="text-[10px] text-[var(--muted)]">
+        Sample data: app api, host web-01. The card is a real picture from the daemon.
+      </p>
     </div>
   </div>
 

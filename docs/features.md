@@ -330,14 +330,24 @@ it and keeps the process list.
 | `alert:command` | empty | Shell command to run on an event |
 | `alert:events` | `error,restart,memory-restart,health-failed` | Events that alert |
 | `alert:discord` | empty | Discord webhook URL that receives an embed |
+| `alert:embed:author` | empty | Small line above the title |
+| `alert:embed:author:icon` | empty | Icon URL of that line |
+| `alert:embed:author:url` | empty | Link of that line |
 | `alert:embed:title` | `{app} · {event}` | Embed title template |
+| `alert:embed:url` | empty | Link the title opens |
 | `alert:embed:description` | `{message}` | Embed description template |
-| `alert:embed:footer` | `Ferrite` | Embed footer text |
-| `alert:embed:fields` | `app,event,code,host` | Embed fields, in order |
+| `alert:embed:fields` | `app,event,code,host` | Embed fields: names, or `Label=value` entries |
 | `alert:embed:thumbnail` | empty | Embed thumbnail URL |
+| `alert:embed:image` | `card` | `card`, `off`, or an image URL |
+| `alert:embed:timestamp` | `true` | Show the time under the embed |
+| `alert:embed:footer` | `Ferrite` | Embed footer text |
+| `alert:embed:footer:icon` | empty | Icon URL of the footer |
 | `alert:embed:color:error` | `E5484D` | Colour for `error` and `health-failed` |
 | `alert:embed:color:restart` | `F5A524` | Colour for `restart` and `memory-restart` |
 | `alert:embed:color:other` | `5B8DEF` | Colour for other events |
+| `alert:embed:card:size` | `1200x400` | Size of the drawn card |
+| `alert:embed:card:background` | `171A21` | Card background colour |
+| `alert:embed:card:accent` | empty | Card accent; empty follows the event colour |
 
 ## Secrets
 
@@ -382,14 +392,27 @@ fe set alert:events error,restart,memory-restart,health-failed
 - The embed design is yours to change with the `alert:embed:*` settings. The
   dashboard shows an editor with a live preview in Settings → Alerts.
   `{app}`, `{event}`, `{code}`, `{message}`, `{host}`, `{id}` and `{time}` are
-  replaced in the title, the description, the footer and the thumbnail URL. An
-  unknown placeholder stays as typed, and a value the event does not have
-  becomes empty. An empty title, description or footer is left out. The colours
-  take `#e5484d`, `e5484d` or `0xe5484d`; anything else keeps the default. The
-  thumbnail needs an `http://` or `https://` URL, or it is left out. The daemon
-  reads the design for each alert, so a change applies at once. An empty value
-  turns the part off, as `fe set alert:embed:title ''` stores an empty title.
-  `fe unset` removes a key and brings back its default.
+  replaced in the author line, the title, the description, the footer, your own
+  fields and the link and picture URLs. An unknown placeholder stays as typed,
+  and a value the event does not have becomes empty. An empty title,
+  description, footer or author line is left out. The colours take `#e5484d`,
+  `e5484d` or `0xe5484d`; anything else keeps the default. A link or a picture
+  needs an `http://` or `https://` URL, or it is left out. The daemon reads the
+  design for each alert, so a change applies at once. An empty value turns the
+  part off, as `fe set alert:embed:title ''` stores an empty title. `fe unset`
+  removes a key and brings back its default.
+- `alert:embed:fields` takes the four names `app`, `event`, `code` and `host` in
+  a comma list. Add fields of your own as `Label=value` entries, separated by
+  `;`. A value over 60 characters gets its own line, as Discord wraps it: `fe set alert:embed:fields
+  'app,event;Message={message};Exit={code}'`.
+- With `alert:embed:image card` (the default), the daemon draws a PNG card for
+  each alert on a small canvas (`tiny-skia`) and sends it with the message. The
+  card shows the event, the app name, the message, the host and the time. It
+  takes the event colour, or `alert:embed:card:accent` when that is set. Set
+  `alert:embed:image off` to send no picture, or give it an `https://` URL to
+  show a picture you host. The card holds ASCII text only: a character outside
+  ASCII leaves a gap. The dashboard shows the same picture as the preview, from
+  `GET /api/alert/card.png`.
 - `error` means the app gave up after `max_restarts`. `restart` means Ferrite
   restarts it after a crash. `memory-restart` means `max_memory_restart` fired.
   `health-failed` means a health check failed `retries` times.

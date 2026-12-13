@@ -29,6 +29,7 @@
 //!   GET  /api/ports                  ports each app declares, with a probe
 //!   GET  /api/doctor                 the checks of `fe doctor`
 //!   GET  /api/logs/:id/search        search the log files of one app
+//!   GET  /api/alert/card.png         the alert card, as the embed shows it
 //!
 //! `/processes...` and `/logs/:id` remain as aliases for older clients. Static
 //! assets are embedded in the binary by `ferrite-assets`; requests without a
@@ -801,6 +802,63 @@ async fn handle(mut stream: TcpStream, token: Option<String>) -> Result<()> {
             "no-store",
         )
         .await;
+    }
+
+    if api_path == "/alert/card.png" && info.method == "GET" {
+        // The dashboard shows the picture Discord receives. Sample data stands
+        // in for an app, so the card looks like a real alert.
+        let event = query_param(&info.query, "event")
+            .filter(|event| !event.trim().is_empty())
+            .unwrap_or_else(|| "error".to_string());
+        let name = query_param(&info.query, "name")
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| "api".to_string());
+        let message = query_param(&info.query, "message").unwrap_or_default();
+        // The editor sends the values it is editing, so the picture follows a
+        // colour or a size before the design is saved.
+        let size = query_param(&info.query, "size");
+        let background = query_param(&info.query, "bg");
+        let accent = query_param(&info.query, "accent");
+        let png = tokio::task::spawn_blocking(move || {
+            let paths = Paths::new();
+            let config = GlobalConfig::load(&paths.config_file());
+            let mut style = ferrite_card::EmbedStyle::from_config(&config);
+            if let Some(size) = size {
+                style.card_size = ferrite_card::card::parse_size(&size);
+            }
+            if let Some(background) = background {
+                style.card_background =
+                    ferrite_card::parse_color(&background, style.card_background);
+            }
+            if let Some(accent) = accent {
+                style.card_accent = if accent.trim().is_empty() {
+                    None
+                } else {
+                    Some(ferrite_card::parse_color(&accent, 0))
+                };
+            }
+            let seconds = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_secs() % 86_400)
+                .unwrap_or(0);
+            let clock = format!("{:02}:{:02}", seconds / 3600, (seconds % 3600) / 60);
+            ferrite_card::picture(
+                &style,
+                &event,
+                &name,
+                &message,
+                &format!("web-01 / {clock} UTC"),
+            )
+        })
+        .await
+        .ok()
+        .flatten();
+        return match png {
+            Some(png) => respond(&mut stream, 200, "image/png", png, "no-store").await,
+            None => {
+                respond_error(&mut stream, 503, "cannot draw the card".to_string()).await
+            }
+        };
     }
 
     if api_path == "/setup" && info.method == "GET" {
@@ -1737,6 +1795,32 @@ mod tests {
         let mut body = Vec::new();
         stream.read_to_end(&mut body).await.expect("read");
         String::from_utf8_lossy(&body).to_string()
+    }
+
+    #[tokio::test]
+    async fn the_alert_card_route_serves_a_png() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = serve_listener(listener, Some("test-token".to_string())).await;
+        });
+
+        let denied = http_get(addr, "/api/alert/card.png", None).await;
+        assert!(denied.starts_with("HTTP/1.1 401"), "{denied}");
+
+        let mut stream = TcpStream::connect(addr).await.expect("connect");
+        let request = "GET /api/alert/card.png?token=test-token&event=restart HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        stream.write_all(request.as_bytes()).await.expect("write");
+        let mut body = Vec::new();
+        stream.read_to_end(&mut body).await.expect("read");
+        let head_end = body
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .expect("headers");
+        let head = String::from_utf8_lossy(&body[..head_end]).to_string();
+        assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+        assert!(head.contains("image/png"), "{head}");
+        assert_eq!(&body[head_end + 4..head_end + 8], b"\x89PNG");
     }
 
     #[tokio::test]

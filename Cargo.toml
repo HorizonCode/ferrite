@@ -3,6 +3,7 @@ resolver = "2"
 members = [
   "crates/ferrite-proto",
   "crates/ferrite-assets",
+  "crates/ferrite-card",
   "crates/ferrite-daemon",
   "crates/ferrite-api",
   "crates/ferrite-cli",
@@ -27,6 +28,8 @@ libc = "0.2.191"
 anyhow = "1.0.105"
 thiserror = "2.0.21"
 jiff = "1"
+tiny-skia = "0.12.0"
+font8x8 = "0.3.1"
 getrandom = "0.3"
 clap = { version = "4.6.10", features = ["derive", "env", "wrap_help"] }
 clap_complete = "4.6.12"

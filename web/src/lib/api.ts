@@ -360,6 +360,30 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ name }),
     }),
+  /** The card picture Discord receives, drawn from the alert design. */
+  cardUrl(query: {
+    event: string;
+    name?: string;
+    message?: string;
+    size?: string;
+    bg?: string;
+    accent?: string;
+    revision?: number;
+  }): string {
+    const params = new URLSearchParams();
+    params.set("event", query.event);
+    if (query.name) params.set("name", query.name);
+    if (query.message) params.set("message", query.message);
+    if (query.size) params.set("size", query.size);
+    if (query.bg) params.set("bg", query.bg);
+    // An empty accent means the colour of the event, which the daemon decides.
+    if (query.accent !== undefined) params.set("accent", query.accent);
+    if (query.revision !== undefined) params.set("v", String(query.revision));
+    // An `img` cannot send a header, so the token goes in the query.
+    const token = getToken();
+    if (token) params.set("token", token);
+    return `/api/alert/card.png?${params.toString()}`;
+  },
   config: () => request<ConfigSnapshot>("/api/config"),
   setConfig: (key: string, value: string) =>
     request<ConfigWrite>("/api/config", {

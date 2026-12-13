@@ -1215,9 +1215,29 @@ pub const SETTINGS: &[Setting] = &[
         description: "Discord webhook URL; posts an embed per alert",
     },
     Setting {
+        key: "alert:embed:author",
+        default: "",
+        description: "small line above the embed title",
+    },
+    Setting {
+        key: "alert:embed:author:icon",
+        default: "",
+        description: "icon URL of the author line",
+    },
+    Setting {
+        key: "alert:embed:author:url",
+        default: "",
+        description: "link of the author line",
+    },
+    Setting {
         key: "alert:embed:title",
         default: "{app} · {event}",
         description: "Discord embed title template",
+    },
+    Setting {
+        key: "alert:embed:url",
+        default: "",
+        description: "link the embed title opens",
     },
     Setting {
         key: "alert:embed:description",
@@ -1232,12 +1252,42 @@ pub const SETTINGS: &[Setting] = &[
     Setting {
         key: "alert:embed:fields",
         default: "app,event,code,host",
-        description: "Discord embed fields, in order",
+        description: "embed fields: names, or `Label=value` entries",
     },
     Setting {
         key: "alert:embed:thumbnail",
         default: "",
         description: "Discord embed thumbnail URL",
+    },
+    Setting {
+        key: "alert:embed:image",
+        default: "card",
+        description: "card, off or an image URL",
+    },
+    Setting {
+        key: "alert:embed:timestamp",
+        default: "true",
+        description: "show the time under the embed",
+    },
+    Setting {
+        key: "alert:embed:footer:icon",
+        default: "",
+        description: "icon URL of the footer",
+    },
+    Setting {
+        key: "alert:embed:card:size",
+        default: "1200x400",
+        description: "size of the drawn card",
+    },
+    Setting {
+        key: "alert:embed:card:background",
+        default: "171A21",
+        description: "background colour of the card",
+    },
+    Setting {
+        key: "alert:embed:card:accent",
+        default: "",
+        description: "card accent colour; empty uses the event colour",
     },
     Setting {
         key: "alert:embed:color:error",
