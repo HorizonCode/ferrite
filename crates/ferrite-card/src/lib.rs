@@ -136,12 +136,9 @@ impl EmbedStyle {
                 "alert:embed:card:background",
                 card::DEFAULT_BACKGROUND,
             ),
-            card_accent: match config.lookup("alert:embed:card:accent") {
-                Some(value) if !value.trim().is_empty() => {
-                    Some(parse_color(&value, defaults.error_color))
-                }
-                _ => None,
-            },
+            card_accent: config
+                .lookup("alert:embed:card:accent")
+                .and_then(|value| parse_color_value(&value)),
         }
     }
 }
@@ -220,15 +217,21 @@ fn color(config: &GlobalConfig, key: &str, fallback: u32) -> u32 {
 /// `#e5484d`, `e5484d` and `0xe5484d` all work. Anything else keeps the
 /// default, so one bad setting cannot break the alert.
 pub fn parse_color(text: &str, fallback: u32) -> u32 {
+    parse_color_value(text).unwrap_or(fallback)
+}
+
+/// The colour of a valid value, and `None` for anything else. An empty or wrong
+/// accent then follows the event colour instead of turning black.
+pub fn parse_color_value(text: &str) -> Option<u32> {
     let hex = text
         .trim()
         .trim_start_matches('#')
         .trim_start_matches("0x")
         .trim_start_matches("0X");
     if hex.len() == 6 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
-        u32::from_str_radix(hex, 16).unwrap_or(fallback)
+        u32::from_str_radix(hex, 16).ok()
     } else {
-        fallback
+        None
     }
 }
 
@@ -248,13 +251,21 @@ pub fn color_for(event: &str, style: &EmbedStyle) -> u32 {
     }
 }
 
-/// The bottom line of the card: the host, then the time.
+/// The bottom line of the card: the host, then the time. A part with no value
+/// is left out, so the line never holds a stray separator.
 pub fn meta_line(host: Option<&str>, time: &str) -> String {
     // `2026-12-13T12:04:22Z` holds the clock between these two positions.
-    let clock = time.get(11..16).unwrap_or_default();
-    match host {
-        Some(host) => format!("{host} / {clock} UTC"),
-        None => format!("{clock} UTC"),
+    let clock = time.get(11..16).unwrap_or_default().trim();
+    let stamp = if clock.is_empty() {
+        String::new()
+    } else {
+        format!("{clock} UTC")
+    };
+    let host = host.map(str::trim).filter(|host| !host.is_empty());
+    match (host, stamp.is_empty()) {
+        (Some(host), true) => host.to_string(),
+        (Some(host), false) => format!("{host} / {stamp}"),
+        (None, _) => stamp,
     }
 }
 
@@ -382,6 +393,12 @@ mod tests {
         assert!(plain.timestamp);
         assert_eq!(plain.card_size, (card::DEFAULT_WIDTH, card::DEFAULT_HEIGHT));
         assert_eq!(plain.card_accent, None);
+
+        // An empty or wrong accent follows the event colour, never black.
+        for wrong in ["", "  ", "nonsense", "#12345"] {
+            let text = serde_json::json!({ "alert:embed:card:accent": wrong }).to_string();
+            assert_eq!(EmbedStyle::from_config(&config(&text)).card_accent, None);
+        }
     }
 
     #[test]
@@ -400,7 +417,11 @@ mod tests {
             "web-01 / 12:04 UTC"
         );
         assert_eq!(meta_line(None, "2026-12-13T12:04:22Z"), "12:04 UTC");
-        assert_eq!(meta_line(Some("web-01"), "nonsense"), "web-01 /  UTC");
+        // A part with no value is left out, without a stray separator.
+        assert_eq!(meta_line(Some("web-01"), "nonsense"), "web-01");
+        assert_eq!(meta_line(Some("web-01"), ""), "web-01");
+        assert_eq!(meta_line(Some("  "), "nonsense"), "");
+        assert_eq!(meta_line(None, "nonsense"), "");
     }
 
     #[test]

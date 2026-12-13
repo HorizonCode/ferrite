@@ -831,11 +831,8 @@ async fn handle(mut stream: TcpStream, token: Option<String>) -> Result<()> {
                     ferrite_card::parse_color(&background, style.card_background);
             }
             if let Some(accent) = accent {
-                style.card_accent = if accent.trim().is_empty() {
-                    None
-                } else {
-                    Some(ferrite_card::parse_color(&accent, 0))
-                };
+                // An empty or wrong value follows the event colour, never black.
+                style.card_accent = ferrite_card::parse_color_value(&accent);
             }
             let seconds = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -855,9 +852,7 @@ async fn handle(mut stream: TcpStream, token: Option<String>) -> Result<()> {
         .flatten();
         return match png {
             Some(png) => respond(&mut stream, 200, "image/png", png, "no-store").await,
-            None => {
-                respond_error(&mut stream, 503, "cannot draw the card".to_string()).await
-            }
+            None => respond_error(&mut stream, 503, "cannot draw the card".to_string()).await,
         };
     }
 

@@ -297,6 +297,10 @@ fn fit(text: &str, max_width: f32, scale: f32) -> String {
         return text.to_string();
     }
     let keep = room.saturating_sub(2);
+    if keep == 0 {
+        // No room for the mark: cut to the room that is left.
+        return chars.into_iter().take(room).collect();
+    }
     let mut out: String = chars.into_iter().take(keep).collect();
     out.push_str("..");
     out
@@ -329,10 +333,13 @@ fn wrap(text: &str, max_width: f32, scale: f32, max_lines: usize) -> Vec<String>
             lines.push(std::mem::take(&mut line));
             continue;
         }
-        // One word is longer than a line: fill this line and carry the rest.
-        let chars: Vec<char> = word.chars().collect();
-        lines.push(chars[..room].iter().collect());
-        line = chars[room..].iter().collect();
+        // One word is longer than a line: cut it over the lines it needs, so
+        // no line is wider than the room.
+        let mut rest: Vec<char> = word.chars().collect();
+        while rest.len() > room && lines.len() < max_lines {
+            lines.push(rest.drain(..room).collect());
+        }
+        line = rest.into_iter().collect();
         index += 1;
     }
     if lines.len() < max_lines && !line.is_empty() {
@@ -344,12 +351,17 @@ fn wrap(text: &str, max_width: f32, scale: f32, max_lines: usize) -> Vec<String>
     if total > shown {
         if let Some(last) = lines.last_mut() {
             let mut chars: Vec<char> = last.chars().collect();
-            chars.truncate(room.saturating_sub(2));
-            while chars.last() == Some(&' ') {
-                chars.pop();
+            if room < 3 {
+                // No room for the mark: cut to the room that is left.
+                chars.truncate(room);
+            } else {
+                chars.truncate(room - 2);
+                while chars.last() == Some(&' ') {
+                    chars.pop();
+                }
+                chars.push('.');
+                chars.push('.');
             }
-            chars.push('.');
-            chars.push('.');
             *last = chars.into_iter().collect();
         }
     }
@@ -508,6 +520,34 @@ mod tests {
         // One long word is cut over the lines it needs.
         let cut = wrap(&"y".repeat(60), 8.0 * 2.0 * 4.0, 2.0, 2);
         assert!(cut.len() <= 2, "{cut:?}");
+    }
+
+    #[test]
+    fn a_tiny_room_is_cut_without_a_mark() {
+        // One glyph of room: the mark would not fit, so the text is cut.
+        assert!(text_width(&fit("abcdef", 8.0, 1.0), 1.0) <= 8.0);
+        let lines = wrap("abcdef ghij", 8.0, 1.0, 2);
+        assert!(lines.len() <= 2, "{lines:?}");
+        for line in &lines {
+            assert!(text_width(line, 1.0) <= 8.0, "{line}");
+        }
+        // A long word is cut over the lines it needs.
+        let word = wrap(&"y".repeat(20), 8.0 * 4.0, 1.0, 2);
+        for line in &word {
+            assert!(text_width(line, 1.0) <= 32.0, "{line}");
+        }
+    }
+
+    #[test]
+    fn the_smallest_card_still_renders() {
+        let png = render(&Card {
+            width: MIN_WIDTH,
+            height: MIN_HEIGHT,
+            message: "a message that is much longer than a small card can hold in two lines".into(),
+            ..card()
+        })
+        .expect("png");
+        assert_eq!(size_of(&png), (MIN_WIDTH, MIN_HEIGHT));
     }
 
     #[test]

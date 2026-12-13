@@ -400,10 +400,12 @@ async fn post_webhook(url: &str, body: String, picture: Option<Vec<u8>>) -> Resu
     match picture {
         Some(png) => {
             let path = temp_png_path();
-            std::fs::write(&path, &png)
+            write_private(&path, &png)
                 .map_err(|error| format!("cannot write the card picture: {error}"))?;
             let body = stdin_body.take().unwrap_or_default();
-            args.push("--form".to_string());
+            // `--form-string` sends the JSON as typed: a `;` or a `,` in an app
+            // name must not become part of the form.
+            args.push("--form-string".to_string());
             args.push(format!("payload_json={body}"));
             args.push("--form".to_string());
             // The name must match the `attachment://` link in the embed.
@@ -428,6 +430,20 @@ async fn post_webhook(url: &str, body: String, picture: Option<Vec<u8>>) -> Resu
         let _ = std::fs::remove_file(path);
     }
     result
+}
+
+/// Write the picture where other users cannot read it. The card holds app
+/// names, so the file stays private until the request ends.
+fn write_private(path: &std::path::Path, png: &[u8]) -> std::io::Result<()> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    std::io::Write::write_all(&mut file, png)
 }
 
 /// A private file for the card, removed after the request.
@@ -698,8 +714,7 @@ mod tests {
         assert!(!author.contains('{'), "the placeholder is filled: {author}");
         assert_eq!(embed["author"]["icon_url"], "https://example.test/i.png");
         assert_eq!(
-            embed["author"]["url"],
-            "https://example.test/apps/api",
+            embed["author"]["url"], "https://example.test/apps/api",
             "placeholders work in a link"
         );
         assert_eq!(embed["url"], "https://example.test/apps/api");
@@ -709,10 +724,12 @@ mod tests {
 
     #[test]
     fn a_field_of_your_own_takes_a_label_and_a_template() {
-        let set = config(r#"{"alert:embed:fields": "app, event; Message={message}; Exit = {code}"}"#);
+        let set =
+            config(r#"{"alert:embed:fields": "app, event; Message={message}; Exit = {code}"}"#);
         let style = EmbedStyle::from_config(&set);
         let mut sample = alert("error");
-        sample.message = "Gave up after 16 restarts, so the app stays down until you start it".into();
+        sample.message =
+            "Gave up after 16 restarts, so the app stays down until you start it".into();
         let body = embed(&sample, &style);
         let listed = body["embeds"][0]["fields"].as_array().unwrap();
         assert_eq!(listed.len(), 4);
@@ -800,6 +817,71 @@ mod tests {
         assert!(name.starts_with("ferrite-alert-"), "{name}");
         assert!(name.ends_with(".png"), "{name}");
         assert_ne!(temp_png_path(), temp_png_path());
+    }
+
+    /// The card file holds app names, so only the daemon user may read it.
+    #[cfg(unix)]
+    #[test]
+    fn the_card_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let path = temp_png_path();
+        write_private(&path, b"png").expect("write");
+        let mode = std::fs::metadata(&path).expect("meta").permissions().mode();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(mode & 0o777, 0o600, "mode {mode:o}");
+    }
+
+    /// A card goes as a form upload, and the JSON must arrive as typed: a `;`
+    /// or a `,` in an app name may not become part of the form.
+    #[tokio::test]
+    async fn a_card_goes_as_a_form_with_the_json_whole() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        // The test needs `curl`, as the real request does.
+        if tokio::process::Command::new("curl")
+            .arg("--version")
+            .output()
+            .await
+            .is_err()
+        {
+            return;
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("accept");
+            let mut request = Vec::new();
+            let mut chunk = [0u8; 4096];
+            // Read while data keeps coming, then answer the way Discord does.
+            while let Ok(Ok(read)) =
+                tokio::time::timeout(Duration::from_millis(300), socket.read(&mut chunk)).await
+            {
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&chunk[..read]);
+            }
+            let _ = socket
+                .write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                .await;
+            request
+        });
+        let payload = r#"{"embeds":[{"title":"api; worker, one"}]}"#.to_string();
+        post_webhook(
+            &format!("http://{addr}/hook"),
+            payload,
+            Some(b"png".to_vec()),
+        )
+        .await
+        .expect("post");
+        let request = String::from_utf8_lossy(&server.await.expect("server")).to_string();
+        assert!(request.contains("multipart/form-data"), "{request}");
+        assert!(request.contains("name=\"payload_json\""), "{request}");
+        assert!(request.contains("api; worker, one"), "{request}");
+        assert!(request.contains("name=\"files[0]\""), "{request}");
+        assert!(request.contains("filename=\"alert.png\""), "{request}");
+        assert!(request.contains("image/png"), "{request}");
     }
 
     #[tokio::test]
