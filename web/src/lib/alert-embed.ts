@@ -65,11 +65,11 @@ export const DEFAULT_STYLE: EmbedStyle = {
   restartColor: "#f5a524",
   otherColor: "#5b8def",
   cardSize: "1200x400",
-  cardBackground: "#171a21",
+  cardBackground: "#19191d",
   cardAccent: "",
 };
 
-export const DEFAULT_CARD_BACKGROUND = "#171a21";
+export const DEFAULT_CARD_BACKGROUND = "#19191d";
 
 const MAX_TITLE = 256;
 const MAX_TEXT = 3500;

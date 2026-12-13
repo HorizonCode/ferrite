@@ -35,7 +35,10 @@ pub enum EmbedField {
     Code,
     Host,
     /// A field the user wrote as `Label=value`.
-    Custom { label: String, value: String },
+    Custom {
+        label: String,
+        value: String,
+    },
 }
 
 /// How the embed looks. Read from the `alert:embed:*` settings for each
@@ -126,9 +129,7 @@ impl EmbedStyle {
             restart_color: color(config, "alert:embed:color:restart", defaults.restart_color),
             other_color: color(config, "alert:embed:color:other", defaults.other_color),
             card_size: card::parse_size(
-                &config
-                    .lookup("alert:embed:card:size")
-                    .unwrap_or_default(),
+                &config.lookup("alert:embed:card:size").unwrap_or_default(),
             ),
             card_background: color(
                 config,
@@ -273,14 +274,12 @@ pub fn picture(
         width: style.card_size.0,
         height: style.card_size.1,
         background: style.card_background,
-        accent: style
-            .card_accent
-            .unwrap_or_else(|| color_for(event, style)),
+        accent: style.card_accent.unwrap_or_else(|| color_for(event, style)),
         label: event.to_string(),
         title: title.to_string(),
         message: message.to_string(),
         meta: meta.to_string(),
-        brand: "Ferrite".to_string(),
+        brand: "ferrite".to_string(),
     })
 }
 
@@ -344,7 +343,10 @@ mod tests {
 
         for off in ["off", "none", "", "  "] {
             let text = serde_json::json!({ "alert:embed:image": off }).to_string();
-            assert_eq!(EmbedStyle::from_config(&config(&text)).image, EmbedImage::None);
+            assert_eq!(
+                EmbedStyle::from_config(&config(&text)).image,
+                EmbedImage::None
+            );
         }
 
         let set = config(r#"{"alert:embed:image": "https://example.test/a.png"}"#);

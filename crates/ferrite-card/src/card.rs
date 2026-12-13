@@ -1,12 +1,13 @@
 //! A PNG alert card, drawn on a small canvas with `tiny-skia` (the Skia
 //! rasteriser ported to Rust). The daemon attaches it to a Discord message, and
 //! the dashboard shows the same picture as the embed preview.
+//!
+//! The card follows the dashboard: one flat surface, an accent rail on the left
+//! edge, a small lowercase kicker, the name as the heading, the message under
+//! it, and a hairline rule above a footer with the meta line and the wordmark.
 
 use font8x8::{UnicodeFonts, BASIC_FONTS};
-use tiny_skia::{
-    Color, FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, Rect, SpreadMode,
-    Stroke, Transform,
-};
+use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
 
 /// What the card says. Every string is plain text; the daemon fills the
 /// placeholders before it builds the card.
@@ -16,13 +17,13 @@ pub struct Card {
     pub height: u32,
     /// Card background colour, `0xRRGGBB`.
     pub background: u32,
-    /// Rail, chip and text accents, `0xRRGGBB`.
+    /// Rail and kicker colour, `0xRRGGBB`.
     pub accent: u32,
-    /// Small label in the chip, for example `ERROR`.
+    /// Small word after `alert /`, for example `error`.
     pub label: String,
-    /// The big word, usually the app name.
+    /// The heading, usually the app name.
     pub title: String,
-    /// One line under the title, usually the message.
+    /// The message under the heading.
     pub message: String,
     /// Bottom left line, usually the host and the time.
     pub meta: String,
@@ -33,12 +34,45 @@ pub struct Card {
 /// The default card size: wide enough for Discord and small enough to be fast.
 pub const DEFAULT_WIDTH: u32 = 1200;
 pub const DEFAULT_HEIGHT: u32 = 400;
-pub const DEFAULT_BACKGROUND: u32 = 0x17_1A_21;
+/// The dark surface of the dashboard.
+pub const DEFAULT_BACKGROUND: u32 = 0x19_19_1D;
 
 const MIN_WIDTH: u32 = 320;
 const MAX_WIDTH: u32 = 1600;
 const MIN_HEIGHT: u32 = 100;
 const MAX_HEIGHT: u32 = 800;
+
+/// The text colours of one card. The dashboard has a light and a dark theme, so
+/// a light card background takes the ink of the light theme.
+struct Ink {
+    ink: Color,
+    soft: Color,
+    muted: Color,
+    line: Color,
+}
+
+impl Ink {
+    fn for_background(background: u32) -> Ink {
+        let red = ((background >> 16) & 0xFF) as f32;
+        let green = ((background >> 8) & 0xFF) as f32;
+        let blue = (background & 0xFF) as f32;
+        if 0.299 * red + 0.587 * green + 0.114 * blue > 150.0 {
+            Ink {
+                ink: rgb(0x1B_1B_1F),
+                soft: rgb(0x39_38_3D),
+                muted: rgb(0x6B_67_6A),
+                line: rgb(0xD7_D3_CA),
+            }
+        } else {
+            Ink {
+                ink: rgb(0xF1_ED_E5),
+                soft: rgb(0xD5_D0_C7),
+                muted: rgb(0xA7_A1_9B),
+                line: rgb(0x31_31_38),
+            }
+        }
+    }
+}
 
 /// Read a `1200x400` size setting. A wrong value gives the default, so one bad
 /// setting cannot break an alert.
@@ -48,10 +82,7 @@ pub fn parse_size(text: &str) -> (u32, u32) {
         Some((width, height)) => (width, height),
         None => return (DEFAULT_WIDTH, DEFAULT_HEIGHT),
     };
-    match (
-        width.trim().parse::<u32>(),
-        height.trim().parse::<u32>(),
-    ) {
+    match (width.trim().parse::<u32>(), height.trim().parse::<u32>()) {
         (Ok(width), Ok(height)) => (
             width.clamp(MIN_WIDTH, MAX_WIDTH),
             height.clamp(MIN_HEIGHT, MAX_HEIGHT),
@@ -67,126 +98,150 @@ pub fn render(card: &Card) -> Option<Vec<u8>> {
     let height = card.height.clamp(MIN_HEIGHT, MAX_HEIGHT);
     let mut pixmap = Pixmap::new(width, height)?;
     let (w, h) = (width as f32, height as f32);
-    let background = rgb(card.background);
+    // One design unit: every size below is written for a 400 pixel tall card.
+    let unit = h / 400.0;
     let accent = rgb(card.accent);
+    let ink = Ink::for_background(card.background);
 
-    // A soft gradient, tinted with the event colour.
-    let top = mix(background, accent, 0.16);
-    let gradient = LinearGradient::new(
-        tiny_skia::Point::from_xy(0.0, 0.0),
-        tiny_skia::Point::from_xy(w, h),
-        vec![
-            GradientStop::new(0.0, top),
-            GradientStop::new(1.0, background),
-        ],
-        SpreadMode::Pad,
-        Transform::identity(),
-    );
-    let mut paint = Paint {
-        anti_alias: true,
-        ..Paint::default()
-    };
-    match gradient {
-        Some(shader) => paint.shader = shader,
-        None => paint.set_color(background),
-    }
-    fill_rect(&mut pixmap, 0.0, 0.0, w, h, &paint);
+    // A flat surface, as the dashboard panels use.
+    let mut surface = Paint::default();
+    surface.set_color(rgb(card.background));
+    fill_rect(&mut pixmap, 0.0, 0.0, w, h, &surface);
 
-    // A glow in the top right corner.
-    let mut glow = Paint::default();
-    glow.set_color(with_alpha(accent, 0.13));
-    let glow_path = PathBuilder::from_circle(w * 0.84, -h * 0.1, h * 0.72)?;
-    pixmap.fill_path(&glow_path, &glow, FillRule::Winding, Transform::identity(), None);
-
-    // Rings in the glow, so the picture has depth without an image asset.
-    let mut ring = Paint::default();
-    ring.set_color(with_alpha(accent, 0.22));
-    let stroke = Stroke {
-        width: (h * 0.006).max(1.0),
-        ..Stroke::default()
-    };
-    for step in 0..3 {
-        let radius = h * (0.34 + 0.13 * step as f32);
-        if let Some(path) = PathBuilder::from_circle(w * 0.84, -h * 0.1, radius) {
-            pixmap.stroke_path(&path, &ring, &stroke, Transform::identity(), None);
-        }
-    }
-
-    // The rail on the left edge.
-    let rail = (h * 0.035).max(6.0);
+    // The rail on the left edge carries the event colour, like the accent bar
+    // of a selected row.
+    let rail = (3.0 * unit).clamp(2.0, 6.0);
     let mut rail_paint = Paint::default();
     rail_paint.set_color(accent);
     fill_rect(&mut pixmap, 0.0, 0.0, rail, h, &rail_paint);
 
-    // Text sizes grow with the canvas, so a small card keeps its layout.
-    let unit = (h / 200.0).max(1.0);
-    let small = unit;
-    let medium = (unit * 1.5).floor().max(small);
-    let big = (unit * 3.0).floor().max(medium);
-    let pad = (h * 0.09).max(small * 8.0);
-    let left = rail + pad;
-    // Keep the right quarter free for the rings.
-    let available = (w - left - pad - w * 0.2).max(small * 24.0);
+    let pad_x = (30.0 * unit).max(10.0);
+    let pad_y = (26.0 * unit).max(8.0);
+    let left = rail + pad_x;
+    let available = (w - pad_x - left).max(16.0);
 
-    let ink = rgb(0xF2_F3_F5);
-    let soft = rgb(0xB5_BA_C1);
-    let quiet = rgb(0x8B_8F_98);
+    let kicker_scale = glyph_scale(2.0, unit);
+    let title_scale = glyph_scale(6.0, unit);
+    let message_scale = glyph_scale(3.0, unit);
+    let meta_scale = glyph_scale(2.0, unit);
+    let gap = (26.0 * unit).max(6.0);
 
-    // The chip: the event label on a rounded accent shape.
-    let label = card.label.to_uppercase();
-    let chip_scale = small;
-    let text = fit(&label, available, chip_scale);
-    let chip_y = pad - small * 6.0;
-    let chip_w = text_width(&text, chip_scale) + small * 22.0;
-    let chip_h = chip_scale * 8.0 + small * 14.0;
-    let mut chip = Paint::default();
-    chip.set_color(accent);
-    let mut builder = PathBuilder::new();
-    round_rect(
-        &mut builder,
-        left,
-        chip_y,
-        chip_w,
-        chip_h,
-        chip_h / 2.0,
-    );
-    if let Some(path) = builder.finish() {
-        pixmap.fill_path(&path, &chip, FillRule::Winding, Transform::identity(), None);
+    // The footer sits on the bottom edge, a rule above it.
+    let meta_y = (h - pad_y - line_height(meta_scale)).max(0.0);
+    let rule_y = meta_y - (24.0 * unit).max(4.0);
+
+    // The kicker: a small lowercase line in the accent colour, as the detail
+    // page prints `process declaration / id 3`.
+    let label = card.label.trim().to_lowercase();
+    let kicker = if label.is_empty() {
+        "alert".to_string()
+    } else {
+        format!("alert / {label}")
+    };
+    let kicker = fit(&kicker, available, kicker_scale);
+
+    // The heading, with a status dot in front of it.
+    let dot_radius = (3.5 * unit).max(1.0);
+    let ring = (3.0 * unit).max(1.0);
+    let text_left = if card.title.trim().is_empty() {
+        left
+    } else {
+        left + dot_radius * 2.0 + (14.0 * unit).max(4.0)
+    };
+    let title_room = (w - pad_x - text_left).max(16.0);
+    let title = fit(&card.title, title_room, title_scale);
+
+    // The message under the heading, wrapped over at most two lines. It starts
+    // at the left edge, as the script line under a name does in the dashboard.
+    let lines = wrap(card.message.trim(), available, message_scale, 2);
+    let line_gap = (6.0 * unit).max(2.0);
+
+    // Centre the text block between the top edge and the rule, so the space
+    // above and below stays even on a tall card.
+    let mut block = line_height(kicker_scale);
+    if !title.is_empty() {
+        block += gap + line_height(title_scale);
     }
-    draw_text(
+    if !lines.is_empty() {
+        let count = lines.len() as f32;
+        block += gap + count * line_height(message_scale) + (count - 1.0) * line_gap;
+    }
+    let room = (rule_y - pad_y - block).max(0.0);
+    let mut y = pad_y + room / 2.0;
+
+    draw_text(&mut pixmap, &kicker, left, y, kicker_scale, &accent);
+    y += line_height(kicker_scale) + gap;
+
+    if !title.is_empty() {
+        let mid = y + line_height(title_scale) * 0.5;
+        draw_dot(
+            &mut pixmap,
+            left + dot_radius,
+            mid,
+            dot_radius,
+            ring,
+            accent,
+        );
+        draw_text(&mut pixmap, &title, text_left, y, title_scale, &ink.ink);
+        y += line_height(title_scale) + gap;
+    }
+
+    for line in &lines {
+        draw_text(&mut pixmap, line, left, y, message_scale, &ink.soft);
+        y += line_height(message_scale) + line_gap;
+    }
+
+    // A hairline rule above the footer.
+    let mut rule = Paint::default();
+    rule.set_color(ink.line);
+    fill_rect(
         &mut pixmap,
-        &text,
-        left + small * 11.0,
-        chip_y + small * 7.0,
-        chip_scale,
-        &Color::from_rgba8(0xFF, 0xFF, 0xFF, 0xFF),
+        left,
+        rule_y,
+        (w - pad_x - left).max(1.0),
+        (unit).max(1.0),
+        &rule,
     );
 
-    // The big line, then the message under it.
-    let title_y = chip_y + chip_h + pad * 0.7;
-    let title_scale = (big, available);
-    let title = fit(&card.title, title_scale.1, title_scale.0);
-    draw_text(&mut pixmap, &title, left, title_y, title_scale.0, &ink);
-
-    let message_y = title_y + title_scale.0 * 8.0 + pad * 0.55;
-    if !card.message.trim().is_empty() {
-        let text = fit(&card.message, available, medium);
-        draw_text(&mut pixmap, &text, left, message_y, medium, &soft);
-    }
-
-    // The bottom line: host and time on the left, the mark on the right.
-    let meta_y = h - pad * 0.5 - small * 8.0;
+    let brand: String = card.brand.trim().to_lowercase();
+    let brand_width = if brand.is_empty() {
+        0.0
+    } else {
+        text_width(&brand, meta_scale)
+    };
+    let brand_gap = if brand.is_empty() {
+        0.0
+    } else {
+        (20.0 * unit).max(6.0)
+    };
     if !card.meta.trim().is_empty() {
-        let text = fit(&card.meta, available, small);
-        draw_text(&mut pixmap, &text, left, meta_y, small, &quiet);
+        let meta_room = (w - pad_x - left - brand_width - brand_gap).max(16.0);
+        let meta = fit(&card.meta, meta_room, meta_scale);
+        draw_text(&mut pixmap, &meta, left, meta_y, meta_scale, &ink.muted);
     }
-    if !card.brand.trim().is_empty() {
-        let text = fit(&card.brand, w * 0.3, small);
-        let x = w - pad * 0.6 - text_width(&text, small);
-        draw_text(&mut pixmap, &text, x.max(left), meta_y, small, &quiet);
+    if !brand.is_empty() {
+        let x = (w - pad_x - brand_width).max(left);
+        draw_wordmark(
+            &mut pixmap,
+            &brand,
+            x,
+            meta_y,
+            meta_scale,
+            &accent,
+            &ink.ink,
+        );
     }
 
     pixmap.encode_png().ok()
+}
+
+/// A glyph scale for a design size, rounded so every pixel stays sharp.
+fn glyph_scale(design: f32, unit: f32) -> f32 {
+    (design * unit).round().max(1.0)
+}
+
+fn line_height(scale: f32) -> f32 {
+    8.0 * scale
 }
 
 fn rgb(value: u32) -> Color {
@@ -203,31 +258,6 @@ fn with_alpha(color: Color, alpha: f32) -> Color {
     Color::from_rgba(color.red(), color.green(), color.blue(), alpha).unwrap_or(color)
 }
 
-/// Add a rectangle with rounded corners.
-fn round_rect(builder: &mut PathBuilder, x: f32, y: f32, width: f32, height: f32, radius: f32) {
-    let r = radius.min(width / 2.0).min(height / 2.0).max(0.0);
-    builder.move_to(x + r, y);
-    builder.line_to(x + width - r, y);
-    builder.quad_to(x + width, y, x + width, y + r);
-    builder.line_to(x + width, y + height - r);
-    builder.quad_to(x + width, y + height, x + width - r, y + height);
-    builder.line_to(x + r, y + height);
-    builder.quad_to(x, y + height, x, y + height - r);
-    builder.line_to(x, y + r);
-    builder.quad_to(x, y, x + r, y);
-    builder.close();
-}
-fn mix(base: Color, color: Color, amount: f32) -> Color {
-    let amount = amount.clamp(0.0, 1.0);
-    let blend = |a: f32, b: f32| a + (b - a) * amount;
-    Color::from_rgba8(
-        (blend(base.red(), color.red()) * 255.0).round() as u8,
-        (blend(base.green(), color.green()) * 255.0).round() as u8,
-        (blend(base.blue(), color.blue()) * 255.0).round() as u8,
-        255,
-    )
-}
-
 fn fill_rect(pixmap: &mut Pixmap, x: f32, y: f32, width: f32, height: f32, paint: &Paint) {
     let Some(rect) = Rect::from_xywh(x, y, width, height) else {
         return;
@@ -236,6 +266,20 @@ fn fill_rect(pixmap: &mut Pixmap, x: f32, y: f32, width: f32, height: f32, paint
     builder.push_rect(rect);
     if let Some(path) = builder.finish() {
         pixmap.fill_path(&path, paint, FillRule::Winding, Transform::identity(), None);
+    }
+}
+
+/// A filled dot with a soft ring, as the status dots of the dashboard show.
+fn draw_dot(pixmap: &mut Pixmap, x: f32, y: f32, radius: f32, ring: f32, color: Color) {
+    let mut halo = Paint::default();
+    halo.set_color(with_alpha(color, 0.11));
+    if let Some(path) = PathBuilder::from_circle(x, y, radius + ring) {
+        pixmap.fill_path(&path, &halo, FillRule::Winding, Transform::identity(), None);
+    }
+    let mut dot = Paint::default();
+    dot.set_color(color);
+    if let Some(path) = PathBuilder::from_circle(x, y, radius) {
+        pixmap.fill_path(&path, &dot, FillRule::Winding, Transform::identity(), None);
     }
 }
 
@@ -256,6 +300,79 @@ fn fit(text: &str, max_width: f32, scale: f32) -> String {
     let mut out: String = chars.into_iter().take(keep).collect();
     out.push_str("..");
     out
+}
+
+/// Break the text into lines that fit, and mark a cut. A word that is longer
+/// than one line is cut over two.
+fn wrap(text: &str, max_width: f32, scale: f32, max_lines: usize) -> Vec<String> {
+    let room = (max_width / (8.0 * scale)).floor().max(1.0) as usize;
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let mut lines: Vec<String> = Vec::new();
+    let mut line = String::new();
+    let mut index = 0;
+    while index < words.len() && lines.len() < max_lines {
+        let word = words[index];
+        let fits = if line.is_empty() {
+            word.chars().count() <= room
+        } else {
+            line.chars().count() + 1 + word.chars().count() <= room
+        };
+        if fits {
+            if !line.is_empty() {
+                line.push(' ');
+            }
+            line.push_str(word);
+            index += 1;
+            continue;
+        }
+        if !line.is_empty() {
+            lines.push(std::mem::take(&mut line));
+            continue;
+        }
+        // One word is longer than a line: fill this line and carry the rest.
+        let chars: Vec<char> = word.chars().collect();
+        lines.push(chars[..room].iter().collect());
+        line = chars[room..].iter().collect();
+        index += 1;
+    }
+    if lines.len() < max_lines && !line.is_empty() {
+        lines.push(line);
+    }
+    // Show that text was cut.
+    let shown: usize = lines.iter().map(|line| line.chars().count()).sum();
+    let total: usize = words.iter().map(|word| word.chars().count()).sum();
+    if total > shown {
+        if let Some(last) = lines.last_mut() {
+            let mut chars: Vec<char> = last.chars().collect();
+            chars.truncate(room.saturating_sub(2));
+            while chars.last() == Some(&' ') {
+                chars.pop();
+            }
+            chars.push('.');
+            chars.push('.');
+            *last = chars.into_iter().collect();
+        }
+    }
+    lines
+}
+
+/// Draw the wordmark: the first two letters in the accent colour, as the
+/// masthead logo does.
+fn draw_wordmark(
+    pixmap: &mut Pixmap,
+    text: &str,
+    x: f32,
+    y: f32,
+    scale: f32,
+    accent: &Color,
+    ink: &Color,
+) {
+    let chars: Vec<char> = text.chars().collect();
+    let split = 2.min(chars.len());
+    let head: String = chars[..split].iter().collect();
+    let tail: String = chars[split..].iter().collect();
+    draw_text(pixmap, &head, x, y, scale, accent);
+    draw_text(pixmap, &tail, x + 8.0 * scale * split as f32, y, scale, ink);
 }
 
 /// Draw `text` with the built-in 8x8 font. Each set pixel becomes a square, so
@@ -288,7 +405,13 @@ fn draw_text(pixmap: &mut Pixmap, text: &str, x: f32, y: f32, scale: f32, color:
         cursor += 8.0 * scale;
     }
     if let Some(path) = builder.finish() {
-        pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        pixmap.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
 }
 
@@ -306,7 +429,7 @@ mod tests {
             title: "api".into(),
             message: "Gave up after 16 restarts".into(),
             meta: "web-01 · 12:04".into(),
-            brand: "Ferrite".into(),
+            brand: "ferrite".into(),
         }
     }
 
@@ -359,6 +482,40 @@ mod tests {
         let long = fit(&"x".repeat(200), 800.0, 6.0);
         assert!(text_width(&long, 6.0) <= 800.0, "{long}");
         assert!(long.ends_with(".."));
+    }
+
+    #[test]
+    fn a_message_wraps_over_two_lines_and_marks_a_cut() {
+        let lines = wrap(
+            "Gave up after 16 restarts in a row and the last one exited with code 1",
+            400.0,
+            2.0,
+            2,
+        );
+        assert_eq!(lines.len(), 2);
+        for line in &lines {
+            assert!(text_width(line, 2.0) <= 400.0, "{line}");
+        }
+        assert!(lines[1].ends_with(".."), "{:?}", lines);
+
+        // Text that fits takes no mark.
+        let fits = wrap("Gave up after 16 restarts", 400.0, 2.0, 2);
+        assert_eq!(fits, vec!["Gave up after 16 restarts".to_string()]);
+
+        let short = wrap("boom", 400.0, 2.0, 2);
+        assert_eq!(short, vec!["boom".to_string()]);
+
+        // One long word is cut over the lines it needs.
+        let cut = wrap(&"y".repeat(60), 8.0 * 2.0 * 4.0, 2.0, 2);
+        assert!(cut.len() <= 2, "{cut:?}");
+    }
+
+    #[test]
+    fn a_light_background_takes_dark_ink() {
+        let dark = Ink::for_background(DEFAULT_BACKGROUND);
+        assert_eq!(dark.ink, rgb(0xF1_ED_E5));
+        let light = Ink::for_background(0xFB_FA_F7);
+        assert_eq!(light.ink, rgb(0x1B_1B_1F));
     }
 
     #[test]

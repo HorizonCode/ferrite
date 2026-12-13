@@ -1281,7 +1281,7 @@ pub const SETTINGS: &[Setting] = &[
     },
     Setting {
         key: "alert:embed:card:background",
-        default: "171A21",
+        default: "19191D",
         description: "background colour of the card",
     },
     Setting {

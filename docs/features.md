@@ -346,7 +346,7 @@ it and keeps the process list.
 | `alert:embed:color:restart` | `F5A524` | Colour for `restart` and `memory-restart` |
 | `alert:embed:color:other` | `5B8DEF` | Colour for other events |
 | `alert:embed:card:size` | `1200x400` | Size of the drawn card |
-| `alert:embed:card:background` | `171A21` | Card background colour |
+| `alert:embed:card:background` | `19191D` | Card background colour |
 | `alert:embed:card:accent` | empty | Card accent; empty follows the event colour |
 
 ## Secrets
@@ -407,8 +407,11 @@ fe set alert:events error,restart,memory-restart,health-failed
   'app,event;Message={message};Exit={code}'`.
 - With `alert:embed:image card` (the default), the daemon draws a PNG card for
   each alert on a small canvas (`tiny-skia`) and sends it with the message. The
-  card shows the event, the app name, the message, the host and the time. It
-  takes the event colour, or `alert:embed:card:accent` when that is set. Set
+  card follows the dashboard: a flat surface with an accent rail on the left, a
+  small `alert / event` line, the app name with a status dot, the message, and
+  a footer with the host, the time and the wordmark. It takes the event colour,
+  or `alert:embed:card:accent` when that is set, and a light background takes
+  dark text. Set
   `alert:embed:image off` to send no picture, or give it an `https://` URL to
   show a picture you host. The card holds ASCII text only: a character outside
   ASCII leaves a gap. The dashboard shows the same picture as the preview, from
