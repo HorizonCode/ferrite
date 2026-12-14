@@ -639,36 +639,7 @@ html {
   font-size: 12.5px;
 }
 
-/* A page change fades the article and its table of contents in, 200ms at
-   most. page.js fades them out before a link leads to another page. The
-   header and the sidebar never move. */
-.content,
-.toc {
-  animation: docs-in 200ms ease;
-}
-
-html.is-leaving .content,
-html.is-leaving .toc {
-  animation: docs-out 120ms ease both;
-}
-
-@keyframes docs-out {
-  to {
-    opacity: 0;
-  }
-}
-
-@keyframes docs-in {
-  from {
-    opacity: 0;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .content,
-  .toc,
-  html.is-leaving .content,
-  html.is-leaving .toc,
   .sidebar a.active {
     animation: none;
   }
