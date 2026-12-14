@@ -395,6 +395,16 @@ a:hover {
   background: var(--accent-soft);
   color: var(--ink);
   font-weight: 600;
+  /* Only the colours fade in; the row itself does not move. */
+  animation: nav-active-in 200ms ease backwards;
+}
+
+@keyframes nav-active-in {
+  from {
+    border-left-color: transparent;
+    background-color: transparent;
+    color: var(--ink-soft);
+  }
 }
 
 .content {
@@ -658,7 +668,8 @@ html.is-leaving .toc {
   .content,
   .toc,
   html.is-leaving .content,
-  html.is-leaving .toc {
+  html.is-leaving .toc,
+  .sidebar a.active {
     animation: none;
   }
 }
