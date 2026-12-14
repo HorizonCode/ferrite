@@ -110,6 +110,19 @@ pub struct HealthReport {
     pub detail: Option<String>,
 }
 
+/// One module of an app, as the app declares it and as it runs now.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModuleRecord {
+    pub name: String,
+    pub script: String,
+    pub enabled: bool,
+    /// `stopped` when the module is off or not running.
+    pub status: ProcStatus,
+    pub pid: Option<u32>,
+    pub restarts: u32,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProcessRecord {
@@ -144,6 +157,9 @@ pub struct ProcessRecord {
     pub watching: bool,
     pub instances: i64,
     pub module: bool,
+
+    /// The modules that run for this app, with their live status.
+    pub modules: Vec<ModuleRecord>,
 
     pub autostart: bool,
     pub autorestart: bool,

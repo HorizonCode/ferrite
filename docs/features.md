@@ -311,6 +311,8 @@ it and keeps the process list.
 - `fe install ferrite-logrotate` adds log rotation as a module.
 - `fe uninstall` removes a module. `fe module:generate` starts a new module.
 - `fe publish` and `fe package` shell out to npm.
+- An app can own modules with the `modules` key. Each one starts and stops with
+  the app and has an `enabled` flag. The dashboard shows a switch for each one.
 
 See [Modules](modules.md).
 

@@ -654,6 +654,28 @@ mod health_tests {
     }
 
     #[test]
+    fn modules_keep_their_flags_and_need_a_name_and_a_script() {
+        let mut opts: StartOptions = serde_json::from_str(
+            r#"{"script": "./a.js", "modules": [
+                {"name": "tick", "script": "./tick.js"},
+                {"name": "off", "script": "./off.js", "enabled": false},
+                {"name": "tick", "script": "./dup.js"},
+                {"name": "", "script": "./x.js"},
+                {"name": "noscript"}
+            ]}"#,
+        )
+        .unwrap();
+        let warnings = opts.normalize();
+        assert_eq!(opts.modules.len(), 2, "{warnings:?}");
+        assert!(opts.modules[0].enabled, "a module is on unless it says off");
+        assert!(!opts.modules[1].enabled);
+        assert!(warnings.iter().any(|line| line.contains("declared twice")));
+        assert!(warnings
+            .iter()
+            .any(|line| line.contains("`name` and a `script`")));
+    }
+
+    #[test]
     fn normalize_turns_off_a_check_without_a_target() {
         let mut opts = StartOptions::new("server.js");
         opts.health_check = Some(HealthCheck::default());
@@ -663,6 +685,32 @@ mod health_tests {
             warnings.iter().any(|line| line.contains("needs a `url`")),
             "{warnings:?}"
         );
+    }
+}
+
+/// A module that runs for one app. It is a separate process, started and
+/// stopped with the app, and the app can switch it off.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ProcessModule {
+    pub name: String,
+    pub script: String,
+    #[serde(deserialize_with = "de_args")]
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    /// `false` starts nothing for this app; the entry stays in the list.
+    pub enabled: bool,
+}
+
+impl Default for ProcessModule {
+    fn default() -> Self {
+        ProcessModule {
+            name: String::new(),
+            script: String::new(),
+            args: Vec::new(),
+            env: BTreeMap::new(),
+            enabled: true,
+        }
     }
 }
 
@@ -783,6 +831,10 @@ pub struct StartOptions {
 
     pub module: bool,
 
+    /// Modules that run alongside this app, each one switched on or off here.
+    #[serde(default)]
+    pub modules: Vec<ProcessModule>,
+
     /// Run containers instead of a local script. One entry is a container
     /// app; several entries form a group started and stopped together.
     #[serde(default, alias = "container", deserialize_with = "de_containers")]
@@ -857,6 +909,7 @@ impl Default for StartOptions {
             post_update: Vec::new(),
             vizion: true,
             module: false,
+            modules: Vec::new(),
             containers: Vec::new(),
             compose: None,
             extra: BTreeMap::new(),
@@ -886,6 +939,22 @@ impl StartOptions {
             }
             warnings.push(format!("unknown option `{key}` ignored"));
         }
+        // A module needs a name and a script, and a name is used once.
+        let mut seen = std::collections::BTreeSet::new();
+        self.modules.retain(|module| {
+            if module.name.trim().is_empty() || module.script.trim().is_empty() {
+                warnings.push("module needs a `name` and a `script`; skipped".into());
+                return false;
+            }
+            if !seen.insert(module.name.clone()) {
+                warnings.push(format!(
+                    "module `{}` is declared twice; the first one is used",
+                    module.name
+                ));
+                return false;
+            }
+            true
+        });
         if let Some(check) = self.health_check.clone() {
             if let Some(problem) = check.problem() {
                 warnings.push(format!("{problem}; the health check is off"));

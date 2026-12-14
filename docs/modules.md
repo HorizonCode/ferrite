@@ -84,6 +84,84 @@ fe logs watchdog
   module first, so `fe install ./watchdog` also removes `modules/.-watchdog/`.
   For `ferrite-logrotate` it turns log rotation off and keeps the other apps.
 
+## Modules for one app
+
+An app can own modules. Add a `modules` list to the app entry, and each module
+runs for that app only:
+
+```js
+module.exports = {
+  apps: [{
+    name: 'api',
+    script: './server.js',
+    modules: [
+      { name: 'watchdog', script: './modules/watchdog.js', enabled: true },
+      { name: 'metrics', script: './modules/metrics.js', enabled: false },
+    ],
+  }],
+};
+```
+
+| Key | Meaning |
+| --- | --- |
+| `name` | Name of the module. Used once per app |
+| `script` | Entry file, relative to the `cwd` of the app |
+| `enabled` | `true` starts the module. Default `true` |
+| `args` | Arguments for the script, a list or one string |
+| `env` | Extra environment keys for this module |
+
+How Ferrite runs them:
+
+- A module runs as a hidden process, named `<app>-<module>`. It appears in
+  `fe list --modules`, `fe jlist` and `fe logs <app>-<module>`.
+- It starts with the app, and stops when the app stops or is deleted. A
+  `fe restart` starts a module that is missing.
+- It runs in the `cwd` of the app and receives `FERRITE_PARENT_ID` and
+  `FERRITE_PARENT_NAME`.
+- A module that fails to start does not stop the app. You get a warning.
+- `fe save` keeps the app and its `enabled` flags. It does not save the module
+  processes on their own; they come back with the app.
+- Container apps and Compose apps take no modules. Ferrite warns and starts
+  none.
+
+### Add, edit and remove modules
+
+In the dashboard, open the app and use the **Process modules** card:
+
+- **Add module** opens two fields, a name and a script path. **Install** adds the
+  entry and starts it, because `enabled` is on.
+- The pencil icon edits the name and the script of an entry. A new script stops
+  the old process and starts the new one.
+- The bin icon removes the entry and stops its process.
+- The switch turns one module off and on without a restart of the app.
+
+Every change is one HTTP call that sends the whole list:
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{"modules":[{"name":"watchdog","script":"./modules/watchdog.js","enabled":true}]}' \
+  http://127.0.0.1:9615/api/processes/<id>/modules
+```
+
+An empty list `[]` removes every module of the app. The daemon applies the same
+rules as an ecosystem file: a name and a script are required, and a name is used
+once. An entry that breaks a rule is dropped, with a warning.
+
+### Switch a module on and off
+
+The switch in the **Process modules** card turns one module off (`off` stops that
+one module and keeps the entry) or on again.
+
+It is one HTTP call:
+
+```sh
+curl -X POST -H "Authorization: Bearer $TOKEN" \
+  http://127.0.0.1:9615/api/processes/<id>/modules/watchdog/disable
+```
+
+Use `enable` for the other direction. `fe describe <app>` shows `modules` with
+the state of each one.
+
 ## Give a module configuration
 
 Ferrite has no module settings store. Use the environment:
@@ -163,6 +241,16 @@ setInterval(check, every);
 There is no `pmx` or `axm` API. A PM2 module that imports `pmx` does not run
 under Ferrite without a change. Rewrite it to use the environment and the
 standard output streams.
+
+### Example: pull git updates
+
+
+`examples/modules/git-updater` is a module you can read or install. It checks
+one or more git checkouts on a timer, pulls a new upstream commit, runs the
+install and the build when the change needs them, and restarts the app. Its
+README shows the configuration and the commands.
+
+See [examples/modules/git-updater](../examples/modules/git-updater).
 
 ### Test it before you install it
 

@@ -1068,6 +1068,22 @@ pub fn describe(records: &[ProcessRecord], color: bool) {
             push!("last signal", signal.clone());
         }
         push!("module", record.module.to_string());
+        if !record.modules.is_empty() {
+            let text = record
+                .modules
+                .iter()
+                .map(|m| {
+                    format!(
+                        "{} ({}, {})",
+                        m.name,
+                        if m.enabled { "on" } else { "off" },
+                        m.status
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            push!("modules", text);
+        }
         if !record.env.is_empty() {
             let env = record
                 .env

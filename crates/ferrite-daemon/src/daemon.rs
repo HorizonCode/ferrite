@@ -6,10 +6,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use ferrite_proto::config::{GlobalConfig, StartOptions};
+use ferrite_proto::config::{GlobalConfig, ProcessModule, StartOptions};
 use ferrite_proto::events::Event;
 use ferrite_proto::paths::Paths;
-use ferrite_proto::record::{ProcStatus, ProcessRecord};
+use ferrite_proto::record::{ModuleRecord, ProcStatus, ProcessRecord};
 use ferrite_proto::rpc::{Command, Reply};
 use ferrite_proto::util::{self, now_ms};
 use ferrite_proto::{HistorySample, VERSION};
@@ -29,6 +29,10 @@ pub struct App {
     pub id: i64,
     pub opts: Arc<StartOptions>,
     pub module: bool,
+    /// Modules declared by this app, with their live enabled flags.
+    pub modules: Arc<RwLock<Vec<ProcessModule>>>,
+    /// The app that owns this process, when the process is a module of it.
+    pub parent: Option<i64>,
     pub ctl: mpsc::Sender<Ctl>,
     pub internal: mpsc::Sender<Internal>,
     pub snap: Arc<RwLock<crate::supervisor::Snapshot>>,
@@ -40,6 +44,11 @@ pub struct App {
     pub version: Option<String>,
     pub vcs: Option<ferrite_proto::VcsInfo>,
     pub env: BTreeMap<String, String>,
+}
+
+/// Name of the module process that runs for one app.
+fn child_name(app: &App, module: &ProcessModule) -> String {
+    format!("{}-{}", app.opts.app_name(), module.name)
 }
 
 impl App {
@@ -83,6 +92,7 @@ impl App {
             watching: opts.watch.is_on(),
             instances: snap.instances.unwrap_or_else(|| opts.resolved_instances()) as i64,
             module: self.module,
+            modules: Vec::new(),
             autostart: opts.autostart,
             autorestart: opts.autorestart,
             max_restarts: opts.max_restarts,
@@ -224,6 +234,7 @@ impl Daemon {
         selected_env: Option<String>,
         force: bool,
         module: bool,
+        parent: Option<i64>,
     ) -> Result<App, String> {
         opts.normalize();
         if opts.script.trim().is_empty() {
@@ -343,10 +354,13 @@ impl Daemon {
         };
         tokio::spawn(supervisor.run(ctl_rx, internal_tx.clone(), internal_rx));
 
+        let modules = Arc::new(RwLock::new(opts.modules.clone()));
         let app = App {
             id,
             opts: Arc::new(opts),
             module: module_requested,
+            modules,
+            parent,
             ctl: ctl_tx,
             internal: internal_tx,
             snap: snapshot,
@@ -385,11 +399,152 @@ impl Daemon {
         }
     }
 
+    /// Start the enabled modules of an app, and remove the module processes
+    /// that are off or no longer declared. Used on start, restart and toggle.
+    async fn sync_modules(&self, app: &App) -> Vec<String> {
+        let mut warnings = Vec::new();
+        if app.module {
+            return warnings;
+        }
+        if app.opts.is_engine_app() {
+            if !app.opts.modules.is_empty() {
+                warnings.push(format!(
+                    "modules are not supported on container apps (`{}`)",
+                    app.opts.app_name()
+                ));
+            }
+            return warnings;
+        }
+        let declared = app.modules.read().await.clone();
+        for child in self.children_of(app.id).await {
+            // A changed script counts as a new module process: stop the old one
+            // and start the new one.
+            let wanted = declared.iter().any(|m| {
+                m.enabled
+                    && child_name(app, m) == child.opts.app_name()
+                    && m.script == child.opts.script
+            });
+            if !wanted {
+                self.drop_child(&child).await;
+            }
+        }
+        let running: Vec<String> = self
+            .children_of(app.id)
+            .await
+            .iter()
+            .map(|a| a.opts.app_name())
+            .collect();
+        for module in declared.iter().filter(|m| m.enabled) {
+            if running.iter().any(|name| *name == child_name(app, module)) {
+                continue;
+            }
+            if let Err(e) = self.start_child(app, module).await {
+                warnings.push(format!(
+                    "module `{}` of `{}` did not start: {e}",
+                    module.name,
+                    app.opts.app_name()
+                ));
+            }
+        }
+        warnings
+    }
+
+    async fn children_of(&self, id: i64) -> Vec<App> {
+        self.app_list()
+            .await
+            .into_iter()
+            .filter(|a| a.parent == Some(id))
+            .collect()
+    }
+
+    /// Start one module as a hidden app of its own, owned by the parent app.
+    async fn start_child(&self, app: &App, module: &ProcessModule) -> Result<App, String> {
+        let mut opts = StartOptions::new(module.script.clone());
+        opts.name = Some(child_name(app, module));
+        opts.cwd = Some(
+            crate::proc::resolve_cwd(&app.opts)
+                .to_string_lossy()
+                .to_string(),
+        );
+        opts.args = module.args.clone();
+        opts.env = module.env.clone();
+        opts.env
+            .insert("FERRITE_PARENT_ID".into(), app.id.to_string());
+        opts.env
+            .insert("FERRITE_PARENT_NAME".into(), app.opts.app_name());
+        opts.autostart = false;
+        opts.vizion = false;
+        opts.normalize();
+        self.start_one(opts, None, true, true, Some(app.id)).await
+    }
+
+    /// Stop and remove one module process. Its log files stay in place.
+    async fn drop_child(&self, child: &App) {
+        let (tx, rx) = oneshot::channel();
+        if child.ctl.send(Ctl::Delete { reply: tx }).await.is_ok() {
+            let _ = tokio::time::timeout(Duration::from_secs(30), rx).await;
+        }
+        self.remove(child.id).await;
+    }
+
+    /// Stop and remove every module process of one app.
+    async fn stop_children(&self, id: i64) {
+        for child in self.children_of(id).await {
+            self.drop_child(&child).await;
+        }
+    }
+
+    async fn module_records(&self, app: &App, all: &[App]) -> Vec<ModuleRecord> {
+        let declared = app.modules.read().await.clone();
+        let mut out = Vec::with_capacity(declared.len());
+        for module in declared {
+            let name = child_name(app, &module);
+            let child = all
+                .iter()
+                .find(|a| a.parent == Some(app.id) && a.opts.app_name() == name);
+            let (status, pid, restarts) = match child {
+                Some(child) => {
+                    let record = child.record().await;
+                    (record.status, record.pid, record.restart_count)
+                }
+                None => (ProcStatus::Stopped, None, 0),
+            };
+            out.push(ModuleRecord {
+                name: module.name,
+                script: module.script,
+                enabled: module.enabled,
+                status,
+                pid,
+                restarts,
+            });
+        }
+        out
+    }
+
+    /// Records with the module list of each app filled in.
+    async fn records(&self, apps: Vec<App>) -> Vec<ProcessRecord> {
+        let all = self.app_list().await;
+        let mut out = Vec::with_capacity(apps.len());
+        for app in apps {
+            let mut record = app.record().await;
+            record.modules = self.module_records(&app, &all).await;
+            out.push(record);
+        }
+        out
+    }
+
     pub async fn save(&self) -> Result<usize, String> {
         let apps = self.apps.lock().await;
         let mut dump_apps = Vec::with_capacity(apps.len());
         for app in apps.iter() {
+            // Module processes start again with their app, so they are not saved
+            // as standalone entries.
+            if app.parent.is_some() {
+                continue;
+            }
             let mut opts = (*app.opts).clone();
+            // Keep the flags last set from the CLI or the dashboard.
+            opts.modules = app.modules.read().await.clone();
             // Persist the count last set by `fe scale`, not the start value.
             if let Some(instances) = app.snap.read().await.instances {
                 opts.instances = instances as i64;
@@ -443,10 +598,17 @@ impl Daemon {
                 if existing.ctl.send(Ctl::Delete { reply: tx }).await.is_ok() {
                     let _ = tokio::time::timeout(Duration::from_secs(60), rx).await;
                 }
+                self.stop_children(existing.id).await;
                 self.remove(existing.id).await;
             }
-            match self.start_one(entry.opts, None, false, entry.module).await {
-                Ok(app) => records.push(app.record().await),
+            match self
+                .start_one(entry.opts, None, false, entry.module, None)
+                .await
+            {
+                Ok(app) => {
+                    warnings.extend(self.sync_modules(&app).await);
+                    records.extend(self.records(vec![app]).await);
+                }
                 Err(e) => errors.push(e),
             }
         }
@@ -501,23 +663,28 @@ impl Daemon {
                 ))
             }
             Command::List { include_modules } => {
-                let apps = self.app_list().await;
-                let mut records = Vec::new();
-                for app in apps {
+                let mut apps = Vec::new();
+                for app in self.app_list().await {
                     if app.module && !include_modules {
                         continue;
                     }
-                    records.push(app.record().await);
+                    apps.push(app);
                 }
-                Ok((Reply::Records { records }, Vec::new()))
+                Ok((
+                    Reply::Records {
+                        records: self.records(apps).await,
+                    },
+                    Vec::new(),
+                ))
             }
             Command::Describe { targets } => {
                 let apps = self.resolve(&targets).await?;
-                let mut records = Vec::new();
-                for app in apps {
-                    records.push(app.record().await);
-                }
-                Ok((Reply::Records { records }, Vec::new()))
+                Ok((
+                    Reply::Records {
+                        records: self.records(apps).await,
+                    },
+                    Vec::new(),
+                ))
             }
             Command::Start {
                 apps,
@@ -533,8 +700,11 @@ impl Daemon {
                         continue;
                     }
                     warnings.extend(opts.normalize());
-                    match self.start_one(opts, env.clone(), force, false).await {
-                        Ok(app) => records.push(app.record().await),
+                    match self.start_one(opts, env.clone(), force, false, None).await {
+                        Ok(app) => {
+                            warnings.extend(self.sync_modules(&app).await);
+                            records.extend(self.records(vec![app]).await);
+                        }
                         Err(e) => {
                             if first_error.is_none() {
                                 first_error = Some(e.clone());
@@ -551,12 +721,14 @@ impl Daemon {
             Command::Stop { targets } => {
                 let apps = self.resolve(&targets).await?;
                 for app in apps {
+                    self.stop_children(app.id).await;
                     self.control_stop(&app).await;
                 }
                 Ok((Reply::Ok, Vec::new()))
             }
             Command::Restart { targets, env } => {
                 let apps = self.resolve(&targets).await?;
+                let mut warnings = Vec::new();
                 for app in apps {
                     let (tx, rx) = oneshot::channel();
                     if app
@@ -570,8 +742,9 @@ impl Daemon {
                     {
                         let _ = tokio::time::timeout(Duration::from_secs(60), rx).await;
                     }
+                    warnings.extend(self.sync_modules(&app).await);
                 }
-                Ok((Reply::Ok, Vec::new()))
+                Ok((Reply::Ok, warnings))
             }
             Command::Reload {
                 targets,
@@ -598,6 +771,65 @@ impl Daemon {
                 }
                 Ok((Reply::Ok, Vec::new()))
             }
+            Command::SetModule {
+                target,
+                module,
+                enabled,
+            } => {
+                let app = self
+                    .resolve(&[target.clone()])
+                    .await?
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| "no process selected".to_string())?;
+                if app.module {
+                    return Err(format!(
+                        "`{}` is a module; only apps can own modules",
+                        app.opts.app_name()
+                    ));
+                }
+                {
+                    let mut declared = app.modules.write().await;
+                    let entry =
+                        declared
+                            .iter_mut()
+                            .find(|m| m.name == module)
+                            .ok_or_else(|| {
+                                format!("`{}` has no module `{module}`", app.opts.app_name())
+                            })?;
+                    entry.enabled = enabled;
+                }
+                let warnings = self.sync_modules(&app).await;
+                let records = self.records(vec![app]).await;
+                Ok((Reply::Records { records }, warnings))
+            }
+            Command::SetModules { target, modules } => {
+                let app = self
+                    .resolve(&[target])
+                    .await?
+                    .into_iter()
+                    .next()
+                    .ok_or_else(|| "no process selected".to_string())?;
+                if app.module {
+                    return Err(format!(
+                        "`{}` is a module; only apps can own modules",
+                        app.opts.app_name()
+                    ));
+                }
+                if app.opts.is_engine_app() {
+                    return Err("container apps take no modules".to_string());
+                }
+                // The same rules as an ecosystem file: a name, a script, one
+                // entry per name.
+                let mut candidate = StartOptions::default();
+                candidate.modules = modules;
+                let mut warnings = candidate.normalize();
+                let next = std::mem::take(&mut candidate.modules);
+                *app.modules.write().await = next;
+                warnings.extend(self.sync_modules(&app).await);
+                let records = self.records(vec![app]).await;
+                Ok((Reply::Records { records }, warnings))
+            }
             Command::Delete {
                 targets,
                 containers,
@@ -606,6 +838,7 @@ impl Daemon {
                 let apps = self.resolve(&targets).await?;
                 let mut warnings = Vec::new();
                 for app in apps {
+                    self.stop_children(app.id).await;
                     let (tx, rx) = oneshot::channel();
                     if app.ctl.send(Ctl::Delete { reply: tx }).await.is_ok() {
                         let _ = tokio::time::timeout(Duration::from_secs(60), rx).await;

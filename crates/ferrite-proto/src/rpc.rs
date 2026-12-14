@@ -98,6 +98,18 @@ pub enum Command {
     Env {
         targets: Vec<String>,
     },
+    /// Switch one module of one app on or off. The reply holds the new record of
+    /// the app, with its module list.
+    SetModule {
+        target: String,
+        module: String,
+        enabled: bool,
+    },
+    /// Replace the whole module list of one app. The reply holds the new record.
+    SetModules {
+        target: String,
+        modules: Vec<crate::config::ProcessModule>,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

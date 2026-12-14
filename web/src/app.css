@@ -2971,3 +2971,243 @@ html.dark .login-logo.logo-dark {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Modules of one process, shown in the process detail view. */
+.modules-section {
+  margin-bottom: 14px;
+}
+
+.module-list {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.module-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 8px 10px;
+  background: var(--surface-raised);
+}
+
+.module-row.is-off {
+  background: var(--surface-muted);
+}
+
+.module-identity {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.module-name {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+}
+
+.module-script {
+  overflow: hidden;
+  max-width: 46ch;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.module-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.module-meta {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.module-busy {
+  display: inline-flex;
+  color: var(--muted);
+}
+
+.module-state svg {
+  width: 12px;
+  height: 12px;
+}
+
+.module-switch {
+  position: relative;
+  width: 34px;
+  height: 18px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 0;
+  background: var(--surface-muted);
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    border-color 140ms ease;
+}
+
+.module-switch.is-on {
+  border-color: color-mix(in srgb, var(--green) 45%, transparent);
+  background: var(--green-soft);
+}
+
+.module-switch:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+.module-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: var(--muted);
+  transition:
+    transform 140ms ease,
+    background 140ms ease;
+}
+
+.module-switch.is-on .module-switch-thumb {
+  background: var(--green);
+  transform: translateX(16px);
+}
+
+.module-error {
+  margin: 8px 0 0;
+  color: var(--red);
+  font-size: 10px;
+}
+
+.module-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.module-action {
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 3px 8px;
+  background: var(--surface);
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+
+.module-action:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--ink) 25%, transparent);
+  color: var(--ink);
+}
+
+.module-action.is-primary {
+  border-color: color-mix(in srgb, var(--green) 45%, transparent);
+  background: var(--green-soft);
+  color: var(--green);
+}
+
+.module-action:disabled,
+.module-icon:disabled {
+  cursor: progress;
+  opacity: 0.6;
+}
+
+.module-icon {
+  display: inline-flex;
+  border: 0;
+  padding: 2px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.module-icon:hover:not(:disabled) {
+  color: var(--ink);
+}
+
+.module-icon svg {
+  width: 12px;
+  height: 12px;
+}
+
+.module-form {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.module-input {
+  flex: 0 1 140px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 4px 8px;
+  background: var(--surface);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+.module-input.is-wide {
+  flex: 1 1 240px;
+}
+
+.module-input:focus {
+  border-color: color-mix(in srgb, var(--green) 50%, transparent);
+  outline: none;
+}
+
+.module-empty,
+.module-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 10.5px;
+  line-height: 1.5;
+}
+
+.module-hint {
+  margin-top: 8px;
+  font-size: 10px;
+}
+
+.create-module-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.create-module-row > :first-child {
+  flex: 0 1 150px;
+}
+
+.create-module-row > :nth-child(2) {
+  flex: 1 1 220px;
+}
+
+.create-module-row > :nth-child(3) {
+  flex: 0 0 auto;
+}

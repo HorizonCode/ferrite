@@ -1,0 +1,7 @@
+{
+  "name": "ferrite-git-updater",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.js",
+  "description": "Ferrite module: pull git updates and restart the app"
+}

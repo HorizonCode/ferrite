@@ -14,6 +14,8 @@
 //!   POST /api/processes/:id/input    write one line to stdin (JSON)
 //!   POST /api/processes/:id/reset    reset restart counters
 //!   POST /api/processes/:id/delete   delete
+//!   POST /api/processes/:id/modules/:name/enable   switch a module on
+//!   POST /api/processes/:id/modules/:name/disable  switch a module off
 //!   GET  /api/setup                  first-run status and detection
 //!   POST /api/setup                  preview, migrate, boot entry or skip
 //!   POST /api/setup/cancel           stop the running setup command
@@ -1526,6 +1528,107 @@ async fn handle(mut stream: TcpStream, token: Option<String>) -> Result<()> {
                 }
             },
             ("POST", Some(action)) => {
+                // `POST /processes/:id/modules` replaces the whole module list.
+                if action == "modules" {
+                    let modules = match serde_json::from_slice::<serde_json::Value>(&info.body)
+                        .ok()
+                        .and_then(|value| value.get("modules").cloned())
+                        .map(serde_json::from_value::<Vec<ferrite_proto::config::ProcessModule>>)
+                    {
+                        Some(Ok(modules)) => modules,
+                        Some(Err(e)) => {
+                            return respond(
+                                &mut stream,
+                                400,
+                                "application/json",
+                                format!("{{\"error\":{:?}}}", format!("modules: {e}")).into_bytes(),
+                                "no-store",
+                            )
+                            .await
+                        }
+                        None => {
+                            return respond(
+                                &mut stream,
+                                400,
+                                "application/json",
+                                br#"{"error":"modules is required"}"#.to_vec(),
+                                "no-store",
+                            )
+                            .await
+                        }
+                    };
+                    let command = Command::SetModules {
+                        target: target.clone(),
+                        modules,
+                    };
+                    return match client.request(command).await {
+                        Ok(_) => {
+                            respond(
+                                &mut stream,
+                                200,
+                                "application/json",
+                                br#"{"ok":true}"#.to_vec(),
+                                "no-store",
+                            )
+                            .await
+                        }
+                        Err(e) => {
+                            respond(
+                                &mut stream,
+                                400,
+                                "application/json",
+                                format!("{{\"error\":{:?}}}", e.to_string()).into_bytes(),
+                                "no-store",
+                            )
+                            .await
+                        }
+                    };
+                }
+                // `/processes/:id/modules/:name/enable` and `.../disable`
+                if let Some(rest) = action.strip_prefix("modules/") {
+                    let (module, verb) = rest.split_once('/').unwrap_or((rest, ""));
+                    let enabled = match verb {
+                        "enable" => true,
+                        "disable" => false,
+                        other => {
+                            return respond(
+                                &mut stream,
+                                404,
+                                "application/json",
+                                format!("{{\"error\":\"unknown action {other}\"}}").into_bytes(),
+                                "no-store",
+                            )
+                            .await
+                        }
+                    };
+                    let command = Command::SetModule {
+                        target: target.clone(),
+                        module: module.to_string(),
+                        enabled,
+                    };
+                    return match client.request(command).await {
+                        Ok(_) => {
+                            respond(
+                                &mut stream,
+                                200,
+                                "application/json",
+                                br#"{"ok":true}"#.to_vec(),
+                                "no-store",
+                            )
+                            .await
+                        }
+                        Err(e) => {
+                            respond(
+                                &mut stream,
+                                400,
+                                "application/json",
+                                format!("{{\"error\":{:?}}}", e.to_string()).into_bytes(),
+                                "no-store",
+                            )
+                            .await
+                        }
+                    };
+                }
                 let command = match action {
                     "restart" => Command::Restart {
                         targets: vec![target],

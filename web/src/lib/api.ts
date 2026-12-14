@@ -104,6 +104,15 @@ export interface ContainerSpec {
   extra_args: string[];
 }
 
+export interface ProcessModule {
+  name: string;
+  script: string;
+  enabled: boolean;
+  status: ProcStatus;
+  pid: number | null;
+  restarts: number;
+}
+
 export interface ProcessRecord {
   id: number;
   name: string;
@@ -132,6 +141,7 @@ export interface ProcessRecord {
   vcs: VcsInfo | null;
   watching: boolean;
   module: boolean;
+  modules: ProcessModule[];
   autostart: boolean;
   autorestart: boolean;
   max_restarts: number;
@@ -334,6 +344,17 @@ export const api = {
   },
   action: (id: number, action: Action) =>
     request<{ ok: boolean }>(`/api/processes/${id}/${action}`, { method: "POST" }),
+  /** Replace the module list of one app. */
+  setModules: (id: number, modules: Array<{ name: string; script: string; enabled: boolean }>) =>
+    request<{ ok: boolean }>(`/api/processes/${id}/modules`, {
+      method: "POST",
+      body: JSON.stringify({ modules }),
+    }),
+  setModule: (id: number, name: string, enabled: boolean) =>
+    request<{ ok: boolean }>(
+      `/api/processes/${id}/modules/${encodeURIComponent(name)}/${enabled ? "enable" : "disable"}`,
+      { method: "POST" },
+    ),
   input: (id: number, line: string) =>
     request<{ ok: boolean }>(`/api/processes/${id}/input`, {
       method: "POST",

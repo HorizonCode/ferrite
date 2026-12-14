@@ -57,6 +57,7 @@
   }
   type BrowseTarget = "script" | "cwd" | "ecosystem";
   type EnvRow = { key: string; value: string };
+  type ModuleRow = { name: string; script: string; enabled: boolean };
   type TaskRow = { name: string; commands: string };
   type CronTaskRow = { schedule: string; name: string; commands: string };
 
@@ -73,6 +74,7 @@
     shell: boolean;
     force: boolean;
     envRows: EnvRow[];
+    modules: ModuleRow[];
     autorestart: boolean;
     max_restarts: string;
     min_uptime: string;
@@ -144,6 +146,7 @@
       shell: false,
       force: false,
       envRows: [{ key: "", value: "" }],
+      modules: [],
       autorestart: true,
       max_restarts: "16",
       min_uptime: "1000",
@@ -304,6 +307,14 @@
     if (text) target[key] = text;
   }
 
+  function addModule() {
+    form.modules = [...form.modules, { name: "", script: "", enabled: true }];
+  }
+
+  function removeModule(index: number) {
+    form.modules = form.modules.filter((_, position) => position !== index);
+  }
+
   function parseEnv(): Record<string, string> {
     const env: Record<string, string> = {};
     for (const row of form.envRows) {
@@ -417,6 +428,19 @@
 
     const env = parseEnv();
     if (Object.keys(env).length > 0) app.env = env;
+
+    const modules: { name: string; script: string; enabled: boolean }[] = [];
+    for (const row of form.modules) {
+      const name = row.name.trim();
+      const moduleScript = row.script.trim();
+      if (!name && !moduleScript) continue;
+      if (!name || !moduleScript) {
+        error = "Each module needs a name and a script.";
+        return null;
+      }
+      modules.push({ name, script: moduleScript, enabled: row.enabled });
+    }
+    if (modules.length > 0) app.modules = modules;
 
     if (form.healthOn) {
       const health = healthPayload();
@@ -867,6 +891,41 @@
                 </Button>
 
                 {@render secretsPicker()}
+              </section>
+
+              <section class="create-section">
+                <div class="create-section-head">
+                  <h3>Modules</h3>
+                  <p>Extra processes that start and stop with this app. Each one can be switched off later.</p>
+                </div>
+                <div class="create-env-list">
+                  {#each form.modules as row, index}
+                    <div class="create-module-row">
+                      <Input
+                        bind:value={row.name}
+                        placeholder="name"
+                        aria-label={`Module name ${index + 1}`}
+                      />
+                      <Input
+                        bind:value={row.script}
+                        placeholder="./module.js"
+                        aria-label={`Module script ${index + 1}`}
+                      />
+                      <SwitchField label="On" bind:checked={row.enabled} />
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        aria-label={`Remove module ${index + 1}`}
+                        onclick={() => removeModule(index)}
+                      >
+                        <Trash2 />
+                      </Button>
+                    </div>
+                  {/each}
+                </div>
+                <Button variant="outline" size="sm" onclick={addModule}>
+                  <Plus /> Add module
+                </Button>
               </section>
 
               <section class="create-section">

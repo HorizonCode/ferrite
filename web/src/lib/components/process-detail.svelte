@@ -5,6 +5,7 @@
     Eye,
     EyeOff,
     LoaderCircle,
+    Pencil,
     Play,
     RefreshCw,
     RotateCcw,
@@ -13,7 +14,7 @@
     Trash,
   } from "@lucide/svelte";
 
-  import type { Action, ProcessRecord, ProcessTask } from "$lib/api";
+  import { api, type Action, type ProcessModule, type ProcessRecord, type ProcessTask } from "$lib/api";
   import ActionTooltip from "$lib/components/action-tooltip.svelte";
   import HistoryChart from "$lib/components/history-chart.svelte";
   import Button from "$lib/components/ui/button/button.svelte";
@@ -35,6 +36,8 @@
     onBack: () => void;
     onOpenLog: () => void;
     onAction: (action: Action) => void;
+    /** Ask the page to reload the record after a module switch. */
+    onModuleChanged?: () => void | Promise<void>;
   };
 
   type DeclarationRow = {
@@ -56,6 +59,7 @@
     onBack,
     onOpenLog,
     onAction,
+    onModuleChanged,
   }: Props = $props();
 
   function taskLines(tasks: ProcessTask[]): string {
@@ -70,6 +74,96 @@
   }
 
   let revealEnv = $state(false);
+  let moduleBusy = $state<string | null>(null);
+  let moduleError = $state("");
+
+  async function toggleModule(name: string, enabled: boolean) {
+    const target = record;
+    if (!target || moduleBusy !== null) return;
+    moduleBusy = name;
+    moduleError = "";
+    try {
+      await api.setModule(target.id, name, enabled);
+      await onModuleChanged?.();
+    } catch (value) {
+      moduleError = value instanceof Error ? value.message : String(value);
+    } finally {
+      moduleBusy = null;
+    }
+  }
+
+  type ModuleDraft = { name: string; script: string; enabled: boolean };
+
+  const modules = $derived(record?.modules ?? []);
+  const enabledModules = $derived(modules.filter((module) => module.enabled).length);
+  let moduleDraft = $state<ModuleDraft | null>(null);
+  /** Name of the module being edited; null while a new module is added. */
+  let moduleEditKey = $state<string | null>(null);
+
+  function moduleList(): ModuleDraft[] {
+    return modules.map((module) => ({
+      name: module.name,
+      script: module.script,
+      enabled: module.enabled,
+    }));
+  }
+
+  async function saveModules(next: ModuleDraft[]) {
+    const target = record;
+    if (!target) return;
+    moduleBusy = "form";
+    moduleError = "";
+    try {
+      await api.setModules(target.id, next);
+      await onModuleChanged?.();
+      moduleDraft = null;
+      moduleEditKey = null;
+    } catch (value) {
+      moduleError = value instanceof Error ? value.message : String(value);
+    } finally {
+      moduleBusy = null;
+    }
+  }
+
+  function startAddModule() {
+    moduleDraft = { name: "", script: "", enabled: true };
+    moduleEditKey = null;
+    moduleError = "";
+  }
+
+  function startEditModule(module: ProcessModule) {
+    moduleDraft = { name: module.name, script: module.script, enabled: module.enabled };
+    moduleEditKey = module.name;
+    moduleError = "";
+  }
+
+  function cancelModuleEdit() {
+    moduleDraft = null;
+    moduleEditKey = null;
+    moduleError = "";
+  }
+
+  function submitModule() {
+    const draft = moduleDraft;
+    if (!draft) return;
+    const name = draft.name.trim();
+    const script = draft.script.trim();
+    if (!name || !script) {
+      moduleError = "A module needs a name and a script.";
+      return;
+    }
+    const next = moduleList().filter((module) => module.name !== moduleEditKey);
+    if (next.some((module) => module.name === name)) {
+      moduleError = `A module named ${name} already exists.`;
+      return;
+    }
+    next.push({ name, script, enabled: draft.enabled });
+    void saveModules(next);
+  }
+
+  function removeModule(name: string) {
+    void saveModules(moduleList().filter((module) => module.name !== name));
+  }
 
   const history = $derived(record?.history ?? []);
   const cpuValues = $derived(history.map((sample) => sample.cpu));
@@ -379,6 +473,154 @@
         <small>restarts under min uptime</small>
       </div>
     </div>
+
+    <section class="detail-section modules-section" aria-labelledby="modules-title">
+      <div class="detail-section-head">
+        <div>
+          <p class="kicker">Modules</p>
+          <h2 id="modules-title">Process modules</h2>
+        </div>
+        <div class="module-head-actions">
+          <span class="detail-section-note">{enabledModules} of {modules.length} on</span>
+          <button
+            class="module-action"
+            type="button"
+            disabled={moduleBusy !== null || moduleDraft !== null}
+            onclick={startAddModule}
+          >
+            Add module
+          </button>
+        </div>
+      </div>
+      {#if modules.length === 0 && !moduleDraft}
+        <p class="module-empty">
+          No modules. Add one to run a helper process with this app, for example a git updater or
+          a watchdog.
+        </p>
+      {/if}
+      <ul class="module-list">
+        {#each modules as module (module.name)}
+          <li class="module-row" class:is-off={!module.enabled}>
+            {#if moduleEditKey === module.name && moduleDraft}
+              <form
+                class="module-form"
+                onsubmit={(event) => {
+                  event.preventDefault();
+                  submitModule();
+                }}
+              >
+                <input
+                  class="module-input"
+                  bind:value={moduleDraft.name}
+                  aria-label="Module name"
+                  placeholder="name"
+                />
+                <input
+                  class="module-input is-wide"
+                  bind:value={moduleDraft.script}
+                  aria-label="Module script"
+                  placeholder="./module.js"
+                />
+                <button
+                  class="module-action is-primary"
+                  type="submit"
+                  disabled={moduleBusy !== null}
+                >
+                  Save
+                </button>
+                <button class="module-action" type="button" onclick={cancelModuleEdit}>Cancel</button>
+              </form>
+            {:else}
+              <div class="module-identity">
+                <span class="module-name">{module.name}</span>
+                <code class="module-script" title={module.script}>{module.script}</code>
+              </div>
+              <div class="module-state">
+                <span class="status-pill status-{module.status}">
+                  <span class="status-dot"></span>
+                  {statusLabel(module.status)}
+                </span>
+                {#if module.pid !== null}
+                  <span class="module-meta">PID {module.pid}</span>
+                {/if}
+                {#if module.restarts > 0}
+                  <span class="module-meta">{module.restarts} restarts</span>
+                {/if}
+                <button
+                  class="module-icon"
+                  type="button"
+                  title="Edit"
+                  aria-label={`Edit module ${module.name}`}
+                  disabled={moduleBusy !== null}
+                  onclick={() => startEditModule(module)}
+                >
+                  <Pencil />
+                </button>
+                <button
+                  class="module-icon"
+                  type="button"
+                  title="Remove"
+                  aria-label={`Remove module ${module.name}`}
+                  disabled={moduleBusy !== null}
+                  onclick={() => removeModule(module.name)}
+                >
+                  <Trash />
+                </button>
+                {#if moduleBusy === module.name}
+                  <span class="module-busy"><LoaderCircle class="spin" /></span>
+                {/if}
+                <button
+                  class="module-switch"
+                  class:is-on={module.enabled}
+                  type="button"
+                  role="switch"
+                  aria-checked={module.enabled}
+                  aria-label={`${module.enabled ? "Disable" : "Enable"} module ${module.name}`}
+                  disabled={moduleBusy !== null}
+                  onclick={() => toggleModule(module.name, !module.enabled)}
+                >
+                  <span class="module-switch-thumb"></span>
+                </button>
+              </div>
+            {/if}
+          </li>
+        {/each}
+        {#if moduleDraft && moduleEditKey === null}
+          <li class="module-row">
+            <form
+              class="module-form"
+              onsubmit={(event) => {
+                event.preventDefault();
+                submitModule();
+              }}
+            >
+              <input
+                class="module-input"
+                bind:value={moduleDraft.name}
+                aria-label="New module name"
+                placeholder="name"
+              />
+              <input
+                class="module-input is-wide"
+                bind:value={moduleDraft.script}
+                aria-label="New module script"
+                placeholder="./module.js"
+              />
+              <button class="module-action is-primary" type="submit" disabled={moduleBusy !== null}>
+                Install
+              </button>
+              <button class="module-action" type="button" onclick={cancelModuleEdit}>Cancel</button>
+            </form>
+          </li>
+        {/if}
+      </ul>
+      {#if moduleError}
+        <p class="module-error" role="alert">{moduleError}</p>
+      {/if}
+      <p class="module-hint">
+        A module starts and stops with the app. Use the path of a script on this host.
+      </p>
+    </section>
 
     <div class="detail-grid">
       <div class="detail-main">

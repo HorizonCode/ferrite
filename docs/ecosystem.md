@@ -38,6 +38,10 @@ module.exports = {
     kill_timeout: 1600,
     treekill: true,
 
+    modules: [
+      { name: 'watchdog', script: './modules/watchdog.js', enabled: true },
+    ],
+
     wait_ready: true,
     listen_timeout: 5000,
     shutdown_with_message: false,

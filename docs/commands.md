@@ -1217,6 +1217,8 @@ another `fe update`.
 
 Routes: `GET /` (dashboard), `GET /api/processes`, `GET /api/processes/:id`,
 `POST /api/processes/:id/{start,restart,restart-env,reload,reload-env,stop,reset,delete}`,
+`POST /api/processes/:id/modules` (replace the module list),
+`POST /api/processes/:id/modules/:name/{enable,disable}`,
 `POST /api/processes/:id/input` (JSON line for stdin), `GET /api/logs/:id` and
 `GET /api/events` (SSE). The legacy `/processes…` and `/logs/:id` paths keep
 working. The UI is embedded in the daemon binary, so no Node.js is needed at

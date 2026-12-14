@@ -35,6 +35,13 @@
     return match ? Number(match[1]) : null;
   }
 
+  /// The app list. Module processes belong to their app, which shows them in
+  /// its own card, so they are not apps of their own here.
+  async function loadRecords(): Promise<ProcessRecord[]> {
+    const all = await api.list();
+    return all.filter((record) => !record.module);
+  }
+
   let records = $state<ProcessRecord[]>([]);
   let error = $state("");
   let loading = $state(true);
@@ -183,7 +190,7 @@
     if (authState !== "signed-in" || refreshing) return;
     refreshing = true;
     try {
-      records = await api.list();
+      records = await loadRecords();
       connected = true;
       lastSync = new Date();
       authError = "";
@@ -317,7 +324,7 @@
     authState = "checking";
     authError = "";
     try {
-      records = await api.list();
+      records = await loadRecords();
       connected = true;
       lastSync = new Date();
       loading = false;
@@ -347,7 +354,7 @@
     authError = "";
     saveToken(candidate);
     try {
-      records = await api.list();
+      records = await loadRecords();
       connected = true;
       lastSync = new Date();
       loading = false;
@@ -456,6 +463,7 @@
             onAction={(action) => {
               if (detailId !== null) requestAction(detailId, action);
             }}
+            onModuleChanged={() => void refresh()}
           />
         {:else}
           <header class="page-head">
