@@ -128,8 +128,8 @@ fe startup                # start the daemon at logon or boot
 
 `fe startup` writes a service or a Task Scheduler task and enables it for the
 next boot. A daemon that is running now is left alone, so no second one starts.
-On Linux and macOS it may call `sudo`, and on Windows it needs an elevated
-prompt. Use `fe startup --print` to see the file without changing anything, and
+On Linux and macOS it writes the service file itself when it runs as root, and
+calls `sudo` when it does not; on Windows it needs an elevated prompt. Use `fe startup --print` to see the file without changing anything, and
 `fe startup --help` for the service names and the Windows `--boot` trigger.
 
 ## Updating

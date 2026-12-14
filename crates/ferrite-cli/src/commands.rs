@@ -2547,7 +2547,8 @@ pub fn startup(
         println!("{unit}");
         println!("# could not install the service: {error}");
         println!("# run `fe startup` as root, or install it by hand with:");
-        println!("#   {}", options.install_command());
+        let command = options.install_command();
+        println!("#   {}", if is_root() { without_sudo(&command) } else { command });
         return Err(error);
     }
     println!("installed {}", options.unit_path().display());
@@ -2581,20 +2582,32 @@ fn install_startup(options: &StartupOptions, start: bool) -> Result<()> {
     }
     let unit = options.generate();
     let unit_path = options.unit_path();
-    let temp = std::env::temp_dir().join(format!("fe-unit-{}", std::process::id()));
-    std::fs::write(&temp, &unit)?;
-    let copy = format!("install -m 644 {} {}", temp.display(), unit_path.display());
-    let copy_status = std::process::Command::new("sudo")
-        .arg("sh")
-        .arg("-c")
-        .arg(&copy)
-        .status()
-        .context("cannot run the privileged install command")?;
-    if !copy_status.success() {
-        bail!(
-            "failed to install {} (root privileges are required)",
-            unit_path.display()
-        );
+    if is_root() {
+        // Root writes the file itself: `sudo` is not always installed, and on a
+        // slim server `install` may be missing too.
+        if let Some(parent) = unit_path.parent() {
+            std::fs::create_dir_all(parent)
+                .with_context(|| format!("cannot create {}", parent.display()))?;
+        }
+        std::fs::write(&unit_path, &unit)
+            .with_context(|| format!("cannot write {}", unit_path.display()))?;
+    } else {
+        let temp = std::env::temp_dir().join(format!("fe-unit-{}", std::process::id()));
+        std::fs::write(&temp, &unit)?;
+        let copy = format!("install -m 644 {} {}", temp.display(), unit_path.display());
+        let copy_status = std::process::Command::new("sudo")
+            .arg("sh")
+            .arg("-c")
+            .arg(&copy)
+            .status()
+            .context("cannot run `sudo` (install it, or run `fe startup` as root)")?;
+        let _ = std::fs::remove_file(&temp);
+        if !copy_status.success() {
+            bail!(
+                "failed to install {} (root privileges are required)",
+                unit_path.display()
+            );
+        }
     }
     let enable = if start {
         Some(options.install_command())
@@ -2602,9 +2615,37 @@ fn install_startup(options: &StartupOptions, start: bool) -> Result<()> {
         options.enable_command()
     };
     if let Some(enable) = enable {
-        run_shell(&enable)?;
+        run_shell(&privileged(&enable))?;
     }
     Ok(())
+}
+
+/// True when the process already has the rights that `sudo` would give it.
+fn is_root() -> bool {
+    #[cfg(unix)]
+    {
+        // SAFETY: `geteuid` has no preconditions and no side effects.
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        false
+    }
+}
+
+/// A service command without the `sudo` prefix, for a caller that is root.
+fn without_sudo(command: &str) -> String {
+    command.replace("sudo ", "")
+}
+
+/// Service commands need root; a root caller must not look for `sudo`, which a
+/// slim server may not have.
+fn privileged(command: &str) -> String {
+    if is_root() {
+        without_sudo(command)
+    } else {
+        command.to_string()
+    }
 }
 
 /// Run a service command through the platform shell. Windows needs `raw_arg`:
@@ -2645,7 +2686,7 @@ pub fn unstartup(
     let command = options.uninstall_command();
     println!("# remove with:\n#   {command}");
     if install {
-        run_shell(&command)?;
+        run_shell(&privileged(&command))?;
         if options.system == InitSystem::Windows {
             let _ = std::fs::remove_file(options.unit_path());
         }
@@ -2657,6 +2698,15 @@ pub fn unstartup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_root_installer_drops_sudo() {
+        assert_eq!(
+            without_sudo("sudo systemctl daemon-reload && sudo systemctl enable ferrite"),
+            "systemctl daemon-reload && systemctl enable ferrite"
+        );
+        assert_eq!(without_sudo("schtasks /Create /TN ferrite"), "schtasks /Create /TN ferrite");
+    }
 
     #[test]
     fn module_work_dir_comes_from_the_cwd() {
