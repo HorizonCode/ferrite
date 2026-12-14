@@ -639,7 +639,31 @@ html {
   font-size: 12.5px;
 }
 
+.page-fade {
+  animation: page-in 200ms ease-out;
+}
+
+.page-fade.fading {
+  animation: none;
+  opacity: 0;
+  transition: opacity 150ms ease-in;
+}
+
+@keyframes page-in {
+  from {
+    opacity: 0;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
+  .page-fade {
+    animation: none;
+  }
+
   .sidebar a.active {
     animation: none;
   }

@@ -1,7 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import type { Snippet } from "svelte";
-  import { fade } from "svelte/transition";
   import { page } from "$app/state";
 
   import SearchDialog from "#lib/components/SearchDialog.svelte";
@@ -23,11 +22,13 @@
   const file = $derived((page.data.file as string | undefined) ?? "");
 
   // A page change fades the article and its table of contents out, then loads
-  // the next page, which fades in. Readers who ask for less motion skip it.
+  // the next page, which fades in. The article stays in place while it fades,
+  // so the page does not change height or move. Readers who ask for less
+  // motion go straight to the next page.
   const reduced =
     typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const fadeIn = reduced ? 0 : 200;
-  const fadeOut = reduced ? 0 : 120;
+  // Keep in sync with the `opacity` transition in style.css.
+  const fadeOut = 150;
 
   let leaving = $state(false);
   let destination = "";
@@ -37,6 +38,10 @@
     if (navigated || !destination) return;
     navigated = true;
     location.href = destination;
+  }
+
+  function fadeEnded(event: TransitionEvent): void {
+    if (event.propertyName === "opacity") leaveNow();
   }
 
   /** One click on a link to another page starts the fade, then the load. */
@@ -56,9 +61,15 @@
 
     event.preventDefault();
     destination = url.href;
+
+    if (reduced) {
+      leaveNow();
+      return;
+    }
+
     leaving = true;
     // A paused tab may not finish the fade, so the load gets its own deadline.
-    window.setTimeout(leaveNow, fadeOut + 250);
+    window.setTimeout(leaveNow, fadeOut + 300);
   }
 
   function reset(): void {
@@ -88,60 +99,52 @@
 <svelte:body onclick={onclick} />
 
 <header class="topbar">
-    <a class="brand" href="index.html">
-      <img class="logo-light" src="assets/ferrite-icon-light.svg" alt="" width="24" height="24" />
-      <img class="logo-dark" src="assets/ferrite-icon-dark.svg" alt="" width="24" height="24" />
-      <span>Ferrite docs</span>
-    </a>
-    <div class="topbar-actions">
-      <nav class="topnav">
-        <a href="index.html">Overview</a>
-        <a href="installation.html">Install</a>
-        <a href="features.html">Features</a>
-        <a href="commands.html">Commands</a>
-        <a href={repoUrl} rel="noopener">GitHub</a>
-      </nav>
-      <button
-        id="search-open"
-        class="search-open"
-        type="button"
-        aria-label="Search the docs"
-        aria-haspopup="dialog"
+  <a class="brand" href="index.html">
+    <img class="logo-light" src="assets/ferrite-icon-light.svg" alt="" width="24" height="24" />
+    <img class="logo-dark" src="assets/ferrite-icon-dark.svg" alt="" width="24" height="24" />
+    <span>Ferrite docs</span>
+  </a>
+  <div class="topbar-actions">
+    <nav class="topnav">
+      <a href="index.html">Overview</a>
+      <a href="installation.html">Install</a>
+      <a href="features.html">Features</a>
+      <a href="commands.html">Commands</a>
+      <a href={repoUrl} rel="noopener">GitHub</a>
+    </nav>
+    <button
+      id="search-open"
+      class="search-open"
+      type="button"
+      aria-label="Search the docs"
+      aria-haspopup="dialog"
+    >
+      <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"
+        ><circle cx="11" cy="11" r="7" /><path d="m20.5 20.5-4.2-4.2" /></svg
       >
-        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"
-          ><circle cx="11" cy="11" r="7" /><path d="m20.5 20.5-4.2-4.2" /></svg
-        >
-        <span class="search-label">Search</span>
-        <kbd>/</kbd>
-      </button>
-      <ThemeToggle />
-    </div>
-  </header>
-
-  <div class="shell">
-    <Sidebar {slug} />
-    <main class="content">
-      {#if !leaving}
-        <div
-          in:fade={{ duration: fadeIn }}
-          out:fade={{ duration: fadeOut }}
-          onoutroend={leaveNow}
-        >
-          <Toc items={toc} variant="inline" />
-          {@render children()}
-          <footer class="page-footer">
-            <a href="{repoUrl}/blob/main/{file}">Edit this page on GitHub</a>
-          </footer>
-        </div>
-      {/if}
-    </main>
-    <aside class="toc-side">
-      {#if !leaving}
-        <div in:fade={{ duration: fadeIn }} out:fade={{ duration: fadeOut }}>
-          <Toc items={toc} variant="side" />
-        </div>
-      {/if}
-    </aside>
+      <span class="search-label">Search</span>
+      <kbd>/</kbd>
+    </button>
+    <ThemeToggle />
   </div>
+</header>
 
-  <SearchDialog />
+<div class="shell">
+  <Sidebar {slug} />
+  <main class="content">
+    <div class="page-fade" class:fading={leaving} ontransitionend={fadeEnded}>
+      <Toc items={toc} variant="inline" />
+      {@render children()}
+      <footer class="page-footer">
+        <a href="{repoUrl}/blob/main/{file}">Edit this page on GitHub</a>
+      </footer>
+    </div>
+  </main>
+  <aside class="toc-side">
+    <div class="page-fade" class:fading={leaving}>
+      <Toc items={toc} variant="side" />
+    </div>
+  </aside>
+</div>
+
+<SearchDialog />
