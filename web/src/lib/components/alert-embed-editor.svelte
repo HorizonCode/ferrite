@@ -155,9 +155,9 @@
 </script>
 
 <div class="space-y-3">
-  <div class="grid gap-3 md:grid-cols-[23rem_minmax(0,1fr)]">
-    <div class="max-h-[58vh] space-y-3 overflow-y-auto pr-1">
-      <section class="space-y-1.5">
+  <div class="grid gap-3 lg:grid-cols-[minmax(0,1fr)_21rem] lg:items-start">
+    <div class="order-2 grid gap-3 sm:grid-cols-2 lg:order-1">
+      <section class="space-y-2 rounded-md border border-[var(--line)] p-2.5">
         <p class="text-[10px] font-semibold uppercase tracking-wide text-[var(--muted)]">Header</p>
         <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-author">
           <span class="text-[var(--ink)]">Small text above the title</span>
@@ -169,7 +169,7 @@
             spellcheck="false"
           />
         </label>
-        <div class="grid gap-1.5 sm:grid-cols-2">
+        <div class="grid gap-1.5">
           <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-author-icon">
             <span class="text-[var(--ink)]">Icon URL</span>
             <input
@@ -193,7 +193,7 @@
         </div>
       </section>
 
-      <section class="space-y-1.5 border-t border-[var(--line)] pt-2">
+      <section class="space-y-2 rounded-md border border-[var(--line)] p-2.5">
         <p class="text-[10px] font-semibold uppercase tracking-wide text-[var(--muted)]">Text</p>
         <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-title">
           <span class="text-[var(--ink)]">Title</span>
@@ -228,7 +228,7 @@
         </label>
       </section>
 
-      <section class="space-y-1.5 border-t border-[var(--line)] pt-2">
+      <section class="space-y-2 rounded-md border border-[var(--line)] p-2.5">
         <p class="text-[10px] font-semibold uppercase tracking-wide text-[var(--muted)]">Fields</p>
         <div class="flex flex-wrap gap-1 text-[11px] text-[var(--muted)]">
           {#each BUILTINS as field (field.id)}
@@ -263,7 +263,7 @@
         </label>
       </section>
 
-      <section class="space-y-1.5 border-t border-[var(--line)] pt-2">
+      <section class="space-y-2 rounded-md border border-[var(--line)] p-2.5">
         <p class="text-[10px] font-semibold uppercase tracking-wide text-[var(--muted)]">Pictures</p>
         <div class="flex gap-1">
           {#each IMAGE_MODES as mode (mode.id)}
@@ -307,7 +307,7 @@
           />
         </label>
         {#if style.imageMode === "card"}
-          <div class="grid gap-1.5 sm:grid-cols-2">
+          <div class="grid gap-1.5">
             <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-card-size">
               <span class="text-[var(--ink)]">Card size</span>
               <input
@@ -367,9 +367,9 @@
         {/if}
       </section>
 
-      <section class="space-y-1.5 border-t border-[var(--line)] pt-2">
+      <section class="space-y-2 rounded-md border border-[var(--line)] p-2.5">
         <p class="text-[10px] font-semibold uppercase tracking-wide text-[var(--muted)]">Footer</p>
-        <div class="grid gap-1.5 sm:grid-cols-2">
+        <div class="grid gap-1.5">
           <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="embed-footer">
             <span class="text-[var(--ink)]">Text</span>
             <input
@@ -397,7 +397,7 @@
         </label>
       </section>
 
-      <section class="space-y-1 border-t border-[var(--line)] pt-2">
+      <section class="space-y-2 rounded-md border border-[var(--line)] p-2.5">
         <p class="text-[10px] font-semibold uppercase tracking-wide text-[var(--muted)]">Colours</p>
         <div class="grid gap-1">
           <label class="flex items-center gap-2 rounded-md border border-[var(--line)] px-2 py-1">
@@ -433,13 +433,15 @@
         </div>
       </section>
 
-      <p class="text-[10px] leading-snug text-[var(--muted)]">
+      <p class="text-[10px] leading-snug text-[var(--muted)] sm:col-span-2">
         Placeholders: {PLACEHOLDERS.join(" ")}. An unknown placeholder stays as typed. An empty
         title, description or footer is left out.
       </p>
     </div>
 
-    <div class="space-y-1.5">
+    <div
+      class="order-1 space-y-1.5 lg:order-2 lg:sticky lg:top-0 lg:bg-[var(--surface)] lg:pt-1 lg:pb-2"
+    >
       <div class="flex items-center justify-between gap-1">
         <span class="text-[11px] font-semibold text-[var(--ink)]">Preview</span>
         <div class="flex gap-0.5">

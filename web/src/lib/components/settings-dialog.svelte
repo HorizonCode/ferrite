@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
-  import { LoaderCircle, Plus, RefreshCw, Trash2 } from "@lucide/svelte";
+  import { LoaderCircle, Plus, RefreshCw, Stethoscope, Trash2 } from "@lucide/svelte";
 
   import {
     api,
@@ -207,7 +207,7 @@
 </script>
 
 <Dialog.Root bind:open>
-  <Dialog.Content class={tab === "alerts" ? "max-w-4xl" : "max-w-2xl"}>
+  <Dialog.Content class={tab === "alerts" ? "max-w-5xl" : "max-w-2xl"}>
     <div class="max-h-[85vh] space-y-4 overflow-y-auto p-6">
       <Dialog.Header>
         <Dialog.Title>Settings</Dialog.Title>
@@ -236,7 +236,8 @@
           class="ml-auto flex items-center gap-1 px-2 py-1 text-[var(--muted)] hover:text-[var(--ink)]"
           onclick={() => void refresh()}
           disabled={loading}
-          title="Reload"
+          title="Reload settings and secrets"
+          aria-label="Reload settings and secrets"
         >
           <RefreshCw class={loading ? "spin h-3 w-3" : "h-3 w-3"} />
         </button>
@@ -245,27 +246,27 @@
       {#if tab === "alerts"}
         <div class="space-y-4">
           <form
-            class="space-y-1"
+            class="setting-row"
             onsubmit={(event) => {
               event.preventDefault();
               void saveSetting("alert:command", alertCommand);
             }}
           >
-            <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="alert-command">
-              <span class="font-semibold text-[var(--ink)]">Alert command</span>
+            <div class="setting-copy">
+              <label class="setting-label" for="alert-command">Alert command</label>
+              <p class="setting-hint">
+                A shell command that runs on an event. FERRITE_NAME, FERRITE_EVENT, FERRITE_ID,
+                FERRITE_CODE and FERRITE_MESSAGE are set. Empty turns alerts off.
+              </p>
+            </div>
+            <div class="setting-control">
               <input
                 id="alert-command"
-                class="text-input w-full"
+                class="text-input setting-input"
                 bind:value={alertCommand}
                 placeholder="curl -fsS -X POST https://example.test/hook -d @-"
                 spellcheck="false"
               />
-              <span>
-                A shell command that runs on an event. FERRITE_NAME, FERRITE_EVENT,
-                FERRITE_ID, FERRITE_CODE and FERRITE_MESSAGE are set. Empty turns alerts off.
-              </span>
-            </label>
-            <div class="flex justify-end">
               <Button size="sm" type="submit" disabled={saving}>
                 {#if saving}<LoaderCircle class="spin" />{/if} Save
               </Button>
@@ -273,27 +274,27 @@
           </form>
 
           <form
-            class="space-y-1"
+            class="setting-row"
             onsubmit={(event) => {
               event.preventDefault();
               void saveSetting("alert:events", alertEvents);
             }}
           >
-            <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="alert-events">
-              <span class="font-semibold text-[var(--ink)]">Events</span>
+            <div class="setting-copy">
+              <label class="setting-label" for="alert-events">Events</label>
+              <p class="setting-hint">
+                Comma-separated. The default is error,restart,memory-restart,health-failed. The
+                command and the Discord webhook both use this list. An empty list turns alerts off.
+              </p>
+            </div>
+            <div class="setting-control">
               <input
                 id="alert-events"
-                class="text-input w-full font-mono"
+                class="text-input setting-input font-mono"
                 bind:value={alertEvents}
                 placeholder="error,restart,memory-restart,health-failed"
                 spellcheck="false"
               />
-              <span>
-                Comma-separated. The default is error,restart,memory-restart,health-failed. The
-                command and the Discord webhook both use this list. An empty list turns alerts off.
-              </span>
-            </label>
-            <div class="flex justify-end">
               <Button size="sm" type="submit" disabled={saving}>
                 {#if saving}<LoaderCircle class="spin" />{/if} Save
               </Button>
@@ -301,34 +302,34 @@
           </form>
 
           <form
-            class="space-y-1"
+            class="setting-row"
             onsubmit={(event) => {
               event.preventDefault();
               void saveSetting("alert:discord", alertDiscord);
             }}
           >
-            <label class="block space-y-1 text-[11px] text-[var(--muted)]" for="alert-discord">
-              <span class="font-semibold text-[var(--ink)]">Discord webhook</span>
+            <div class="setting-copy">
+              <label class="setting-label" for="alert-discord">Discord webhook</label>
+              <p class="setting-hint">
+                Ferrite posts one embed per event, with the app, the event, the exit code and the
+                message. Empty turns Discord alerts off.
+              </p>
+            </div>
+            <div class="setting-control">
               <input
                 id="alert-discord"
-                class="text-input w-full font-mono"
+                class="text-input setting-input font-mono"
                 bind:value={alertDiscord}
                 placeholder="https://discord.com/api/webhooks/…"
                 spellcheck="false"
               />
-              <span>
-                Ferrite posts one embed per event, with the app, the event, the exit code and the
-                message. Empty turns Discord alerts off.
-              </span>
-            </label>
-            <div class="flex justify-end">
               <Button size="sm" type="submit" disabled={saving}>
                 {#if saving}<LoaderCircle class="spin" />{/if} Save
               </Button>
             </div>
           </form>
 
-          <div class="space-y-2 border-t border-[var(--line)] pt-4">
+          <div class="space-y-2 border-t border-[var(--line)] pt-5">
             <div>
               <p class="text-xs font-semibold text-[var(--ink)]">Embed design</p>
               <p class="text-[11px] text-[var(--muted)]">
@@ -438,8 +439,8 @@
               {/if}
             </p>
             <Button size="sm" variant="outline" disabled={doctorBusy} onclick={() => void runDoctor()}>
-              {#if doctorBusy}<LoaderCircle class="spin" />{:else}<RefreshCw />{/if}
-              Run
+              {#if doctorBusy}<LoaderCircle class="spin" />{:else}<Stethoscope />{/if}
+              Run checks
             </Button>
           </div>
 
