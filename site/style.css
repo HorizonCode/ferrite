@@ -629,40 +629,17 @@ html {
   font-size: 12.5px;
 }
 
-/* Page transitions. Only the article and its table of contents change; the
-   header and the sidebar switch at once. Chrome runs these across pages. */
-@view-transition {
-  navigation: auto;
-}
-
-.content {
-  view-transition-name: page-content;
-}
-
+/* A page change fades the article and its table of contents in, 200ms at
+   most. page.js fades them out before a link leads to another page. The
+   header and the sidebar never move. */
+.content,
 .toc {
-  view-transition-name: page-toc;
+  animation: docs-in 200ms ease;
 }
 
-/* Keep the navbar, the sidebar and the footer still: the new copy shows at
-   once and the old one is never painted, so they never disappear. */
-::view-transition-old(root) {
-  animation: none;
-  opacity: 0;
-}
-
-::view-transition-new(root) {
-  animation: none;
-  opacity: 1;
-}
-
-::view-transition-old(page-content),
-::view-transition-old(page-toc) {
-  animation: docs-out 160ms ease both;
-}
-
-::view-transition-new(page-content),
-::view-transition-new(page-toc) {
-  animation: docs-in 240ms ease both;
+html.is-leaving .content,
+html.is-leaving .toc {
+  animation: docs-out 120ms ease both;
 }
 
 @keyframes docs-out {
@@ -674,15 +651,14 @@ html {
 @keyframes docs-in {
   from {
     opacity: 0;
-    transform: translateY(6px);
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  ::view-transition-old(page-content),
-  ::view-transition-new(page-content),
-  ::view-transition-old(page-toc),
-  ::view-transition-new(page-toc) {
+  .content,
+  .toc,
+  html.is-leaving .content,
+  html.is-leaving .toc {
     animation: none;
   }
 }
