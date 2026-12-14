@@ -564,6 +564,25 @@ a:hover {
   text-decoration: none;
 }
 
+/* The section in view, marked by page.js while the page scrolls. */
+.toc a.is-active,
+.toc-inline a.is-active {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* Jump to a heading below the sticky header, and glide there. */
+html {
+  scroll-behavior: smooth;
+  scroll-padding-top: 84px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+}
+
 .toc-level-3 a {
   padding-left: 12px;
   font-size: 12px;

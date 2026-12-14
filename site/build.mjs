@@ -294,6 +294,7 @@ function shell({ page, title, body, toc }) {
   <meta name="theme-color" content="#111114" media="(prefers-color-scheme: dark)">
   <link rel="icon" href="assets/ferrite-icon-light.svg">
   <link rel="stylesheet" href="style.css">
+  <script src="page.js" defer></script>
   <script>${themeScript}</script>
 </head>
 <body>
@@ -380,6 +381,7 @@ await cp(path.join(root, "assets"), path.join(outDir, "assets"), {
 });
 await cp(path.join(siteDir, "style.css"), path.join(outDir, "style.css"));
 await cp(path.join(siteDir, "search.js"), path.join(outDir, "search.js"));
+await cp(path.join(siteDir, "page.js"), path.join(outDir, "page.js"));
 await writeFile(path.join(outDir, "search-index.json"), JSON.stringify(searchIndex));
 await writeFile(path.join(outDir, ".nojekyll"), "");
 
