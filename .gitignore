@@ -21,5 +21,9 @@ web/node_modules/
 crates/ferrite-assets/web/
 
 # Docs site
-site/node_modules/
-site/dist/
+docs-site/node_modules/
+docs-site/dist/
+docs-site/build/
+docs-site/.svelte-kit/
+docs-site/static/assets/
+docs-site/static/search-index.json

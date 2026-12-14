@@ -1,0 +1,3 @@
+// Every page is a static file: `index.html`, `installation.html`, ...
+export const prerender = true;
+export const ssr = true;

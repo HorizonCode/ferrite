@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="icon" href="assets/ferrite-icon-light.svg" />
+    <link rel="stylesheet" href="style.css" />
+    <script>
+      // Pick the theme before the first paint, so the page never flashes.
+      (function () {
+        var key = "ferrite.theme";
+        var mode = "system";
+        try {
+          var stored = localStorage.getItem(key);
+          if (stored === "system" || stored === "light" || stored === "dark") mode = stored;
+        } catch (error) {}
+        var dark =
+          mode === "dark" ||
+          (mode === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.classList.toggle("dark", dark);
+      })();
+    </script>
+    %sveltekit.head%
+  </head>
+  <!-- Every page is a full HTML file, so each link is a normal page load;
+       the client router would look for a route and show 404 instead. -->
+  <body data-sveltekit-reload data-sveltekit-preload-data="off">
+    <div style="display: contents">%sveltekit.body%</div>
+  </body>
+</html>

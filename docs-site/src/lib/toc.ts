@@ -1,75 +1,39 @@
-// Fade the article out before a link leads to another page of the docs, so
-// the next page starts from a clean frame. style.css fades it in again.
-(() => {
-  "use strict";
-
-  // Keep in sync with the `docs-out` duration in style.css.
-  const LEAVE_MS = 120;
-  let leaving = false;
-
-  document.addEventListener("click", (event) => {
-    if (leaving || event.defaultPrevented || event.button !== 0) return;
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    if (!(event.target instanceof Element)) return;
-
-    const link = event.target.closest("a[href]");
-    if (!link || (link.target && link.target !== "_self") || link.hasAttribute("download")) return;
-
-    const url = new URL(link.getAttribute("href"), location.href);
-    if (url.origin !== location.origin) return;
-    // A link to another spot on this page stays here; the browser scrolls.
-    if (url.pathname === location.pathname && url.search === location.search) return;
-
-    event.preventDefault();
-    leaving = true;
-    document.documentElement.classList.add("is-leaving");
-    window.setTimeout(() => {
-      location.href = url.href;
-    }, LEAVE_MS);
-  });
-
-  // A page taken from the browser cache kept the class: show it again.
-  window.addEventListener("pageshow", () => {
-    leaving = false;
-    document.documentElement.classList.remove("is-leaving");
-  });
-})();
-
 // Highlight the "On this page" entry of the section in view.
 //
-// The build writes the same list twice: the sticky one on the right and the
-// inline one that narrow screens show above the article. Both get the mark.
-(() => {
-  "use strict";
+// The page shows the same list twice: the sticky one on the right and the
+// inline one that narrow screens put above the article. Both get the mark.
 
-  const links = new Map();
-  for (const anchor of document.querySelectorAll(".toc a[href^='#'], .toc-inline a[href^='#']")) {
-    const id = decodeURIComponent(anchor.getAttribute("href").slice(1));
+export function initToc(): () => void {
+  const links = new Map<string, HTMLAnchorElement[]>();
+  for (const anchor of document.querySelectorAll<HTMLAnchorElement>(
+    ".toc a[href^='#'], .toc-inline a[href^='#']",
+  )) {
+    const id = decodeURIComponent((anchor.getAttribute("href") ?? "").slice(1));
     const group = links.get(id) || [];
     group.push(anchor);
     links.set(id, group);
   }
-  if (links.size === 0) return;
+  if (links.size === 0) return () => {};
 
-  const headings = [...document.querySelectorAll(".content h2[id], .content h3[id]")].filter(
-    (heading) => links.has(heading.id),
-  );
-  if (headings.length === 0) return;
+  const headings = [
+    ...document.querySelectorAll<HTMLElement>(".content h2[id], .content h3[id]"),
+  ].filter((heading) => links.has(heading.id));
+  if (headings.length === 0) return () => {};
 
-  const topbar = document.querySelector(".topbar");
+  const topbar = document.querySelector<HTMLElement>(".topbar");
   // The side list has its own scrollbar on a long page.
-  const sideList = document.querySelector(".toc");
+  const sideList = document.querySelector<HTMLElement>(".toc");
   // Keep in sync with `scroll-padding-top` in style.css.
   const PADDING = 84;
 
-  let current = null;
+  let current: string | null = null;
   // Set while the page glides to the entry named in the URL, so the entries it
   // passes on the way do not take the mark.
-  let locked = null;
+  let locked: string | null = null;
   let lockUntil = 0;
 
   /** Keep one entry visible inside the side list, without moving the page. */
-  const revealInList = (anchors) => {
+  const revealInList = (anchors: HTMLAnchorElement[]): void => {
     if (!sideList) return;
     const box = sideList.getBoundingClientRect();
     const margin = 10;
@@ -90,7 +54,7 @@
     }
   };
 
-  const setActive = (id) => {
+  const setActive = (id: string): void => {
     if (id === current) return;
     current = id;
     for (const [key, group] of links) {
@@ -105,7 +69,7 @@
   };
 
   /** Where the page must stand to show one heading below the sticky header. */
-  const scrollTarget = (element) => {
+  const scrollTarget = (element: HTMLElement): number => {
     const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
     const top = element.getBoundingClientRect().top + window.scrollY - PADDING;
     return Math.min(Math.max(0, top), max);
@@ -120,7 +84,7 @@
     });
   };
 
-  const update = () => {
+  const update = (): void => {
     if (locked) {
       const heading = document.getElementById(locked);
       // Hold the mark until the page arrives, or until the wait runs out.
@@ -147,7 +111,7 @@
   };
 
   /** Mark the entry of the URL now, and keep it while the page moves there. */
-  const lockToHash = () => {
+  const lockToHash = (): void => {
     const id = decodeURIComponent(location.hash.slice(1));
     if (!id || !links.has(id)) {
       locked = null;
@@ -159,26 +123,41 @@
     setActive(id);
   };
 
-  window.addEventListener("scroll", schedule, { passive: true });
-  window.addEventListener("resize", schedule);
-  // Back, forward and a click on a TOC entry change the URL at once; the page
-  // then scrolls to the entry. Follow the URL, not the spaces in between.
-  window.addEventListener("hashchange", lockToHash);
-  window.addEventListener("popstate", lockToHash);
-  // A restored page is already in place, so read the position as it is.
-  window.addEventListener("pageshow", schedule);
-  // A wheel, a touch or a key means the visitor drives now: drop the lock.
-  for (const type of ["wheel", "touchstart", "keydown"]) {
-    window.addEventListener(
-      type,
-      () => {
-        locked = null;
-        schedule();
-      },
-      { passive: true },
-    );
-  }
+  const release = (): void => {
+    locked = null;
+    schedule();
+  };
+
+  const listen = (
+    target: EventTarget,
+    type: string,
+    handler: EventListener,
+    options?: AddEventListenerOptions,
+  ): (() => void) => {
+    target.addEventListener(type, handler, options);
+    return () => target.removeEventListener(type, handler, options);
+  };
+
+  const stop = [
+    listen(window, "scroll", schedule, { passive: true }),
+    listen(window, "resize", schedule),
+    // Back, forward and a click on a TOC entry change the URL at once; the
+    // page then scrolls to the entry. Follow the URL, not the spaces between.
+    listen(window, "hashchange", lockToHash),
+    listen(window, "popstate", lockToHash),
+    // A restored page is already in place, so read the position as it is.
+    listen(window, "pageshow", schedule),
+    // A wheel, a touch or a key means the visitor drives now: drop the lock.
+    ...["wheel", "touchstart", "keydown"].map((type) =>
+      listen(window, type, release, { passive: true }),
+    ),
+  ];
 
   if (location.hash) lockToHash();
   else update();
-})();
+
+  return () => {
+    for (const off of stop) off();
+    window.cancelAnimationFrame(frame);
+  };
+}
