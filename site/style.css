@@ -643,11 +643,16 @@ html {
   view-transition-name: page-toc;
 }
 
-/* Keep the header, the sidebar and the footer still. */
-::view-transition-old(root),
-::view-transition-new(root) {
+/* Keep the navbar, the sidebar and the footer still: the new copy shows at
+   once and the old one is never painted, so they never disappear. */
+::view-transition-old(root) {
   animation: none;
   opacity: 0;
+}
+
+::view-transition-new(root) {
+  animation: none;
+  opacity: 1;
 }
 
 ::view-transition-old(page-content),
