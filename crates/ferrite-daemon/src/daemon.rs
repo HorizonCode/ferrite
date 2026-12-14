@@ -428,6 +428,12 @@ impl Daemon {
                 self.drop_child(&child).await;
             }
         }
+        // A stopped app must not get new module processes; a toggle in the
+        // dashboard or `fe module` can land on a stopped app.
+        let status = app.snap.read().await.status;
+        if !matches!(status, ProcStatus::Launching | ProcStatus::Online) {
+            return warnings;
+        }
         let running: Vec<String> = self
             .children_of(app.id)
             .await

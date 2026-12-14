@@ -1620,9 +1620,11 @@ async fn handle(mut stream: TcpStream, token: Option<String>) -> Result<()> {
                             .await
                         }
                     };
+                    // The browser encodes the name, and a module name may
+                    // hold spaces or other characters that need decoding.
                     let command = Command::SetModule {
                         target: target.clone(),
-                        module: module.to_string(),
+                        module: percent_decode(module),
                         enabled,
                     };
                     return match client.request(command).await {
