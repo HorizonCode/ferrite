@@ -1,0 +1,7 @@
+{
+  "name": "ferrite-docker-updater",
+  "version": "0.1.0",
+  "private": true,
+  "main": "index.js",
+  "description": "Ferrite module: pull new Docker images and recreate the containers"
+}

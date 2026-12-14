@@ -252,6 +252,16 @@ README shows the configuration and the commands.
 
 See [examples/modules/git-updater](../examples/modules/git-updater).
 
+### Example: keep Docker containers up to date
+
+`examples/modules/docker-updater` runs next to a Docker Compose stack. It pulls
+the services you name on a timer and compares the local image ID before and
+after the pull. When an image changed, it recreates the stack: with
+`fe restart <app>` for an app that Ferrite manages, or with `compose up -d` for
+a stack outside Ferrite. Its README shows an Immich setup.
+
+See [examples/modules/docker-updater](../examples/modules/docker-updater).
+
 ### Test it before you install it
 
 ```sh

@@ -1,0 +1,19 @@
+{
+  "interval": 3600,
+  "engine": "docker",
+  "fe": "fe",
+  "stacks": [
+    {
+      "name": "immich",
+      "app": "immich",
+      "dir": "/srv/immich",
+      "file": "docker-compose.yml",
+      "services": ["immich-server", "immich-machine-learning"]
+    },
+    {
+      "name": "vaultwarden",
+      "dir": "/srv/vaultwarden",
+      "project": "vaultwarden"
+    }
+  ]
+}
