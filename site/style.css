@@ -536,7 +536,12 @@ a:hover {
 }
 
 .toc-title {
+  /* Stay in view while page.js scrolls the list to the active entry. */
+  position: sticky;
+  top: 0;
   margin: 0 0 8px;
+  padding: 2px 0;
+  background: var(--bg);
   color: var(--muted);
   font-size: 10.5px;
   font-weight: 700;

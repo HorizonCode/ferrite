@@ -20,7 +20,31 @@
   if (headings.length === 0) return;
 
   const topbar = document.querySelector(".topbar");
+  // The side list has its own scrollbar on a long page.
+  const sideList = document.querySelector(".toc");
   let current = null;
+
+  /** Keep one entry visible inside the side list, without moving the page. */
+  const revealInList = (anchors) => {
+    if (!sideList) return;
+    const box = sideList.getBoundingClientRect();
+    const margin = 10;
+    const first = sideList.querySelector("a");
+    for (const anchor of anchors) {
+      if (!sideList.contains(anchor)) continue;
+      // The first entry sits below the title at the top of the list.
+      if (anchor === first) {
+        sideList.scrollTop = 0;
+        continue;
+      }
+      const item = anchor.getBoundingClientRect();
+      if (item.top < box.top + margin) {
+        sideList.scrollTop -= box.top + margin - item.top;
+      } else if (item.bottom > box.bottom - margin) {
+        sideList.scrollTop += item.bottom - (box.bottom - margin);
+      }
+    }
+  };
 
   const update = () => {
     // A heading counts as current once it sits below the sticky header. The
@@ -46,6 +70,7 @@
         else anchor.removeAttribute("aria-current");
       }
     }
+    revealInList(links.get(active) || []);
   };
 
   let frame = 0;
