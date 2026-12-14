@@ -1256,6 +1256,9 @@ is always required for `/api` and both SSE streams. Static UI files remain
 public. Change the bind address with `fe set web:host <host>` or
 `fe set web:port <port>`, then restart the daemon with `fe update`.
 
+Rotate the token with `fe web:rotate`; every open dashboard session is signed
+out at once.
+
 Disable the embedded dashboard and HTTP API with `fe set web:enabled false`,
 then restart the daemon with `fe update`. The daemon then binds no web listener
 and `fe web` reports that the UI is disabled. Unix-socket commands and managed
@@ -1270,6 +1273,26 @@ Routes: `GET /` (dashboard), `GET /api/processes`, `GET /api/processes/:id`,
 `GET /api/events` (SSE). The legacy `/processes…` and `/logs/:id` paths keep
 working. The UI is embedded in the daemon binary, so no Node.js is needed at
 runtime.
+
+## fe web:rotate
+
+```
+Replace the web token and sign out every dashboard session
+
+Usage: fe web:rotate [OPTIONS]
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+`fe web:rotate` writes a new random token to `~/.ferrite/web.token` and hands it
+to the running daemon. Every open dashboard session is signed out: its next
+request gets `401`, its event stream closes, and it shows the **Token** panel
+again. Paste the new token to sign in. The alias `fe web-rotate` does the same.
 
 ## fe serve
 

@@ -132,6 +132,8 @@ pub struct Daemon {
     pub logs: Arc<LogRegistry>,
     pub config: RwLock<GlobalConfig>,
     pub wrapper_path: PathBuf,
+    /// The token the web UI checks; `fe web:rotate` replaces it.
+    pub web_token: ferrite_api::web::TokenState,
 }
 
 impl Daemon {
@@ -152,6 +154,7 @@ impl Daemon {
             logs: Arc::new(LogRegistry::new(rotation)),
             config: RwLock::new(config),
             wrapper_path,
+            web_token: ferrite_api::web::TokenState::new(None),
         })
     }
 
@@ -1033,6 +1036,13 @@ impl Daemon {
                     Ok(Err(error)) => Err(error),
                     Err(_) => Err("the app did not answer the trigger".into()),
                 }
+            }
+            Command::RotateWebToken => {
+                let token = ferrite_api::web::rotate_token(&self.paths.web_token_file())
+                    .map_err(|error| format!("{error:#}"))?;
+                // The new token also ends every open event stream.
+                self.web_token.replace(token.clone());
+                Ok((Reply::Text { text: token }, Vec::new()))
             }
             Command::Env { targets } => {
                 let apps = self.resolve(&targets).await?;

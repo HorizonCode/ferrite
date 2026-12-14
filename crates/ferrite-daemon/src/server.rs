@@ -292,6 +292,9 @@ async fn start_web(paths: &Paths, daemon: &Arc<Daemon>) {
             return;
         }
     };
+    // The token stays in this state, so `fe web:rotate` can replace it while the
+    // listener runs.
+    daemon.web_token.replace(token);
     let listener = match TcpListener::bind(addr).await {
         Ok(listener) => listener,
         Err(error) => {
@@ -309,8 +312,9 @@ async fn start_web(paths: &Paths, daemon: &Arc<Daemon>) {
     if let Err(error) = std::fs::write(paths.web_url_file(), format!("http://{local}/\n")) {
         eprintln!("ferrite daemon: cannot record the web UI address: {error}");
     }
+    let web_token = daemon.web_token.clone();
     tokio::spawn(async move {
-        if let Err(error) = ferrite_api::web::serve_listener(listener, Some(token)).await {
+        if let Err(error) = ferrite_api::web::serve_listener(listener, web_token).await {
             eprintln!("ferrite daemon: web UI stopped: {error:#}");
         }
     });

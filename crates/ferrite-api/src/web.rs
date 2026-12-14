@@ -43,8 +43,8 @@ use std::io::{self, Write};
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
@@ -68,24 +68,58 @@ use crate::client::{Bus, Client};
 
 pub const DEFAULT_PORT: u16 = 9615;
 
+/// The token the web listener accepts, and a counter that changes when the
+/// token does. `fe web:rotate` replaces the token: the next request of every
+/// open session fails, and every open event stream ends.
+#[derive(Clone)]
+pub struct TokenState {
+    token: Arc<RwLock<Option<String>>>,
+    generation: Arc<AtomicU64>,
+}
+
+impl TokenState {
+    pub fn new(token: Option<String>) -> Self {
+        TokenState {
+            token: Arc::new(RwLock::new(token)),
+            generation: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    pub fn current(&self) -> Option<String> {
+        self.token.read().map(|token| token.clone()).unwrap_or(None)
+    }
+
+    /// Goes up by one each time the token is replaced.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    pub fn replace(&self, token: String) {
+        if let Ok(mut slot) = self.token.write() {
+            *slot = Some(token);
+            self.generation.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
 pub async fn serve(addr: SocketAddr, token: Option<String>) -> Result<()> {
     let listener = TcpListener::bind(addr)
         .await
         .map_err(|e| anyhow!("cannot bind the web server to {addr}: {e}"))?;
-    serve_listener(listener, token).await
+    serve_listener(listener, TokenState::new(token)).await
 }
 
 /// Serve an already-bound listener. The daemon uses this so it can report the
 /// actual address (including ephemeral ports) before accepting requests.
-pub async fn serve_listener(listener: TcpListener, token: Option<String>) -> Result<()> {
+pub async fn serve_listener(listener: TcpListener, state: TokenState) -> Result<()> {
     let addr = listener.local_addr()?;
     println!("ferrite web UI listening on http://{addr}");
     loop {
         match listener.accept().await {
             Ok((stream, _)) => {
-                let token = token.clone();
+                let state = state.clone();
                 tokio::spawn(async move {
-                    let _ = handle(stream, token).await;
+                    let _ = handle(stream, state).await;
                 });
             }
             Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
@@ -98,6 +132,15 @@ pub fn load_or_create_token(path: &Path) -> Result<String> {
     if let Some(token) = read_token(path)? {
         return Ok(token);
     }
+    let token = random_token().context("cannot generate a web access token")?;
+    write_private(path, &token)
+        .with_context(|| format!("cannot write the web token to {}", path.display()))?;
+    Ok(token)
+}
+
+/// Write a new random token. The running listener takes it through
+/// [`TokenState::replace`], which also signs out the open sessions.
+pub fn rotate_token(path: &Path) -> Result<String> {
     let token = random_token().context("cannot generate a web access token")?;
     write_private(path, &token)
         .with_context(|| format!("cannot write the web token to {}", path.display()))?;
@@ -795,7 +838,7 @@ fn fs_listing(requested: Option<String>) -> Result<FsListing> {
     })
 }
 
-async fn handle(mut stream: TcpStream, token: Option<String>) -> Result<()> {
+async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
     let Some(info) = read_request(&mut stream).await else {
         return Ok(());
     };
@@ -814,7 +857,9 @@ async fn handle(mut stream: TcpStream, token: Option<String>) -> Result<()> {
         return serve_static(&mut stream, &info.path).await;
     }
 
-    if !authorized(&info, token.as_deref()) {
+    // Read the token now, not when the connection arrived, so a replaced token
+    // takes effect at once.
+    if !authorized(&info, state.current().as_deref()) {
         return respond(
             &mut stream,
             401,
@@ -1445,7 +1490,7 @@ async fn handle(mut stream: TcpStream, token: Option<String>) -> Result<()> {
                 .await
             }
         };
-        return stream_events(&mut stream, bus).await;
+        return stream_events(&mut stream, bus, state.clone(), state.generation()).await;
     }
 
     if let Some(rest) = api_path.strip_prefix("/logs/") {
@@ -1520,7 +1565,7 @@ async fn handle(mut stream: TcpStream, token: Option<String>) -> Result<()> {
                 .await
             }
         };
-        return stream_events(&mut stream, bus).await;
+        return stream_events(&mut stream, bus, state.clone(), state.generation()).await;
     }
 
     if let Some(rest) = api_path.strip_prefix("/processes/") {
@@ -1766,7 +1811,12 @@ async fn handle(mut stream: TcpStream, token: Option<String>) -> Result<()> {
     .await
 }
 
-async fn stream_events(stream: &mut TcpStream, mut bus: Bus) -> Result<()> {
+async fn stream_events(
+    stream: &mut TcpStream,
+    mut bus: Bus,
+    state: TokenState,
+    generation: u64,
+) -> Result<()> {
     stream
         .write_all(
             b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n\r\n",
@@ -1776,17 +1826,37 @@ async fn stream_events(stream: &mut TcpStream, mut bus: Bus) -> Result<()> {
     // report `onopen` before the first process event arrives.
     stream.write_all(b": connected\nretry: 3000\n\n").await?;
     stream.flush().await?;
-    while let Some(event) = bus.next_event().await {
-        let payload = serde_json::to_string(&event).unwrap_or_default();
-        if stream
-            .write_all(format!("data: {payload}\n\n").as_bytes())
-            .await
-            .is_err()
-        {
+    loop {
+        // A new token ends the stream, so a signed-out dashboard stops getting
+        // events at once instead of at its next poll.
+        if state.generation() != generation {
             break;
         }
-        if stream.flush().await.is_err() {
-            break;
+        match tokio::time::timeout(Duration::from_secs(1), bus.next_event()).await {
+            Ok(Some(event)) => {
+                let payload = serde_json::to_string(&event).unwrap_or_default();
+                if stream
+                    .write_all(format!("data: {payload}\n\n").as_bytes())
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                if stream.flush().await.is_err() {
+                    break;
+                }
+            }
+            Ok(None) => break,
+            Err(_) => {
+                // A comment keeps the stream open through proxies, and gives
+                // the loop a second to notice a rotated token.
+                if stream.write_all(b": ping\n\n").await.is_err() {
+                    break;
+                }
+                if stream.flush().await.is_err() {
+                    break;
+                }
+            }
         }
     }
     Ok(())
@@ -1921,7 +1991,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         tokio::spawn(async move {
-            let _ = serve_listener(listener, Some("test-token".to_string())).await;
+            let _ = serve_listener(listener, TokenState::new(Some("test-token".to_string()))).await;
         });
 
         let denied = http_get(addr, "/api/alert/card.png", None).await;
@@ -1952,7 +2022,7 @@ mod tests {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         tokio::spawn(async move {
-            let _ = serve_listener(listener, Some("test-token".to_string())).await;
+            let _ = serve_listener(listener, TokenState::new(Some("test-token".to_string()))).await;
         });
 
         let denied = http_get(addr, "/api/setup", None).await;
@@ -1961,6 +2031,40 @@ mod tests {
         let allowed = http_get(addr, "/api/setup", Some("test-token")).await;
         assert!(allowed.starts_with("HTTP/1.1 200"), "{allowed}");
         assert!(allowed.contains("\"first_run\""), "{allowed}");
+    }
+
+    #[tokio::test]
+    async fn a_rotated_token_signs_out_the_open_sessions() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let state = TokenState::new(Some("test-token".to_string()));
+        let server = state.clone();
+        tokio::spawn(async move {
+            let _ = serve_listener(listener, server).await;
+        });
+
+        let allowed = http_get(addr, "/api/config", Some("test-token")).await;
+        assert!(allowed.starts_with("HTTP/1.1 200"), "{allowed}");
+
+        state.replace("test-token-2".to_string());
+
+        let old = http_get(addr, "/api/config", Some("test-token")).await;
+        assert!(old.starts_with("HTTP/1.1 401"), "{old}");
+        let new = http_get(addr, "/api/config", Some("test-token-2")).await;
+        assert!(new.starts_with("HTTP/1.1 200"), "{new}");
+    }
+
+    #[test]
+    fn rotate_replaces_the_token_file() {
+        let dir = std::env::temp_dir().join(format!("ferrite-web-rotate-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("web.token");
+        let first = load_or_create_token(&path).expect("create token");
+        let second = rotate_token(&path).expect("rotate token");
+        assert_ne!(first, second);
+        assert_eq!(second.len(), 64);
+        assert_eq!(read_token(&path).expect("read token"), Some(second));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

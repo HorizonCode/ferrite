@@ -98,6 +98,9 @@ pub enum Command {
     Env {
         targets: Vec<String>,
     },
+    /// Replace the web token. The reply holds the new token, and every open
+    /// dashboard session is signed out.
+    RotateWebToken,
     /// Switch one module of one app on or off. The reply holds the new record of
     /// the app, with its module list.
     SetModule {

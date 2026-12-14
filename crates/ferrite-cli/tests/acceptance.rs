@@ -1545,3 +1545,19 @@ fn startup_prints_the_unit_only_when_asked() {
     assert!(output.contains("# detected init system: systemd"), "{output}");
     assert!(output.contains("systemctl enable"), "{output}");
 }
+
+#[test]
+fn web_rotate_gives_a_new_token() {
+    let sandbox = Sandbox::new("web-rotate");
+    let path = sandbox.home.join("web.token");
+    let first = sandbox.fe_ok(&["web:rotate"]);
+    let token1 = std::fs::read_to_string(&path).unwrap().trim().to_string();
+    assert_eq!(token1.len(), 64, "{first}");
+    assert!(first.contains(&token1), "{first}");
+
+    let second = sandbox.fe_ok(&["web:rotate"]);
+    let token2 = std::fs::read_to_string(&path).unwrap().trim().to_string();
+    assert_ne!(token1, token2, "the token must change");
+    assert!(second.contains(&token2), "{second}");
+    assert!(!second.contains(&token1), "{second}");
+}

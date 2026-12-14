@@ -536,6 +536,9 @@ pub enum Cmd {
     },
     /// Show the daemon's web UI address and access token
     Web,
+    /// Replace the web token and sign out every dashboard session
+    #[command(name = "web:rotate", visible_alias = "web-rotate")]
+    WebRotate,
     /// Serve a directory as a managed process
     Serve {
         path: Option<String>,
@@ -773,6 +776,7 @@ fn first_run_setup(command: &Cmd) -> bool {
             | Cmd::Uninstall { .. }
             | Cmd::InternalServe { .. }
             | Cmd::Web
+            | Cmd::WebRotate
             | Cmd::Deploy { .. }
             | Cmd::Ecosystem { .. }
             | Cmd::ModuleGenerate { .. }
@@ -923,6 +927,7 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
         Cmd::Update => c::update(global).await,
         Cmd::Ecosystem { format, force } => c::ecosystem(format, force, global),
         Cmd::Web => c::web(global).await,
+        Cmd::WebRotate => c::web_rotate(global).await,
         Cmd::Serve {
             path,
             port,

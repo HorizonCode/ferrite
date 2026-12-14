@@ -1907,6 +1907,35 @@ pub async fn web(global: &Global) -> Result<()> {
     Ok(())
 }
 
+/// `fe web:rotate`: replace the token and print the new one. The daemon ends
+/// every open dashboard session when the token changes.
+pub async fn web_rotate(global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    let (reply, _) = client.request(Command::RotateWebToken).await?;
+    let token = match reply {
+        Reply::Text { text } => text,
+        _ => bail!("the daemon did not return a new token"),
+    };
+    if global.silent {
+        return Ok(());
+    }
+    render::done(
+        "rotated the web token; every dashboard session is signed out",
+        global.color(),
+    );
+    if let Ok(url) = std::fs::read_to_string(Paths::new().web_url_file()) {
+        if !url.trim().is_empty() {
+            render::note(format!("Web UI: {}", url.trim()), global.color());
+        }
+    }
+    render::hint(&format!("Token:  {token}"), global.color());
+    render::hint(
+        "Open the dashboard again and paste this token; the old tabs stay signed out.",
+        global.color(),
+    );
+    Ok(())
+}
+
 pub async fn serve(
     path: Option<String>,
     port: Option<u16>,
