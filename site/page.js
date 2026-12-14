@@ -22,7 +22,14 @@
   const topbar = document.querySelector(".topbar");
   // The side list has its own scrollbar on a long page.
   const sideList = document.querySelector(".toc");
+  // Keep in sync with `scroll-padding-top` in style.css.
+  const PADDING = 84;
+
   let current = null;
+  // Set while the page glides to the entry named in the URL, so the entries it
+  // passes on the way do not take the mark.
+  let locked = null;
+  let lockUntil = 0;
 
   /** Keep one entry visible inside the side list, without moving the page. */
   const revealInList = (anchors) => {
@@ -46,7 +53,46 @@
     }
   };
 
+  const setActive = (id) => {
+    if (id === current) return;
+    current = id;
+    for (const [key, group] of links) {
+      const on = key === id;
+      for (const anchor of group) {
+        anchor.classList.toggle("is-active", on);
+        if (on) anchor.setAttribute("aria-current", "location");
+        else anchor.removeAttribute("aria-current");
+      }
+    }
+    revealInList(links.get(id) || []);
+  };
+
+  /** Where the page must stand to show one heading below the sticky header. */
+  const scrollTarget = (element) => {
+    const max = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    const top = element.getBoundingClientRect().top + window.scrollY - PADDING;
+    return Math.min(Math.max(0, top), max);
+  };
+
+  let frame = 0;
+  const schedule = () => {
+    if (frame) return;
+    frame = window.requestAnimationFrame(() => {
+      frame = 0;
+      update();
+    });
+  };
+
   const update = () => {
+    if (locked) {
+      const heading = document.getElementById(locked);
+      // Hold the mark until the page arrives, or until the wait runs out.
+      if (heading && Math.abs(window.scrollY - scrollTarget(heading)) > 3) {
+        if (performance.now() < lockUntil) return;
+      }
+      locked = null;
+    }
+
     // A heading counts as current once it sits below the sticky header. The
     // margin is larger than `scroll-padding-top`, so a heading that a TOC click
     // just moved into place is marked at once.
@@ -60,29 +106,42 @@
     if (window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 4) {
       active = headings[headings.length - 1].id;
     }
-    if (active === current) return;
-    current = active;
-    for (const [id, group] of links) {
-      const on = id === active;
-      for (const anchor of group) {
-        anchor.classList.toggle("is-active", on);
-        if (on) anchor.setAttribute("aria-current", "location");
-        else anchor.removeAttribute("aria-current");
-      }
-    }
-    revealInList(links.get(active) || []);
+    setActive(active);
   };
 
-  let frame = 0;
-  const schedule = () => {
-    if (frame) return;
-    frame = window.requestAnimationFrame(() => {
-      frame = 0;
-      update();
-    });
+  /** Mark the entry of the URL now, and keep it while the page moves there. */
+  const lockToHash = () => {
+    const id = decodeURIComponent(location.hash.slice(1));
+    if (!id || !links.has(id)) {
+      locked = null;
+      schedule();
+      return;
+    }
+    locked = id;
+    lockUntil = performance.now() + 1600;
+    setActive(id);
   };
 
   window.addEventListener("scroll", schedule, { passive: true });
   window.addEventListener("resize", schedule);
-  update();
+  // Back, forward and a click on a TOC entry change the URL at once; the page
+  // then scrolls to the entry. Follow the URL, not the spaces in between.
+  window.addEventListener("hashchange", lockToHash);
+  window.addEventListener("popstate", lockToHash);
+  // A restored page is already in place, so read the position as it is.
+  window.addEventListener("pageshow", schedule);
+  // A wheel, a touch or a key means the visitor drives now: drop the lock.
+  for (const type of ["wheel", "touchstart", "keydown"]) {
+    window.addEventListener(
+      type,
+      () => {
+        locked = null;
+        schedule();
+      },
+      { passive: true },
+    );
+  }
+
+  if (location.hash) lockToHash();
+  else update();
 })();
