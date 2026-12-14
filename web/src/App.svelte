@@ -36,13 +36,16 @@
   }
 
   /// The app list. Module processes belong to their app, which shows them in
-  /// its own card, so they are not apps of their own here.
+  /// its own card, so they are not apps of their own here. They are kept apart
+  /// as the modules installed on this host.
   async function loadRecords(): Promise<ProcessRecord[]> {
     const all = await api.list();
+    installedModules = all.filter((record) => record.module);
     return all.filter((record) => !record.module);
   }
 
   let records = $state<ProcessRecord[]>([]);
+  let installedModules = $state<ProcessRecord[]>([]);
   let error = $state("");
   let loading = $state(true);
   let refreshing = $state(false);
@@ -453,6 +456,7 @@
         {#if detailId !== null}
           <ProcessDetail
             record={detailRecord}
+            installed={installedModules}
             processId={detailId}
             {loading}
             busy={busy[detailId]}

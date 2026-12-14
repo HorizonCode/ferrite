@@ -38,6 +38,8 @@
     onAction: (action: Action) => void;
     /** Ask the page to reload the record after a module switch. */
     onModuleChanged?: () => void | Promise<void>;
+    /** Modules installed on this host, to choose from when one is added. */
+    installed?: ProcessRecord[];
   };
 
   type DeclarationRow = {
@@ -60,6 +62,7 @@
     onOpenLog,
     onAction,
     onModuleChanged,
+    installed = [],
   }: Props = $props();
 
   function taskLines(tasks: ProcessTask[]): string {
@@ -111,6 +114,10 @@
 
   const modules = $derived(record?.modules ?? []);
   const enabledModules = $derived(modules.filter((module) => module.enabled).length);
+  /** Installed modules that this app does not use yet. */
+  const availableModules = $derived(
+    installed.filter((candidate) => !modules.some((own) => own.name === candidate.name)),
+  );
   let moduleDraft = $state<ModuleForm | null>(null);
   /** Name of the module being edited; null while a new module is added. */
   let moduleEditKey = $state<string | null>(null);
@@ -162,9 +169,24 @@
   }
 
   function startAddModule() {
-    moduleDraft = { name: "", script: "", enabled: true, env: "", args: "" };
+    const first = availableModules[0];
+    moduleDraft = {
+      name: first?.name ?? "",
+      script: first?.script ?? "",
+      enabled: true,
+      env: "",
+      args: "",
+    };
     moduleEditKey = null;
     moduleError = "";
+  }
+
+  /** Take the name and the script of one installed module. */
+  function chooseModule(name: string) {
+    const option = availableModules.find((candidate) => candidate.name === name);
+    if (!moduleDraft) return;
+    moduleDraft.name = option?.name ?? "";
+    moduleDraft.script = option?.script ?? "";
   }
 
   function startEditModule(module: ProcessModule) {
@@ -193,7 +215,7 @@
     const name = draft.name.trim();
     const script = draft.script.trim();
     if (!name || !script) {
-      moduleError = "A module needs a name and a script.";
+      moduleError = "Choose an installed module first.";
       return;
     }
     let env: Record<string, string>;
@@ -536,14 +558,18 @@
           <button
             class="module-action"
             type="button"
-            disabled={moduleBusy !== null || moduleDraft !== null}
+            disabled={moduleBusy !== null || moduleDraft !== null || availableModules.length === 0}
             onclick={startAddModule}
           >
             Add module
           </button>
         </div>
       </div>
-      {#if modules.length === 0 && !moduleDraft}
+      {#if installed.length === 0 && !moduleDraft}
+        <p class="module-empty">
+          No modules are installed. Run {`fe install <package>`} in a terminal, then add it here.
+        </p>
+      {:else if modules.length === 0 && !moduleDraft}
         <p class="module-empty">
           No modules. Add one to run a helper process with this app, for example a git updater or
           a watchdog.
@@ -560,18 +586,8 @@
                   submitModule();
                 }}
               >
-                <input
-                  class="module-input"
-                  bind:value={moduleDraft.name}
-                  aria-label="Module name"
-                  placeholder="name"
-                />
-                <input
-                  class="module-input is-wide"
-                  bind:value={moduleDraft.script}
-                  aria-label="Module script"
-                  placeholder="./module.js"
-                />
+                <span class="module-name">{moduleDraft.name}</span>
+                <code class="module-script" title={moduleDraft.script}>{moduleDraft.script}</code>
                 <textarea
                   class="module-input is-lines"
                   bind:value={moduleDraft.env}
@@ -666,18 +682,17 @@
                 submitModule();
               }}
             >
-              <input
-                class="module-input"
-                bind:value={moduleDraft.name}
-                aria-label="New module name"
-                placeholder="name"
-              />
-              <input
+              <select
                 class="module-input is-wide"
-                bind:value={moduleDraft.script}
-                aria-label="New module script"
-                placeholder="./module.js"
-              />
+                aria-label="Installed module"
+                value={moduleDraft.name}
+                onchange={(event) => chooseModule(event.currentTarget.value)}
+              >
+                <option value="">Choose an installed module</option>
+                {#each availableModules as option (option.name)}
+                  <option value={option.name}>{option.name} · {option.script}</option>
+                {/each}
+              </select>
               <textarea
                 class="module-input is-lines"
                 bind:value={moduleDraft.env}
@@ -691,7 +706,11 @@
                 aria-label="New module arguments"
                 placeholder="arguments, for example --once"
               />
-              <button class="module-action is-primary" type="submit" disabled={moduleBusy !== null}>
+              <button
+                class="module-action is-primary"
+                type="submit"
+                disabled={moduleBusy !== null || !moduleDraft.name}
+              >
                 Install
               </button>
               <button class="module-action" type="button" onclick={cancelModuleEdit}>Cancel</button>
@@ -703,7 +722,7 @@
         <p class="module-error" role="alert">{moduleError}</p>
       {/if}
       <p class="module-hint">
-        A module starts and stops with the app. Use the path of a script on this host.
+        A module starts and stops with the app. An installed module brings its own script.
       </p>
     </section>
 
