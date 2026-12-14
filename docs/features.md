@@ -304,10 +304,15 @@ it and keeps the process list.
 
 ## Modules
 
+- A module is an app with the module mark: the daemon starts and restarts it,
+  and `fe list` hides it unless you pass `--modules`.
+- `fe install` takes an npm package, an npm spec, a git URL, a local directory
+  or a built-in name.
 - `fe install ferrite-logrotate` adds log rotation as a module.
-- `fe install` also accepts npm specs, git URLs and local paths.
 - `fe uninstall` removes a module. `fe module:generate` starts a new module.
 - `fe publish` and `fe package` shell out to npm.
+
+See [Modules](modules.md).
 
 ## Settings
 

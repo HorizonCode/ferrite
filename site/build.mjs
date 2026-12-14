@@ -45,6 +45,7 @@ const pages = [
     section: "Reference",
   },
   { slug: "containers", file: "docs/containers.md", label: "Containers", section: "Reference" },
+  { slug: "modules", file: "docs/modules.md", label: "Modules", section: "Reference" },
   { slug: "clients", file: "docs/clients.md", label: "Clients", section: "Reference" },
   { slug: "deploy", file: "docs/deploy.md", label: "Deploy", section: "Reference" },
   {

@@ -2144,16 +2144,37 @@ pub async fn uninstall(
         return Ok(());
     }
     let mut client = connect(global).await?;
+    // `fe install` names the work directory after the spec (`./watchdog` gives
+    // `modules/.-watchdog`), so read the cwd of the module before it stops.
+    let modules = Paths::new().modules_dir();
+    let work = client
+        .describe(vec![name.clone()])
+        .await
+        .ok()
+        .and_then(|records| records.into_iter().next())
+        .and_then(|record| module_work_dir(&modules, Path::new(&record.cwd)));
     client.delete(vec![name.clone()], false, false).await?;
-    let paths = Paths::new();
-    let dir = paths.modules_dir().join(util::sanitize_name(&name));
-    if dir.exists() {
-        std::fs::remove_dir_all(&dir)?;
+    let mut dirs = vec![modules.join(util::sanitize_name(&name))];
+    dirs.extend(work);
+    for dir in dirs {
+        if dir.exists() {
+            std::fs::remove_dir_all(&dir)?;
+        }
     }
     if !global.silent {
         render::done(format!("uninstalled `{name}`"), global.color());
     }
     Ok(())
+}
+
+/// The work directory of a module, taken from the cwd of its process. It is one
+/// level under the modules directory; the daemon is not asked for its name.
+fn module_work_dir(modules: &Path, cwd: &Path) -> Option<PathBuf> {
+    let modules = modules.canonicalize().ok()?;
+    let cwd = cwd.canonicalize().ok()?;
+    let rest = cwd.strip_prefix(&modules).ok()?;
+    let first = rest.components().next()?;
+    Some(modules.join(first))
 }
 
 pub fn module_generate(name: String, color: bool) -> Result<()> {
@@ -2438,6 +2459,22 @@ pub fn unstartup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn module_work_dir_comes_from_the_cwd() {
+        let home = std::env::temp_dir().join(format!("fe-uninstall-{}", std::process::id()));
+        let modules = home.join("modules");
+        let work = modules.join(".-watchdog").join("module");
+        std::fs::create_dir_all(&work).unwrap();
+        let root = modules.canonicalize().unwrap();
+        assert_eq!(
+            module_work_dir(&modules, &work),
+            Some(root.join(".-watchdog"))
+        );
+        assert_eq!(module_work_dir(&modules, &modules), None);
+        assert_eq!(module_work_dir(&modules, &home), None);
+        std::fs::remove_dir_all(&home).ok();
+    }
 
     #[test]
     fn host_ports_are_read_from_container_specs() {

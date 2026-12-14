@@ -64,6 +64,7 @@ The same pages are published at <https://horizoncode.github.io/ferrite/>.
 - [Command reference](docs/commands.md)
 - [Ecosystem files](docs/ecosystem.md)
 - [Containers](docs/containers.md)
+- [Modules](docs/modules.md)
 - [Migrating from PM2 and Docker](docs/migration.md)
 - [JavaScript and Python clients](docs/clients.md)
 - [Architecture](docs/architecture.md)
