@@ -1848,49 +1848,60 @@ pub async fn web(global: &Global) -> Result<()> {
     }
     paths.ensure()?;
     let _client = connect(global).await?;
-    let token = ferrite_api::web::read_token(&paths.web_token_file())?.ok_or_else(|| {
-        anyhow!(
-            "the daemon has no web token at {}; restart the daemon",
-            paths.web_token_file().display()
-        )
-    })?;
     if global.silent {
         return Ok(());
     }
-    // A just-started daemon binds first and writes web.url before it accepts
-    // requests, so wait briefly instead of reporting a false failure.
+    // A daemon that `connect` just started writes the token and the web address
+    // after it accepts requests, so wait for both instead of failing on a race.
     let deadline = Instant::now() + Duration::from_secs(2);
+    let mut token = None;
     let mut url = None;
     loop {
-        if let Ok(text) = std::fs::read_to_string(paths.web_url_file()) {
-            if !text.trim().is_empty() {
-                url = Some(text);
-                break;
+        if token.is_none() {
+            token = ferrite_api::web::read_token(&paths.web_token_file())?;
+        }
+        if url.is_none() {
+            if let Ok(text) = std::fs::read_to_string(paths.web_url_file()) {
+                if !text.trim().is_empty() {
+                    url = Some(text.trim().to_string());
+                }
             }
+        }
+        if token.is_some() && url.is_some() {
+            break;
         }
         if Instant::now() >= deadline {
             break;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    match url {
-        Some(url) => {
-            render::note(format!("Web UI: {}", url.trim()), global.color());
+    match (token, url) {
+        (Some(token), Some(url)) => {
+            render::note(format!("Web UI: {url}"), global.color());
             render::hint(&format!("Token:  {token}"), global.color());
             render::hint(
                 "The daemon serves the dashboard automatically; paste the token into its Token panel.",
                 global.color(),
             );
         }
-        None => {
+        (token, _) => {
+            let reason = match &token {
+                Some(_) => "the daemon did not open the web UI".to_string(),
+                None => format!(
+                    "the daemon wrote no web token at {}",
+                    paths.web_token_file().display()
+                ),
+            };
             render::note(
                 format!(
-                    "Web UI: not listening (check web:port and {})",
+                    "Web UI: not listening ({reason}; check web:port and {})",
                     paths.daemon_log().display()
                 ),
                 global.color(),
             );
-            render::hint(&format!("Token:  {token}"), global.color());
+            if let Some(token) = token {
+                render::hint(&format!("Token:  {token}"), global.color());
+            }
         }
     }
     Ok(())
