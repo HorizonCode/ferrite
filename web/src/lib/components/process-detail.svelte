@@ -92,11 +92,26 @@
     }
   }
 
-  type ModuleDraft = { name: string; script: string; enabled: boolean };
+  /** One module in the list that is sent to the daemon. */
+  type ModuleDraft = {
+    name: string;
+    script: string;
+    enabled: boolean;
+    args: string[];
+    env: Record<string, string>;
+  };
+  /** The edit form: env as `KEY=VALUE` lines, args on one line. */
+  type ModuleForm = {
+    name: string;
+    script: string;
+    enabled: boolean;
+    env: string;
+    args: string;
+  };
 
   const modules = $derived(record?.modules ?? []);
   const enabledModules = $derived(modules.filter((module) => module.enabled).length);
-  let moduleDraft = $state<ModuleDraft | null>(null);
+  let moduleDraft = $state<ModuleForm | null>(null);
   /** Name of the module being edited; null while a new module is added. */
   let moduleEditKey = $state<string | null>(null);
 
@@ -105,7 +120,28 @@
       name: module.name,
       script: module.script,
       enabled: module.enabled,
+      args: module.args ?? [],
+      env: module.env ?? {},
     }));
+  }
+
+  /** `KEY=VALUE` lines to an object. A bad line stops the save. */
+  function parseModuleEnv(text: string): Record<string, string> {
+    const env: Record<string, string> = {};
+    for (const raw of text.split("\n")) {
+      const line = raw.trim();
+      if (!line) continue;
+      const index = line.indexOf("=");
+      if (index <= 0) {
+        throw new Error(`Use KEY=VALUE for each environment line: ${line}`);
+      }
+      env[line.slice(0, index).trim()] = line.slice(index + 1);
+    }
+    return env;
+  }
+
+  function splitModuleArgs(text: string): string[] {
+    return text.trim() ? text.trim().split(/\s+/) : [];
   }
 
   async function saveModules(next: ModuleDraft[]) {
@@ -126,13 +162,21 @@
   }
 
   function startAddModule() {
-    moduleDraft = { name: "", script: "", enabled: true };
+    moduleDraft = { name: "", script: "", enabled: true, env: "", args: "" };
     moduleEditKey = null;
     moduleError = "";
   }
 
   function startEditModule(module: ProcessModule) {
-    moduleDraft = { name: module.name, script: module.script, enabled: module.enabled };
+    moduleDraft = {
+      name: module.name,
+      script: module.script,
+      enabled: module.enabled,
+      env: Object.entries(module.env ?? {})
+        .map(([key, value]) => `${key}=${value}`)
+        .join("\n"),
+      args: (module.args ?? []).join(" "),
+    };
     moduleEditKey = module.name;
     moduleError = "";
   }
@@ -152,12 +196,19 @@
       moduleError = "A module needs a name and a script.";
       return;
     }
+    let env: Record<string, string>;
+    try {
+      env = parseModuleEnv(draft.env);
+    } catch (value) {
+      moduleError = value instanceof Error ? value.message : String(value);
+      return;
+    }
     const next = moduleList().filter((module) => module.name !== moduleEditKey);
     if (next.some((module) => module.name === name)) {
       moduleError = `A module named ${name} already exists.`;
       return;
     }
-    next.push({ name, script, enabled: draft.enabled });
+    next.push({ name, script, enabled: draft.enabled, args: splitModuleArgs(draft.args), env });
     void saveModules(next);
   }
 
@@ -521,6 +572,19 @@
                   aria-label="Module script"
                   placeholder="./module.js"
                 />
+                <textarea
+                  class="module-input is-lines"
+                  bind:value={moduleDraft.env}
+                  aria-label="Module environment"
+                  placeholder="KEY=VALUE per line"
+                  rows="2"
+                ></textarea>
+                <input
+                  class="module-input is-wide"
+                  bind:value={moduleDraft.args}
+                  aria-label="Module arguments"
+                  placeholder="arguments, for example --once"
+                />
                 <button
                   class="module-action is-primary"
                   type="submit"
@@ -534,6 +598,14 @@
               <div class="module-identity">
                 <span class="module-name">{module.name}</span>
                 <code class="module-script" title={module.script}>{module.script}</code>
+                {#if (module.args ?? []).length || Object.keys(module.env ?? {}).length}
+                  <span class="module-config">
+                    {[
+                      ...(module.args ?? []),
+                      ...Object.entries(module.env ?? {}).map(([key, value]) => `${key}=${value}`),
+                    ].join(" · ")}
+                  </span>
+                {/if}
               </div>
               <div class="module-state">
                 <span class="status-pill status-{module.status}">
@@ -605,6 +677,19 @@
                 bind:value={moduleDraft.script}
                 aria-label="New module script"
                 placeholder="./module.js"
+              />
+              <textarea
+                class="module-input is-lines"
+                bind:value={moduleDraft.env}
+                aria-label="New module environment"
+                placeholder="KEY=VALUE per line"
+                rows="2"
+              ></textarea>
+              <input
+                class="module-input is-wide"
+                bind:value={moduleDraft.args}
+                aria-label="New module arguments"
+                placeholder="arguments, for example --once"
               />
               <button class="module-action is-primary" type="submit" disabled={moduleBusy !== null}>
                 Install

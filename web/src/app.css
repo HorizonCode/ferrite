@@ -3229,6 +3229,19 @@ html.dark .login-logo.logo-dark {
   flex: 1 1 240px;
 }
 
+.module-input.is-lines {
+  flex: 1 1 100%;
+  min-height: 42px;
+  resize: vertical;
+}
+
+.module-config {
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
 .module-input:focus {
   border-color: color-mix(in srgb, var(--green) 50%, transparent);
   outline: none;

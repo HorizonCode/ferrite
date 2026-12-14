@@ -107,6 +107,8 @@ export interface ContainerSpec {
 export interface ProcessModule {
   name: string;
   script: string;
+  args: string[];
+  env: Record<string, string>;
   enabled: boolean;
   status: ProcStatus;
   pid: number | null;
@@ -345,7 +347,16 @@ export const api = {
   action: (id: number, action: Action) =>
     request<{ ok: boolean }>(`/api/processes/${id}/${action}`, { method: "POST" }),
   /** Replace the module list of one app. */
-  setModules: (id: number, modules: Array<{ name: string; script: string; enabled: boolean }>) =>
+  setModules: (
+    id: number,
+    modules: Array<{
+      name: string;
+      script: string;
+      enabled: boolean;
+      args: string[];
+      env: Record<string, string>;
+    }>,
+  ) =>
     request<{ ok: boolean }>(`/api/processes/${id}/modules`, {
       method: "POST",
       body: JSON.stringify({ modules }),
