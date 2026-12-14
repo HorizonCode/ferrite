@@ -3,6 +3,7 @@ name = "ferrite-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
 
 [[bin]]
 name = "fe"
@@ -18,7 +19,6 @@ ferrite-assets = { path = "../ferrite-assets" }
 tokio = { workspace = true }
 clap = { workspace = true }
 clap_complete = { workspace = true }
-comfy-table = { workspace = true }
 crossterm = { workspace = true }
 ratatui = { workspace = true }
 serde_json = { workspace = true }
