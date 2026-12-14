@@ -777,7 +777,7 @@ impl Daemon {
                 enabled,
             } => {
                 let app = self
-                    .resolve(&[target.clone()])
+                    .resolve(std::slice::from_ref(&target))
                     .await?
                     .into_iter()
                     .next()
@@ -821,8 +821,10 @@ impl Daemon {
                 }
                 // The same rules as an ecosystem file: a name, a script, one
                 // entry per name.
-                let mut candidate = StartOptions::default();
-                candidate.modules = modules;
+                let mut candidate = StartOptions {
+                    modules,
+                    ..Default::default()
+                };
                 let mut warnings = candidate.normalize();
                 let next = std::mem::take(&mut candidate.modules);
                 *app.modules.write().await = next;
