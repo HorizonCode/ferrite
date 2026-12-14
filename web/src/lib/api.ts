@@ -381,8 +381,13 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ name }),
     }),
-  /** The card picture Discord receives, drawn from the alert design. */
-  cardUrl(query: {
+  /**
+   * The card picture Discord receives, drawn from the alert design.
+   *
+   * The token goes in a header and the picture comes back as a blob URL, so
+   * no token ever lands in a URL, the browser history or a server log.
+   */
+  async cardImage(query: {
     event: string;
     name?: string;
     message?: string;
@@ -390,7 +395,7 @@ export const api = {
     bg?: string;
     accent?: string;
     revision?: number;
-  }): string {
+  }): Promise<string> {
     const params = new URLSearchParams();
     params.set("event", query.event);
     if (query.name) params.set("name", query.name);
@@ -400,10 +405,14 @@ export const api = {
     // An empty accent means the colour of the event, which the daemon decides.
     if (query.accent !== undefined) params.set("accent", query.accent);
     if (query.revision !== undefined) params.set("v", String(query.revision));
-    // An `img` cannot send a header, so the token goes in the query.
-    const token = getToken();
-    if (token) params.set("token", token);
-    return `/api/alert/card.png?${params.toString()}`;
+    const response = await fetch(`/api/alert/card.png?${params.toString()}`, {
+      headers: authHeaders(),
+      cache: "no-store",
+    });
+    if (!response.ok) {
+      throw new ApiError(response.status, "cannot draw the alert card");
+    }
+    return URL.createObjectURL(await response.blob());
   },
   config: () => request<ConfigSnapshot>("/api/config"),
   setConfig: (key: string, value: string) =>

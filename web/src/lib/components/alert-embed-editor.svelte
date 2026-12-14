@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy, untrack } from "svelte";
   import { LoaderCircle, RotateCcw } from "@lucide/svelte";
 
   import {
@@ -85,8 +86,21 @@
 
   // The daemon draws the card, so the preview is the picture Discord gets.
   // Wait for a pause in the edits: a colour picker sends many changes.
+  // The picture arrives as a blob URL, so the token stays in a header.
+  let cardSerial = 0;
+
+  function releaseCard() {
+    if (!cardUrl) return;
+    URL.revokeObjectURL(cardUrl);
+    cardUrl = "";
+  }
+
   $effect(() => {
-    if (style.imageMode !== "card") return;
+    if (style.imageMode !== "card") {
+      // The fetch reads the state it needs; the effect must not depend on it.
+      untrack(releaseCard);
+      return;
+    }
     const query = {
       event: previewEvent,
       name: "api",
@@ -96,10 +110,26 @@
       accent: style.cardAccent,
       revision,
     };
-    const timer = setTimeout(() => {
-      cardUrl = api.cardUrl(query);
+    const timer = setTimeout(async () => {
+      const serial = ++cardSerial;
+      try {
+        const url = await api.cardImage(query);
+        if (serial !== cardSerial) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        if (cardUrl) URL.revokeObjectURL(cardUrl);
+        cardUrl = url;
+      } catch {
+        // Keep the last picture; the placeholder shows when none was drawn.
+      }
     }, 150);
     return () => clearTimeout(timer);
+  });
+
+  onDestroy(() => {
+    cardSerial += 1;
+    releaseCard();
   });
 
   // The colour the card uses now: the accent, or the colour of the event.

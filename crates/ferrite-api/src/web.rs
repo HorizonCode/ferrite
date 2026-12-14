@@ -279,11 +279,30 @@ fn authorized(info: &RequestInfo, expected: Option<&str>) -> bool {
     if constant_time_eq(bearer.as_bytes(), expected.as_bytes()) {
         return true;
     }
-    // `EventSource` cannot set headers, so the log stream accepts `?token=`.
+    // `EventSource` cannot set headers, so the two streams take `?token=`.
+    // Every other route needs a header: a token in a URL can leak.
+    if !query_token_path(&info.path) {
+        return false;
+    }
     query_param(&info.query, "token")
         .as_deref()
         .map(str::trim)
         .is_some_and(|candidate| constant_time_eq(candidate.as_bytes(), expected.as_bytes()))
+}
+
+/// The routes that take the token in the query, because an `EventSource`
+/// cannot send a header: `/api/events` and the log stream `/api/logs/:id`.
+/// Everything else, the alert card picture included, needs a header.
+fn query_token_path(path: &str) -> bool {
+    let path = path.strip_prefix("/api").unwrap_or(path);
+    if path == "/events" {
+        return true;
+    }
+    // `/logs/:id` streams; `/logs/:id/search` is a plain fetch with a header.
+    let Some(id) = path.strip_prefix("/logs/") else {
+        return false;
+    };
+    !id.is_empty() && !id.contains('/')
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
@@ -1906,8 +1925,13 @@ mod tests {
         let denied = http_get(addr, "/api/alert/card.png", None).await;
         assert!(denied.starts_with("HTTP/1.1 401"), "{denied}");
 
+        // The preview fetches the picture with a header. The query form is for
+        // the streams only, so a token in the query must not open this route.
+        let leaked = http_get(addr, "/api/alert/card.png?token=test-token", None).await;
+        assert!(leaked.starts_with("HTTP/1.1 401"), "{leaked}");
+
         let mut stream = TcpStream::connect(addr).await.expect("connect");
-        let request = "GET /api/alert/card.png?token=test-token&event=restart HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+        let request = "GET /api/alert/card.png?event=restart HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer test-token\r\nConnection: close\r\n\r\n";
         stream.write_all(request.as_bytes()).await.expect("write");
         let mut body = Vec::new();
         stream.read_to_end(&mut body).await.expect("read");
