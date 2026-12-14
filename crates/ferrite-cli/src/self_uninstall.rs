@@ -25,19 +25,73 @@ pub async fn run(purge: bool, global: &Global) -> Result<()> {
 
 #[cfg(windows)]
 fn windows_uninstall_hint() -> String {
+    windows_uninstall_hint_for(std::env::current_exe().ok().as_deref())
+}
+
+/// `exe` is the running `fe.exe`; install.ps1 puts `uninstall.ps1` in
+/// `<prefix>`, one directory above the binary. Any prefix works that way, not
+/// only the default one.
+#[cfg(windows)]
+fn windows_uninstall_hint_for(exe: Option<&std::path::Path>) -> String {
+    let mut scripts = Vec::new();
+    if let Some(prefix) = exe
+        .and_then(|exe| exe.parent())
+        .and_then(|bin| bin.parent())
+    {
+        scripts.push(prefix.join("uninstall.ps1"));
+    }
     if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        let script = std::path::PathBuf::from(local)
-            .join("Ferrite")
-            .join("uninstall.ps1");
-        if script.is_file() {
-            return format!(
-                "run powershell -File \"{}\" to remove Ferrite",
-                script.display()
-            );
+        scripts.push(
+            std::path::PathBuf::from(local)
+                .join("Ferrite")
+                .join("uninstall.ps1"),
+        );
+    }
+    let program_files = std::env::var_os("ProgramFiles").map(std::path::PathBuf::from);
+    for script in scripts {
+        if !script.is_file() {
+            continue;
         }
+        // A prefix under Program Files put the PATH entry in the machine scope,
+        // so the uninstaller needs -System to remove it.
+        let system = program_files
+            .as_deref()
+            .is_some_and(|root| script.starts_with(root));
+        let suffix = if system { " -System" } else { "" };
+        return format!(
+            "run powershell -NoProfile -File \"{}\"{suffix} to remove Ferrite",
+            script.display()
+        );
     }
     "close the running Ferrite processes, then remove the Ferrite folder and its PATH entry"
         .to_string()
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uninstall_hint_points_at_the_prefix_uninstaller() {
+        let prefix = std::env::temp_dir().join(format!("ferrite-hint-{}", std::process::id()));
+        let bin = prefix.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let script = prefix.join("uninstall.ps1");
+        std::fs::write(&script, "").unwrap();
+
+        let hint = windows_uninstall_hint_for(Some(&bin.join("fe.exe")));
+        assert!(hint.contains(&script.display().to_string()), "{hint}");
+        assert!(!hint.contains("-System"), "{hint}");
+
+        std::fs::remove_dir_all(&prefix).unwrap();
+    }
+
+    #[test]
+    fn uninstall_hint_is_generic_without_a_script() {
+        let missing = std::env::temp_dir().join("ferrite-hint-missing/bin/fe.exe");
+        let hint = windows_uninstall_hint_for(Some(&missing));
+        assert!(hint.contains("remove the Ferrite folder"), "{hint}");
+    }
 }
 
 #[cfg(not(windows))]

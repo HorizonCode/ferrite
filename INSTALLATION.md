@@ -168,6 +168,7 @@ Windows:
 
 ```powershell
 .\uninstall.ps1             # binaries, assets, this prefix's PATH entry
+.\uninstall.ps1 -System     # the same for a Program Files install
 .\uninstall.ps1 -Purge      # also delete %USERPROFILE%\.ferrite
 ```
 
