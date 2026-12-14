@@ -629,6 +629,59 @@ html {
   font-size: 12.5px;
 }
 
+/* Page transitions. Only the article and its table of contents change; the
+   header and the sidebar switch at once. Chrome runs these across pages. */
+@view-transition {
+  navigation: auto;
+}
+
+.content {
+  view-transition-name: page-content;
+}
+
+.toc {
+  view-transition-name: page-toc;
+}
+
+/* Keep the header, the sidebar and the footer still. */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  opacity: 0;
+}
+
+::view-transition-old(page-content),
+::view-transition-old(page-toc) {
+  animation: docs-out 160ms ease both;
+}
+
+::view-transition-new(page-content),
+::view-transition-new(page-toc) {
+  animation: docs-in 240ms ease both;
+}
+
+@keyframes docs-out {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes docs-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  ::view-transition-old(page-content),
+  ::view-transition-new(page-content),
+  ::view-transition-old(page-toc),
+  ::view-transition-new(page-toc) {
+    animation: none;
+  }
+}
+
 @media (max-width: 1180px) {
   .shell {
     grid-template-columns: 220px minmax(0, 1fr);
