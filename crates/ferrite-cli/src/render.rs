@@ -398,9 +398,9 @@ impl ListLayout {
 
     fn header(&self) -> String {
         format!(
-            "{:<name$}{GAP}{:>id$}{GAP}{:>pid$}{GAP}{:<uptime$}{GAP}{:>restarts$}{GAP}{:<status$}{GAP}{:>cpu$}{GAP}{:>memory$}",
-            "Process",
+            "{:>id$}{GAP}{:<name$}{GAP}{:>pid$}{GAP}{:<uptime$}{GAP}{:>restarts$}{GAP}{:<status$}{GAP}{:>cpu$}{GAP}{:>memory$}",
             "id",
+            "Process",
             "PID",
             "Uptime",
             "Restarts",
@@ -443,7 +443,7 @@ impl ListLayout {
             FAINT
         };
         format!(
-            "{name}{GAP}{id}{GAP}{pid}{GAP}{uptime}{GAP}{restarts}{GAP}{status}{GAP}{cpu}{GAP}{memory}",
+            "{id}{GAP}{name}{GAP}{pid}{GAP}{uptime}{GAP}{restarts}{GAP}{status}{GAP}{cpu}{GAP}{memory}",
             id = paint(
                 format!("{:>width$}", record.id, width = self.id),
                 FAINT,
