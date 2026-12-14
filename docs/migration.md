@@ -91,11 +91,11 @@ pm2 kill
 fe import --no-logs          # skip historical log files
 fe list
 fe save
-fe startup --install         # add the boot entry yourself
+fe startup                   # add the boot entry yourself
 pm2 unstartup                # remove PM2's entry
 ```
 
-Run `fe save`, `fe startup --install` and `pm2 unstartup` only after `fe list`
+Run `fe save`, `fe startup` and `pm2 unstartup` only after `fe list`
 shows the apps running.
 
 ### What is imported
@@ -197,7 +197,7 @@ also referenced by name, so they survive the container change.
 ```sh
 fe list
 fe save
-fe startup --install
+fe startup
 ```
 
 `fe import-containers` does not add a boot entry by itself. Install one if the
@@ -301,5 +301,5 @@ same state with `fe setup --status`.
 - [ ] `fe list` shows every app.
 - [ ] Logs look correct with `fe logs <app>`.
 - [ ] `fe save` run.
-- [ ] Boot entry installed (`fe startup --install`) and the old one removed.
+- [ ] Boot entry installed (`fe startup`) and the old one removed.
 - [ ] PM2 and Ferrite do not both manage the same apps.

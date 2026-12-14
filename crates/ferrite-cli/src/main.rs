@@ -463,7 +463,11 @@ pub enum Cmd {
         home: Option<String>,
         #[arg(long)]
         service_name: Option<String>,
+        /// Only print the service file and the commands; change nothing
         #[arg(long)]
+        print: bool,
+        /// The service is installed by default; kept for older scripts
+        #[arg(long, hide = true)]
         install: bool,
         /// Windows: start at boot as LocalSystem instead of at logon
         #[arg(long)]
@@ -893,9 +897,10 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
             user,
             home,
             service_name,
-            install,
+            install: _,
+            print,
             boot,
-        } => c::startup(system, user, home, service_name, install, boot),
+        } => c::startup(system, user, home, service_name, print, boot),
         Cmd::Unstartup {
             system,
             service_name,

@@ -694,7 +694,7 @@ install_fish_completions
 printf '\nnext:\n'
 printf '  %s/fe web                     # dashboard URL + token\n' "$BINDIR"
 printf '  %s/fe start ./your-app\n' "$BINDIR"
-printf '  %s/fe save && %s/fe startup --install\n' "$BINDIR" "$BINDIR"
+printf '  %s/fe save && %s/fe startup\n' "$BINDIR" "$BINDIR"
 if [ -f "$SCRIPT_DIR/uninstall.sh" ]; then
     printf '\nuninstall with: %s/uninstall.sh --prefix %s\n' "$SCRIPT_DIR" "$PREFIX"
 else

@@ -869,7 +869,7 @@ system, so the apps start again after a reboot. It enables the unit for boot
 without starting a second daemon, because the current one keeps running. This
 happens before `pm2 unstartup`. If that install needs root and fails, it warns,
 leaves the apps running and keeps the PM2 entry, so the machine still has a
-boot entry; run `fe startup --install` later. If PM2 was not in autostart, no
+boot entry; run `fe startup` later. If PM2 was not in autostart, no
 Ferrite boot entry is added and `pm2 unstartup` is not run, so a custom PM2
 entry that detection missed is never removed.
 
@@ -980,9 +980,9 @@ Options:
   -s, --silent                       Suppress informational output
       --no-daemon                    Run the daemon in the foreground for debugging
       --service-name <SERVICE_NAME>  
-      --install                      
-      --boot                         Windows: start at boot as LocalSystem instead of at logon
       --namespace <NAMESPACE>        Namespace used when starting apps
+      --print                        Only print the service file and the commands; change nothing
+      --boot                         Windows: start at boot as LocalSystem instead of at logon
   -h, --help                         Print help
 ```
 

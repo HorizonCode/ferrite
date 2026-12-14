@@ -100,7 +100,7 @@ pub async fn run(options: Options, global: &Global) -> Result<()> {
             setup::mark_done(&paths)?;
         }
         if !global.silent {
-            render::hint("install the boot entry with `fe startup --install`", color);
+            render::hint("install the boot entry with `fe startup`", color);
         }
         return Ok(());
     }

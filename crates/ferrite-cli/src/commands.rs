@@ -1506,7 +1506,7 @@ pub async fn takeover(only: Vec<String>, global: &Global) -> Result<()> {
                 if !global.silent {
                     render::warn(
                         format!(
-                            "could not install Ferrite autostart: {error:#}; run `fe startup --install` manually (PM2 autostart was kept)"
+                            "could not install Ferrite autostart: {error:#}; run `fe startup` manually (PM2 autostart was kept)"
                         ),
                         color,
                     );
@@ -2468,7 +2468,7 @@ pub fn startup(
     user: Option<String>,
     home: Option<String>,
     service_name: Option<String>,
-    install: bool,
+    print: bool,
     boot: bool,
 ) -> Result<()> {
     let system = match system {
@@ -2490,18 +2490,28 @@ pub fn startup(
         options.service_name = name;
     }
     let unit = options.generate();
-    println!("{unit}");
-    println!("# detected init system: {system}");
-    println!("# install with:");
-    println!("#   {}", options.install_command());
-    let note = options.privilege_note();
-    if !note.is_empty() {
-        println!("# note: {note}");
+    if print {
+        println!("{unit}");
+        println!("# detected init system: {system}");
+        println!("# install with:");
+        println!("#   {}", options.install_command());
+        let note = options.privilege_note();
+        if !note.is_empty() {
+            println!("# note: {note}");
+        }
+        return Ok(());
     }
-    if install {
-        install_startup(&options, true)?;
-        println!("installed {}", options.unit_path().display());
+    // Enable the unit for the next boot and leave a running daemon alone, so
+    // the service cannot start a second one now.
+    if let Err(error) = install_startup(&options, false) {
+        println!("{unit}");
+        println!("# could not install the service: {error}");
+        println!("# run `fe startup` as root, or install it by hand with:");
+        println!("#   {}", options.install_command());
+        return Err(error);
     }
+    println!("installed {}", options.unit_path().display());
+    println!("# the daemon starts at the next boot");
     Ok(())
 }
 

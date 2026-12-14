@@ -123,11 +123,13 @@ fe setup                  # one-time: import PM2 apps or containers
 fe start ./server.js      # start and supervise an app
 fe list                   # status of every app
 fe save                   # write the process list to the dump file
-fe startup --install      # start the daemon at logon or boot
+fe startup                # start the daemon at logon or boot
 ```
 
-`fe startup --install` writes a service or a Task Scheduler task. On Linux and
-macOS it may call `sudo`, and on Windows it needs an elevated prompt. Use
+`fe startup` writes a service or a Task Scheduler task and enables it for the
+next boot. A daemon that is running now is left alone, so no second one starts.
+On Linux and macOS it may call `sudo`, and on Windows it needs an elevated
+prompt. Use `fe startup --print` to see the file without changing anything, and
 `fe startup --help` for the service names and the Windows `--boot` trigger.
 
 ## Updating

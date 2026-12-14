@@ -1535,3 +1535,13 @@ fn upgrade_check_and_dry_run_name_the_source() {
         "{output}"
     );
 }
+
+#[test]
+fn startup_prints_the_unit_only_when_asked() {
+    let sandbox = Sandbox::new("startup-print");
+    let output = sandbox.fe_ok(&["startup", "systemd", "--print"]);
+    assert!(output.contains("[Unit]"), "{output}");
+    assert!(output.contains("ExecStart="), "{output}");
+    assert!(output.contains("# detected init system: systemd"), "{output}");
+    assert!(output.contains("systemctl enable"), "{output}");
+}
