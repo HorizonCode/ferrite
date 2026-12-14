@@ -177,12 +177,14 @@ export function fieldsSetting(style: EmbedStyle): string {
 
 export function readStyle(values: Record<string, string>): EmbedStyle {
   const fields = parseFields(values["alert:embed:fields"] ?? "app,event,code,host");
-  const image = template(values, "alert:embed:image", "card").toLowerCase();
+  const image = template(values, "alert:embed:image", "card").trim();
+  // Compare lower case, but keep the case of a URL: paths are case sensitive.
+  const keyword = image.toLowerCase();
   let imageMode: ImageMode = "off";
   let imageUrl = "";
-  if (image === "card" || image === "canvas" || image === "banner") {
+  if (keyword === "card" || keyword === "canvas" || keyword === "banner") {
     imageMode = "card";
-  } else if (/^https?:\/\//.test(image)) {
+  } else if (/^https?:\/\//i.test(image)) {
     imageMode = "url";
     imageUrl = image;
   }
