@@ -1,5 +1,6 @@
 ; NSIS installer for Ferrite on Windows.
-; Windows is CLI-only because the daemon requires Unix domain sockets.
+; The daemon uses loopback TCP on Windows instead of Unix sockets; see
+; COMPATIBILITY.md.
 ; Build with packaging/windows/build-installer.ps1, which calls makensis.
 
 Unicode true
@@ -47,7 +48,8 @@ BrandingText "${APP_NAME}"
 Function AddToUserPath
     ReadRegStr $0 HKCU "Environment" "Path"
     StrCmp $0 "" write_first
-    ${StrStr} $1 "$0" "$INSTDIR\bin"
+    ; Compare whole entries: `...\Ferrite\bin-old` must not match.
+    ${StrStr} $1 ";$0;" ";$INSTDIR\bin;"
     StrCmp $1 "" append
     Goto broadcast
 
