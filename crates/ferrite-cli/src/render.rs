@@ -651,6 +651,91 @@ pub fn print_table(records: &[ProcessRecord], color: bool) {
     rows(records, color, terminal_width());
 }
 
+/// The modules of one app, for `fe module`.
+pub fn modules(record: &ProcessRecord, color: bool) {
+    println!(
+        "{} {}",
+        paint(&record.name, TITLE, color),
+        paint("modules", MUTED, color)
+    );
+    if record.modules.is_empty() {
+        println!();
+        println!("  {}", paint("no modules", MUTED, color));
+        return;
+    }
+    println!();
+    let width = |values: Vec<String>, header: &str| {
+        values
+            .iter()
+            .map(|value| value.chars().count())
+            .max()
+            .unwrap_or(0)
+            .max(header.chars().count())
+    };
+    let name_width = width(
+        record
+            .modules
+            .iter()
+            .map(|module| module.name.clone())
+            .collect(),
+        "MODULE",
+    );
+    let script_width = width(
+        record
+            .modules
+            .iter()
+            .map(|module| module.script.clone())
+            .collect(),
+        "SCRIPT",
+    );
+    let args_width = width(
+        record
+            .modules
+            .iter()
+            .map(|module| module.args.join(" "))
+            .collect(),
+        "ARGS",
+    );
+    println!(
+        "  {}  {}  {}  {}  {}  {}",
+        paint(format!("{:<name_width$}", "MODULE"), FAINT, color),
+        paint(format!("{:<5}", "STATE"), FAINT, color),
+        paint(format!("{:<10}", "STATUS"), FAINT, color),
+        paint(format!("{:<script_width$}", "SCRIPT"), FAINT, color),
+        paint(format!("{:<args_width$}", "ARGS"), FAINT, color),
+        paint("ENV", FAINT, color),
+    );
+    for module in &record.modules {
+        let env = if module.env.is_empty() {
+            "—".to_string()
+        } else {
+            module
+                .env
+                .iter()
+                .map(|(key, value)| format!("{key}={value}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let args = if module.args.is_empty() {
+            "—".to_string()
+        } else {
+            module.args.join(" ")
+        };
+        println!(
+            "  {:<name_width$}  {:<5}  {:<10}  {:<script_width$}  {:<args_width$}  {}",
+            module.name,
+            if module.enabled { "on" } else { "off" },
+            module.status,
+            module.script,
+            args,
+            paint(&env, MUTED, color),
+            name_width = name_width,
+            script_width = script_width,
+            args_width = args_width,
+        );
+    }
+}
+
 pub fn hint(text: &str, color: bool) {
     // Wrap instead of overrunning a narrow terminal; continuation lines keep
     // the same indentation as the text.

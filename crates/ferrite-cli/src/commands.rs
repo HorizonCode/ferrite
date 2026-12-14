@@ -8,7 +8,9 @@ use anyhow::{anyhow, bail, Context, Result};
 use ferrite_api::Client;
 use ferrite_assets::{ECOSYSTEM_JS, ECOSYSTEM_JSON, MODULE_INDEX_JS, MODULE_PACKAGE_JSON};
 use ferrite_proto::compose::{is_compose_file, COMPOSE_FILES};
-use ferrite_proto::config::{ComposeSpec, GlobalConfig, StartOptions, Task, Watch, SETTINGS};
+use ferrite_proto::config::{
+    ComposeSpec, GlobalConfig, ProcessModule, StartOptions, Task, Watch, SETTINGS,
+};
 use ferrite_proto::ecosystem::Ecosystem;
 use ferrite_proto::events::{Event, Subscription};
 use ferrite_proto::lock::FileLock;
@@ -2175,6 +2177,152 @@ fn module_work_dir(modules: &Path, cwd: &Path) -> Option<PathBuf> {
     let rest = cwd.strip_prefix(&modules).ok()?;
     let first = rest.components().next()?;
     Some(modules.join(first))
+}
+
+/// `fe module`: list or change the modules that one app owns.
+pub async fn module(
+    target: String,
+    action: Option<crate::ModuleCommand>,
+    global: &Global,
+) -> Result<()> {
+    use crate::ModuleCommand;
+
+    let mut client = connect(global).await?;
+    let record = client
+        .describe(vec![target.clone()])
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow!("no process matches `{target}`"))?;
+    if record.module {
+        bail!("`{}` is a module; a module belongs to an app", record.name);
+    }
+    let app = record.name.clone();
+
+    let Some(action) = action else {
+        if !global.silent {
+            render::modules(&record, global.color());
+        }
+        return Ok(());
+    };
+
+    let warnings = match action {
+        ModuleCommand::Enable { name } => {
+            let (_, warnings) = client
+                .request(Command::SetModule {
+                    target: app.clone(),
+                    module: name,
+                    enabled: true,
+                })
+                .await?;
+            warnings
+        }
+        ModuleCommand::Disable { name } => {
+            let (_, warnings) = client
+                .request(Command::SetModule {
+                    target: app.clone(),
+                    module: name,
+                    enabled: false,
+                })
+                .await?;
+            warnings
+        }
+        ModuleCommand::Remove { name } => {
+            let next: Vec<ProcessModule> = record
+                .modules
+                .iter()
+                .map(module_entry)
+                .filter(|module| module.name != name)
+                .collect();
+            if next.len() == record.modules.len() {
+                bail!("`{app}` has no module `{name}`");
+            }
+            let (_, warnings) = client
+                .request(Command::SetModules {
+                    target: app.clone(),
+                    modules: next,
+                })
+                .await?;
+            warnings
+        }
+        ModuleCommand::Add {
+            name,
+            script,
+            env,
+            arg,
+            disabled,
+        } => {
+            let name = name.trim().to_string();
+            let script = script.trim().to_string();
+            if name.is_empty() {
+                bail!("a module needs a name");
+            }
+            if script.is_empty() {
+                bail!("a module needs a script");
+            }
+            let env = module_env(&env)?;
+            let mut next: Vec<ProcessModule> = record.modules.iter().map(module_entry).collect();
+            match next.iter_mut().find(|module| module.name == name) {
+                Some(existing) => {
+                    existing.script = script;
+                    existing.args = arg;
+                    existing.env = env;
+                    if disabled {
+                        existing.enabled = false;
+                    }
+                }
+                None => next.push(ProcessModule {
+                    name,
+                    script,
+                    args: arg,
+                    env,
+                    enabled: !disabled,
+                }),
+            }
+            let (_, warnings) = client
+                .request(Command::SetModules {
+                    target: app.clone(),
+                    modules: next,
+                })
+                .await?;
+            warnings
+        }
+    };
+
+    for warning in warnings {
+        render::warn(warning, global.color());
+    }
+    if !global.silent {
+        if let Some(updated) = client.describe(vec![app]).await?.into_iter().next() {
+            render::modules(&updated, global.color());
+        }
+    }
+    Ok(())
+}
+
+fn module_entry(record: &ferrite_proto::record::ModuleRecord) -> ProcessModule {
+    ProcessModule {
+        name: record.name.clone(),
+        script: record.script.clone(),
+        args: record.args.clone(),
+        env: record.env.clone(),
+        enabled: record.enabled,
+    }
+}
+
+fn module_env(pairs: &[String]) -> Result<BTreeMap<String, String>> {
+    let mut env = BTreeMap::new();
+    for pair in pairs {
+        let (key, value) = pair
+            .split_once('=')
+            .ok_or_else(|| anyhow!("`{pair}` is not KEY=VALUE"))?;
+        let key = key.trim();
+        if key.is_empty() {
+            bail!("`{pair}` has an empty key");
+        }
+        env.insert(key.to_string(), value.to_string());
+    }
+    Ok(env)
 }
 
 pub fn module_generate(name: String, color: bool) -> Result<()> {

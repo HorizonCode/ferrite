@@ -116,6 +116,12 @@ pub struct HealthReport {
 pub struct ModuleRecord {
     pub name: String,
     pub script: String,
+    /// Arguments for the module script.
+    #[serde(default)]
+    pub args: Vec<String>,
+    /// Extra environment keys of this module only.
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
     pub enabled: bool,
     /// `stopped` when the module is off or not running.
     pub status: ProcStatus,

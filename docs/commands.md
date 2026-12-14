@@ -3,7 +3,7 @@
 Generated from `fe --help` and each subcommand help. Re-generate with:
 
 ```sh
-for c in start stop restart reload gracefulReload delete scale reset kill list jlist prettylist describe monit pid id ping report logs flush reloadLogs install uninstall "module:generate" publish package save resurrect import takeover setup import-containers startup unstartup sendSignal send trigger attach set get conf unset multiset env update ecosystem web serve deploy upgrade completion; do
+for c in start stop restart reload gracefulReload delete scale reset kill list jlist prettylist describe monit pid id ping report logs flush reloadLogs install uninstall "module:generate" module publish package save resurrect import takeover setup import-containers startup unstartup sendSignal send trigger attach set get conf unset multiset env update ecosystem web serve deploy upgrade completion; do
   fe "$c" --help
   echo
 done
@@ -679,6 +679,53 @@ Arguments:
   <NAME>  
 
 Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe module
+
+```
+List or change the modules of one app
+
+Usage: fe module [OPTIONS] <APP> [COMMAND]
+
+Commands:
+  add      Add a module to an app, or change the module with the same name
+  enable   Switch a module on
+  disable  Switch a module off and stop it
+  remove   Remove a module from the app [alias: rm]
+  help     Print this message or the help of the given subcommand(s)
+
+Arguments:
+  <APP>  App name or id
+
+Options:
+      --no-color               Disable colored output
+  -s, --silent                 Suppress informational output
+      --no-daemon              Run the daemon in the foreground for debugging
+      --namespace <NAMESPACE>  Namespace used when starting apps
+  -h, --help                   Print help
+```
+
+## fe module add
+
+```
+Add a module to an app, or change the module with the same name
+
+Usage: fe module <APP> add [OPTIONS] <NAME> <SCRIPT>
+
+Arguments:
+  <NAME>    
+  <SCRIPT>  
+
+Options:
+      --env <KEY=VALUE>        Extra environment key for this module, as KEY=VALUE (repeatable)
+      --arg <ARG>              Argument for the module script (repeatable)
+      --disabled               Add the module switched off
       --no-color               Disable colored output
   -s, --silent                 Suppress informational output
       --no-daemon              Run the daemon in the foreground for debugging

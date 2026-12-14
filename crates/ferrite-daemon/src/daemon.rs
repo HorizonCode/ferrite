@@ -518,6 +518,8 @@ impl Daemon {
             out.push(ModuleRecord {
                 name: module.name,
                 script: module.script,
+                args: module.args,
+                env: module.env,
                 enabled: module.enabled,
                 status,
                 pid,

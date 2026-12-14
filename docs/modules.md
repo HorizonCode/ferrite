@@ -128,10 +128,11 @@ How Ferrite runs them:
 
 In the dashboard, open the app and use the **Process modules** card:
 
-- **Add module** opens two fields, a name and a script path. **Install** adds the
-  entry and starts it, because `enabled` is on.
-- The pencil icon edits the name and the script of an entry. A new script stops
-  the old process and starts the new one.
+- **Add module** opens a name, a script path, the environment (`KEY=VALUE` on
+  each line) and the arguments. **Install** adds the entry and starts it,
+  because `enabled` is on.
+- The pencil icon edits the name, the script, the environment and the arguments
+  of an entry. A new script stops the old process and starts the new one.
 - The bin icon removes the entry and stops its process.
 - The switch turns one module off and on without a restart of the app.
 
@@ -146,6 +147,26 @@ curl -X POST -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/jso
 An empty list `[]` removes every module of the app. The daemon applies the same
 rules as an ecosystem file: a name and a script are required, and a name is used
 once. An entry that breaks a rule is dropped, with a warning.
+
+### Change modules from the CLI
+
+`fe module <app>` reads and writes the same list:
+
+```sh
+fe module api                                            # list the modules
+fe module api add watchdog ./watch.js --env URL=http://127.0.0.1:3000
+fe module api add watchdog ./watch.js --arg --verbose    # change the entry
+fe module api add metrics ./metrics.js --disabled
+fe module api enable watchdog
+fe module api disable watchdog
+fe module api remove watchdog
+```
+
+- `add` starts the module unless you pass `--disabled`. A name that is already
+  in the list is changed in place and keeps its on/off state.
+- `--env KEY=VALUE` and `--arg VALUE` repeat, and a value may start with `-`.
+- Every command prints the new list: name, state, status, script, arguments and
+  environment.
 
 ### Switch a module on and off
 

@@ -358,6 +358,14 @@ pub enum Cmd {
     /// Scaffold a new module
     #[command(name = "module:generate", visible_alias = "module-generate")]
     ModuleGenerate { name: String },
+    /// List or change the modules of one app
+    Module {
+        /// App name or id
+        #[arg(value_name = "APP")]
+        target: String,
+        #[command(subcommand)]
+        action: Option<ModuleCommand>,
+    },
     /// Publish a module with npm
     Publish,
     /// Package a module with npm pack
@@ -563,6 +571,31 @@ pub enum Cmd {
     Completion { shell: Option<String> },
 }
 
+#[derive(Subcommand, Debug)]
+pub enum ModuleCommand {
+    /// Add a module to an app, or change the module with the same name
+    Add {
+        name: String,
+        script: String,
+        /// Extra environment key for this module, as KEY=VALUE (repeatable)
+        #[arg(long = "env", value_name = "KEY=VALUE")]
+        env: Vec<String>,
+        /// Argument for the module script (repeatable)
+        #[arg(long = "arg", value_name = "ARG", allow_hyphen_values = true)]
+        arg: Vec<String>,
+        /// Add the module switched off
+        #[arg(long)]
+        disabled: bool,
+    },
+    /// Switch a module on
+    Enable { name: String },
+    /// Switch a module off and stop it
+    Disable { name: String },
+    /// Remove a module from the app
+    #[command(visible_alias = "rm")]
+    Remove { name: String },
+}
+
 pub struct Global {
     pub no_color: bool,
     pub silent: bool,
@@ -739,6 +772,7 @@ fn first_run_setup(command: &Cmd) -> bool {
             | Cmd::Deploy { .. }
             | Cmd::Ecosystem { .. }
             | Cmd::ModuleGenerate { .. }
+            | Cmd::Module { .. }
             | Cmd::Publish
             | Cmd::Package
             | Cmd::Upgrade(_)
@@ -806,6 +840,7 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
             purge,
         } => c::uninstall(name, self_uninstall, purge, global).await,
         Cmd::ModuleGenerate { name } => c::module_generate(name, global.color()),
+        Cmd::Module { target, action } => c::module(target, action, global).await,
         Cmd::Upgrade(args) => c::upgrade(args, global),
         Cmd::Publish => c::npm_command("publish"),
         Cmd::Package => c::npm_command("pack"),

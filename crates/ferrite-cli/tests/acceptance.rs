@@ -1036,6 +1036,66 @@ fn pm2_import_maps_cluster_logs_per_instance() {
 }
 
 #[test]
+fn modules_are_configured_from_the_cli() {
+    let sandbox = Sandbox::new("module-cli");
+    sandbox.write_script("app.sh", "#!/bin/bash\nwhile true; do sleep 1; done\n");
+    sandbox.write_script("watch.sh", "#!/bin/bash\nwhile true; do sleep 1; done\n");
+    sandbox.fe_ok(&["start", "./app.sh", "--name", "api"]);
+    sandbox.wait_for("app online", |records| {
+        records
+            .iter()
+            .any(|record| record["name"] == "api" && record["status"] == "online")
+    });
+
+    sandbox.fe_ok(&[
+        "module",
+        "api",
+        "add",
+        "watchdog",
+        "./watch.sh",
+        "--env",
+        "CHECK_URL=http://127.0.0.1:1",
+        "--arg",
+        "--once",
+    ]);
+    let records = sandbox.wait_for("module online", |records| {
+        records
+            .iter()
+            .any(|record| record["name"] == "api-watchdog" && record["status"] == "online")
+    });
+    let module = records
+        .iter()
+        .find(|record| record["name"] == "api")
+        .and_then(|record| record["modules"].as_array())
+        .and_then(|modules| modules.iter().find(|module| module["name"] == "watchdog"))
+        .cloned()
+        .expect("watchdog in the app record");
+    assert_eq!(module["env"]["CHECK_URL"], "http://127.0.0.1:1");
+    assert_eq!(module["args"][0], "--once");
+
+    sandbox.fe_ok(&["module", "api", "disable", "watchdog"]);
+    sandbox.wait_for("module stopped", |records| {
+        records
+            .iter()
+            .all(|record| record["name"] != "api-watchdog")
+    });
+
+    sandbox.fe_ok(&["module", "api", "enable", "watchdog"]);
+    sandbox.wait_for("module back online", |records| {
+        records
+            .iter()
+            .any(|record| record["name"] == "api-watchdog" && record["status"] == "online")
+    });
+
+    sandbox.fe_ok(&["module", "api", "remove", "watchdog"]);
+    sandbox.wait_for("module removed", |records| {
+        records
+            .iter()
+            .all(|record| record["name"] != "api-watchdog")
+    });
+}
+
+#[test]
 fn ecosystem_file_starts_all_apps() {
     let sandbox = Sandbox::new("ecosystem");
     sandbox.write_script("one.sh", "#!/bin/bash\nwhile true; do sleep 1; done\n");
