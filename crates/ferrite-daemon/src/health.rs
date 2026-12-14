@@ -284,9 +284,16 @@ mod tests {
         };
         probe(&ok, Path::new(".")).await.unwrap();
 
+        // The probe runs the command through the platform shell, so the test
+        // needs that shell's syntax.
+        let bad_command = if cfg!(windows) {
+            "echo broken 1>&2 & exit /b 3"
+        } else {
+            "echo broken >&2; exit 3"
+        };
         let bad = HealthCheck {
             kind: HealthKind::Command,
-            command: "echo broken >&2; exit 3".into(),
+            command: bad_command.into(),
             ..Default::default()
         };
         let error = probe(&bad, Path::new(".")).await.unwrap_err();

@@ -727,7 +727,9 @@ mod tests {
     fn cluster_bun_uses_the_same_wrapper() {
         let mut opts = StartOptions::new("server.ts");
         opts.exec_mode = ExecMode::Cluster;
-        let launch = plan_launch(&opts, Some("bun"), Path::new("/tmp/wrapper.js"), 3);
+        // A temp path works on every platform; `/tmp` only exists on Unix.
+        let wrapper_path = std::env::temp_dir().join("wrapper.js");
+        let launch = plan_launch(&opts, Some("bun"), &wrapper_path, 3);
         match launch {
             Launch::Wrapper {
                 interpreter,
@@ -741,9 +743,10 @@ mod tests {
                 let preload = config["preload"]
                     .as_str()
                     .expect("bun cluster sets a preload");
-                assert!(preload.ends_with("http_share.js"));
-                assert!(
-                    preload.starts_with("/tmp/"),
+                let expected = wrapper_path.parent().unwrap().join("http_share.js");
+                assert_eq!(
+                    Path::new(preload),
+                    expected.as_path(),
                     "the preload sits beside the wrapper"
                 );
             }
