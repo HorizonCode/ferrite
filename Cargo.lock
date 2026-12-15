@@ -557,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "ferrite-api"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "ferrite-assets",
@@ -572,11 +572,11 @@ dependencies = [
 
 [[package]]
 name = "ferrite-assets"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "ferrite-card"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ferrite-proto",
  "font8x8",
@@ -586,7 +586,7 @@ dependencies = [
 
 [[package]]
 name = "ferrite-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -607,7 +607,7 @@ dependencies = [
 
 [[package]]
 name = "ferrite-daemon"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "ferrite-api",
@@ -625,7 +625,7 @@ dependencies = [
 
 [[package]]
 name = "ferrite-deploy"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "ferrite-proto",
@@ -634,7 +634,7 @@ dependencies = [
 
 [[package]]
 name = "ferrite-proto"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "getrandom 0.4.4",
@@ -650,7 +650,7 @@ dependencies = [
 
 [[package]]
 name = "ferrite-runtime"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -663,7 +663,7 @@ dependencies = [
 
 [[package]]
 name = "ferrite-startup"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
 ]
