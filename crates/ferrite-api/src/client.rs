@@ -38,6 +38,14 @@ pub struct Client {
 impl Client {
     /// Connect to a running daemon, spawning one when needed.
     pub async fn connect() -> Result<Self> {
+        let mut client = Self::connect_unchecked().await?;
+        client.check_version().await?;
+        Ok(client)
+    }
+
+    /// Connect to a running daemon without the version check, spawning one
+    /// when needed. `fe update` uses this to replace an older daemon.
+    pub async fn connect_unchecked() -> Result<Self> {
         let paths = Paths::new();
         paths
             .ensure()
@@ -46,20 +54,26 @@ impl Client {
             spawn_daemon(&paths)?;
             wait_for_daemon(&paths).await?;
         }
-        Self::connect_existing().await
+        Self::connect_existing_unchecked().await
     }
 
     /// Connect without auto-starting the daemon.
     pub async fn connect_existing() -> Result<Self> {
+        let mut client = Self::connect_existing_unchecked().await?;
+        client.check_version().await?;
+        Ok(client)
+    }
+
+    /// Connect without auto-starting the daemon and without the version check.
+    /// `fe update` uses this to save and stop a daemon from an older version.
+    pub async fn connect_existing_unchecked() -> Result<Self> {
         let paths = Paths::new();
         let stream = open(&paths, false).await?;
-        let mut client = Client {
+        Ok(Client {
             stream,
             next_id: 0,
             paths,
-        };
-        client.check_version().await?;
-        Ok(client)
+        })
     }
 
     async fn check_version(&mut self) -> Result<()> {

@@ -29,6 +29,12 @@ use crate::render;
 use crate::{Global, StartArgs, UpgradeArgs};
 
 pub async fn connect(global: &Global) -> Result<Client> {
+    connect_mode(global, true).await
+}
+
+/// Connect to the daemon. With `verify_version` false, an older daemon is
+/// accepted so `fe update` can replace it.
+async fn connect_mode(global: &Global, verify_version: bool) -> Result<Client> {
     if global.no_daemon {
         let paths = Paths::new();
         paths.ensure()?;
@@ -46,7 +52,11 @@ pub async fn connect(global: &Global) -> Result<Client> {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
-    Client::connect().await
+    if verify_version {
+        Client::connect().await
+    } else {
+        Client::connect_unchecked().await
+    }
 }
 
 fn parse_instances(value: &str) -> Result<i64> {
@@ -1798,11 +1808,13 @@ pub async fn env(targets: Vec<String>, global: &Global) -> Result<()> {
 }
 
 pub async fn update(global: &Global) -> Result<()> {
-    let mut client = connect(global).await?;
+    // After `fe upgrade` the daemon still runs the old version. Skip the
+    // version check here: this command saves the list and replaces it.
+    let mut client = connect_mode(global, false).await?;
     client.save().await?;
-    let _ = client.kill_daemon().await;
+    client.kill_daemon().await?;
+    client.wait_for_shutdown(Duration::from_secs(20)).await?;
     drop(client);
-    tokio::time::sleep(Duration::from_millis(300)).await;
     let mut client = Client::connect().await?;
     client.resurrect().await?;
     if !global.silent {
