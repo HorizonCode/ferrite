@@ -41,9 +41,10 @@ The installer downloads the latest release tag, builds the release binaries,
 copies them to a prefix and puts that prefix on PATH. It installs Rust with
 rustup when Cargo is missing, and builds the dashboard when npm is present.
 
-`main` is the development branch, so the installers use the latest release tag
-by default. Pass `--tag TAG` (or `FERRITE_TAG`) on Unix, or `-Tag TAG` on
-Windows, to install another release. Pass `--main` or `-Main` (or
+`main` is the development branch, so the installers always download the
+selected source: the latest release tag by default, also when the script sits
+inside a checkout. Pass `--tag TAG` (or `FERRITE_TAG`) on Unix, or `-Tag TAG`
+on Windows, to install another release. Pass `--main` or `-Main` (or
 `FERRITE_REF` on Unix) to build the `main` branch. A `main` build shows its
 commit hash in `fe --version` and in `fe --help`, for example
 `fe 0.3.0 (dev 7712085)`. A tag build shows only its version.
@@ -57,10 +58,11 @@ pass options, keep them after `sh -s --`, for example
 
 ## Unix source install
 
-From a checkout:
+From a checkout, the script downloads the latest release tag by default. It
+does not build the local working tree. Use `--from` for prebuilt binaries:
 
 ```sh
-./install.sh                               # interactive install
+./install.sh                               # interactive install of the latest tag
 ./install.sh --yes --prefix "$HOME/.local" # unattended, per-user install
 ./install.sh --tag 0.4.0                   # install a release tag
 ./install.sh --main                        # install the main branch (dev build)
@@ -85,7 +87,9 @@ Open a new terminal, or run the printed `source` command, before you call `fe`.
 
 ## Windows source install
 
-From a checkout in PowerShell:
+From a checkout in PowerShell, the script downloads the latest release tag by
+default. It does not build the local working tree. Use `-From` for prebuilt
+binaries:
 
 ```powershell
 .\install.ps1                    # %LOCALAPPDATA%\Ferrite (latest release tag)

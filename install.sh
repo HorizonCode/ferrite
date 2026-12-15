@@ -21,7 +21,10 @@ PATH_MODIFIED_FILES=
 PATH_RELOAD_CMD=
 
 # The script may be piped from the web, so there is no checkout next to it.
+# A checkout may hold uninstall.sh, but source builds always download the
+# selected ref: the latest release tag by default, or main with --main.
 SOURCE_ROOT=
+LOCAL_ROOT=
 WORK_DIR=
 REPO_SLUG=${FERRITE_REPO:-HorizonCode/ferrite}
 # REPO_REF is the release tag or branch to install. REF_KIND is "tag" or
@@ -30,7 +33,7 @@ REPO_REF=
 REF_KIND=
 REPO_FETCHED=0
 if [ -f "$SCRIPT_DIR/Cargo.toml" ]; then
-    SOURCE_ROOT=$SCRIPT_DIR
+    LOCAL_ROOT=$SCRIPT_DIR
 fi
 
 cleanup() {
@@ -155,10 +158,10 @@ Run without options from a terminal for an interactive install. The installer
 detects the OS, offers an install location, installs Rust with rustup if Cargo
 is missing, and adds the binary directory to your shell's PATH.
 
-The script can also be piped from the web. When it does not sit inside a
-checkout, it downloads the repository first. It installs the latest release
-tag; main is the development branch. Use --tag for another release tag, or
---main for the main branch:
+The script can also be piped from the web. It downloads the repository first,
+also when it sits inside a checkout. It installs the latest release tag; main
+is the development branch. Use --tag for another release tag, or --main for
+the main branch:
 
   curl -fsSL \
     https://raw.githubusercontent.com/HorizonCode/ferrite/refs/heads/main/install.sh | sudo sh
@@ -592,6 +595,9 @@ if [ "$UNINSTALL" -eq 1 ]; then
     fi
     UNINSTALL_SCRIPT="$SCRIPT_DIR/uninstall.sh"
     if [ ! -f "$UNINSTALL_SCRIPT" ]; then
+        UNINSTALL_SCRIPT="$LOCAL_ROOT/uninstall.sh"
+    fi
+    if [ ! -f "$UNINSTALL_SCRIPT" ]; then
         UNINSTALL_SCRIPT="$SOURCE_ROOT/uninstall.sh"
     fi
     "$UNINSTALL_SCRIPT" "$@"
@@ -649,8 +655,11 @@ if [ "$BUILD" -eq 0 ] && [ -z "$FROM_DIR" ]; then
     fi
 fi
 
-if [ "$BUILD" -eq 1 ] && [ -z "$SOURCE_ROOT" ]; then
+if [ "$BUILD" -eq 1 ]; then
     fetch_source
+elif [ -z "$SOURCE_ROOT" ] && [ -n "$LOCAL_ROOT" ]; then
+    # --from in a checkout still installs the local logo and icon files.
+    SOURCE_ROOT=$LOCAL_ROOT
 fi
 
 if [ "$BUILD" -eq 1 ]; then

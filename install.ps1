@@ -48,7 +48,9 @@ try {
         $refKind = "branch"
         $repoRef = $env:FERRITE_REF
     }
-    if (-not $From -and ((-not $root) -or -not (Test-Path (Join-Path $root "Cargo.toml")))) {
+    # Source builds always download the selected ref: the latest release tag
+    # by default, or main with -Main. A checkout is not built implicitly.
+    if (-not $From) {
         $apiHeaders = @{ "User-Agent" = "ferrite-installer" }
         if (-not $refKind) {
             # main is the development branch, so install the latest release tag.
