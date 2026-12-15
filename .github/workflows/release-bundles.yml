@@ -52,6 +52,9 @@ jobs:
 
       - name: Build release bundle
         shell: bash
+        env:
+          # Set on tag and release runs: the binary then shows only the version.
+          FERRITE_BUILD_TAG: ${{ steps.version.outputs.value }}
         run: |
           set -euo pipefail
           args=(--target "${{ matrix.target }}")

@@ -291,12 +291,17 @@ See [Deploy](deploy.md).
 
 ## Updates
 
-- `fe upgrade` downloads `install.sh` from the repository and runs it with
+- `fe upgrade` downloads `install.sh` from the main branch and runs it with
   `--yes --prefix <prefix> --no-path` against the prefix of the running `fe`.
+- Without `--ref` it installs the latest release tag, because main is the
+  development branch. When no newer tag exists it prints that the version is
+  already the latest and does nothing. `--ref` picks a tag, or `main` for the
+  development branch.
+- `--ref main` installs the development branch and warns that the build may be
+  unstable.
 - `fe upgrade --check` prints the version and the source, and `--dry-run`
   prints the installer command without running it.
-- `--ref` picks a branch (the script comes from `refs/heads/<ref>`). `--prefix`
-  overrides the install prefix, and `--repo` another repository.
+- `--prefix` overrides the install prefix, and `--repo` another repository.
 - On Windows, `fe upgrade` stops and prints the `install.ps1` command instead.
 
 The running daemon keeps the old build until it restarts; `fe update` restarts

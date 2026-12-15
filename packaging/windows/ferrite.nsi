@@ -15,6 +15,9 @@ ${StrStr}
 !ifndef VERSION
   !define VERSION "0.1.0"
 !endif
+!ifndef ARCH
+  !define ARCH "x86_64"
+!endif
 !ifndef BIN_DIR
   !define BIN_DIR "..\..\target\release"
 !endif
@@ -28,7 +31,7 @@ ${StrStr}
 !define UNINST_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Ferrite"
 
 Name "${APP_NAME} ${VERSION}"
-OutFile "${OUT_DIR}\Ferrite-Setup-${VERSION}.exe"
+OutFile "${OUT_DIR}\ferrite-${VERSION}-windows-${ARCH}.exe"
 InstallDir "$LOCALAPPDATA\Ferrite"
 InstallDirRegKey HKCU "${UNINST_KEY}" "InstallLocation"
 BrandingText "${APP_NAME}"

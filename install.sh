@@ -21,12 +21,19 @@ PATH_MODIFIED_FILES=
 PATH_RELOAD_CMD=
 
 # The script may be piped from the web, so there is no checkout next to it.
+# A checkout may hold uninstall.sh, but source builds always download the
+# selected ref: the latest release tag by default, or main with --main.
 SOURCE_ROOT=
+LOCAL_ROOT=
 WORK_DIR=
 REPO_SLUG=${FERRITE_REPO:-HorizonCode/ferrite}
-REPO_REF=${FERRITE_REF:-main}
+# REPO_REF is the release tag or branch to install. REF_KIND is "tag" or
+# "branch". Empty values mean: install the latest release tag.
+REPO_REF=
+REF_KIND=
+REPO_FETCHED=0
 if [ -f "$SCRIPT_DIR/Cargo.toml" ]; then
-    SOURCE_ROOT=$SCRIPT_DIR
+    LOCAL_ROOT=$SCRIPT_DIR
 fi
 
 cleanup() {
@@ -48,10 +55,23 @@ download() {
 }
 
 fetch_source() {
-    printf 'Downloading %s (%s)...\n' "$REPO_SLUG" "$REPO_REF"
+    if [ -z "$REF_KIND" ]; then
+        # main is always the development branch, so install the latest tag.
+        if ! REPO_REF=$(latest_tag); then
+            printf 'install: could not find the latest release tag for %s.\n' "$REPO_SLUG" >&2
+            printf 'install: pass --tag TAG to pick one, or --main for the main branch.\n' >&2
+            exit 1
+        fi
+        REF_KIND=tag
+    fi
+    case "$REF_KIND" in
+        tag) _ref_path="refs/tags/$REPO_REF" ;;
+        *) _ref_path="refs/heads/$REPO_REF" ;;
+    esac
+    printf 'Downloading %s (%s %s)...\n' "$REPO_SLUG" "$REF_KIND" "$REPO_REF"
     WORK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/ferrite-install.XXXXXX")
-    if ! download "https://codeload.github.com/$REPO_SLUG/tar.gz/refs/heads/$REPO_REF" "$WORK_DIR/source.tar.gz"; then
-        printf 'install: could not download the repository.\n' >&2
+    if ! download "https://codeload.github.com/$REPO_SLUG/tar.gz/$_ref_path" "$WORK_DIR/source.tar.gz"; then
+        printf 'install: could not download %s %s of %s.\n' "$REF_KIND" "$REPO_REF" "$REPO_SLUG" >&2
         exit 1
     fi
     mkdir -p "$WORK_DIR/src"
@@ -64,7 +84,35 @@ fetch_source() {
         printf 'install: the downloaded archive does not look like Ferrite.\n' >&2
         exit 1
     fi
-    printf 'Source:   %s\n' "$SOURCE_ROOT"
+    REPO_FETCHED=1
+    printf 'Source:   %s (%s %s)\n' "$SOURCE_ROOT" "$REF_KIND" "$REPO_REF"
+}
+
+# The latest release tag of $REPO_SLUG, from the GitHub releases API.
+latest_tag() {
+    _file=$(mktemp "${TMPDIR:-/tmp}/ferrite-tag.XXXXXX") || return 1
+    _tag=
+    if download "https://api.github.com/repos/$REPO_SLUG/releases/latest" "$_file" 2>/dev/null; then
+        _tag=$(grep -o '"tag_name"[[:space:]]*:[[:space:]]*"[^"]*"' "$_file" |
+            head -n 1 | sed 's/.*"\([^"]*\)"$/\1/')
+    fi
+    rm -f "$_file"
+    [ -n "$_tag" ] || return 1
+    printf '%s\n' "$_tag"
+}
+
+# The short commit hash of a branch, from the GitHub commits API.
+ref_commit() {
+    _file=$(mktemp "${TMPDIR:-/tmp}/ferrite-commit.XXXXXX") || return 1
+    _sha=
+    if download "https://api.github.com/repos/$REPO_SLUG/commits/$1" "$_file" 2>/dev/null; then
+        _sha=$(grep -o '"sha"[[:space:]]*:[[:space:]]*"[0-9a-f]\{40\}"' "$_file" |
+            head -n 1 | sed 's/.*"\([0-9a-f]*\)"$/\1/')
+        _sha=$(printf '%.7s' "$_sha")
+    fi
+    rm -f "$_file"
+    [ -n "$_sha" ] || return 1
+    printf '%s\n' "$_sha"
 }
 
 # The dashboard is embedded in fe-daemon, so build it before cargo reads it.
@@ -110,8 +158,10 @@ Run without options from a terminal for an interactive install. The installer
 detects the OS, offers an install location, installs Rust with rustup if Cargo
 is missing, and adds the binary directory to your shell's PATH.
 
-The script can also be piped from the web. When it does not sit inside a
-checkout, it downloads the repository first:
+The script can also be piped from the web. It downloads the repository first,
+also when it sits inside a checkout. It installs the latest release tag; main
+is the development branch. Use --tag for another release tag, or --main for
+the main branch:
 
   curl -fsSL \
     https://raw.githubusercontent.com/HorizonCode/ferrite/refs/heads/main/install.sh | sudo sh
@@ -126,6 +176,9 @@ Options:
                      non-root, /usr/local for root)
   --bindir DIR       binary directory (default: PREFIX/bin)
   --from DIR         install fe, fe-daemon and fe-runtime from DIR instead of building
+  --tag TAG          build and install the release tag TAG (default: the latest tag)
+  --main             build and install the main branch; a dev build shows its
+                     commit hash in `fe --version` and in `fe --help`
   --build            force a release build (default when --from is absent)
   --uninstall        run uninstall.sh with the same prefix/bindir
   --purge            when uninstalling, also remove the Ferrite home directory
@@ -136,7 +189,8 @@ Options:
   -h, --help         show this help
 
 Environment:
-  PREFIX, BINDIR, FROM_DIR, CARGO, CARGO_HOME, FERRITE_REPO, FERRITE_REF
+  PREFIX, BINDIR, FROM_DIR, CARGO, CARGO_HOME, FERRITE_REPO, FERRITE_TAG,
+  FERRITE_REF (FERRITE_TAG picks a tag; FERRITE_REF picks a branch)
 EOF
 }
 
@@ -472,6 +526,8 @@ while [ $# -gt 0 ]; do
         --prefix) PREFIX=${2:?--prefix requires a directory}; PREFIX_EXPLICIT=1; shift 2 ;;
         --bindir) BINDIR=${2:?--bindir requires a directory}; shift 2 ;;
         --from) FROM_DIR=${2:?--from requires a directory}; BUILD=0; shift 2 ;;
+        --tag) REPO_REF=${2:?--tag requires a tag name}; REF_KIND=tag; shift 2 ;;
+        --main) REPO_REF=main; REF_KIND=branch; shift ;;
         --build) BUILD=1; BUILD_EXPLICIT=1; shift ;;
         --uninstall) UNINSTALL=1; shift ;;
         --purge) PURGE=1; shift ;;
@@ -483,6 +539,16 @@ while [ $# -gt 0 ]; do
         *) printf 'install: unknown option %s\n' "$1" >&2; usage >&2; exit 2 ;;
     esac
 done
+
+if [ -z "$REF_KIND" ]; then
+    if [ -n "${FERRITE_TAG:-}" ]; then
+        REPO_REF=$FERRITE_TAG
+        REF_KIND=tag
+    elif [ -n "${FERRITE_REF:-}" ]; then
+        REPO_REF=$FERRITE_REF
+        REF_KIND=branch
+    fi
+fi
 
 detect_platform
 printf 'Detected %s (%s).\n' "$OS_NAME" "$ARCH"
@@ -528,6 +594,9 @@ if [ "$UNINSTALL" -eq 1 ]; then
         set -- "$@" --purge
     fi
     UNINSTALL_SCRIPT="$SCRIPT_DIR/uninstall.sh"
+    if [ ! -f "$UNINSTALL_SCRIPT" ]; then
+        UNINSTALL_SCRIPT="$LOCAL_ROOT/uninstall.sh"
+    fi
     if [ ! -f "$UNINSTALL_SCRIPT" ]; then
         UNINSTALL_SCRIPT="$SOURCE_ROOT/uninstall.sh"
     fi
@@ -586,8 +655,11 @@ if [ "$BUILD" -eq 0 ] && [ -z "$FROM_DIR" ]; then
     fi
 fi
 
-if [ "$BUILD" -eq 1 ] && [ -z "$SOURCE_ROOT" ]; then
+if [ "$BUILD" -eq 1 ]; then
     fetch_source
+elif [ -z "$SOURCE_ROOT" ] && [ -n "$LOCAL_ROOT" ]; then
+    # --from in a checkout still installs the local logo and icon files.
+    SOURCE_ROOT=$LOCAL_ROOT
 fi
 
 if [ "$BUILD" -eq 1 ]; then
@@ -613,6 +685,20 @@ fi
 if [ "$BUILD" -eq 1 ]; then
     printf 'Building Ferrite (release)...\n'
     build_web
+    if [ "$REPO_FETCHED" -eq 1 ]; then
+        # The archive has no .git, so tell the build which version it is.
+        if [ "$REF_KIND" = tag ]; then
+            FERRITE_BUILD_TAG=$REPO_REF
+            FERRITE_BUILD_COMMIT=
+        else
+            FERRITE_BUILD_TAG=
+            if ! FERRITE_BUILD_COMMIT=$(ref_commit "$REPO_REF"); then
+                FERRITE_BUILD_COMMIT=
+                printf 'install: could not read the commit hash of %s; the build will not show it.\n' "$REPO_REF" >&2
+            fi
+        fi
+        export FERRITE_BUILD_TAG FERRITE_BUILD_COMMIT
+    fi
     if ! (cd "$SOURCE_ROOT" && "$CARGO" build --release --workspace); then
         printf 'install: cargo build failed.\n' >&2
         exit 1

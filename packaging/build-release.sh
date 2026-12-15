@@ -7,6 +7,7 @@ ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 VERSION=${VERSION:-$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$ROOT/Cargo.toml" | head -n 1)}
 TARGET=${TARGET:-}
 OS=${OS:-}
+OS_FROM_FLAG=0
 ARCH=${ARCH:-}
 FROM_DIR=${FROM_DIR:-}
 DIST_DIR=${DIST_DIR:-"$ROOT/dist"}
@@ -50,7 +51,7 @@ while [ $# -gt 0 ]; do
     case "$1" in
         --version) VERSION=${2:?--version requires a value}; shift 2 ;;
         --target) TARGET=${2:?--target requires a value}; shift 2 ;;
-        --os) OS=${2:?--os requires a value}; shift 2 ;;
+        --os) OS=${2:?--os requires a value}; OS_FROM_FLAG=1; shift 2 ;;
         --arch) ARCH=${2:?--arch requires a value}; shift 2 ;;
         --from) FROM_DIR=${2:?--from requires a directory}; BUILD=0; shift 2 ;;
         --no-build) BUILD=0; shift ;;
@@ -67,6 +68,15 @@ done
 if [ -z "$VERSION" ]; then
     echo "build-release: could not determine the version" >&2
     exit 1
+fi
+
+# Windows sets OS=Windows_NT in the environment. Treat any Windows-like
+# value as the windows label, so the archive gets the right name and format.
+if [ -n "$OS" ]; then
+    OS=$(printf '%s' "$OS" | tr '[:upper:]' '[:lower:]')
+    case "$OS" in
+        windows_nt|windows*|mingw*|msys*|cygwin*) OS=windows ;;
+    esac
 fi
 
 # The dashboard is embedded in fe-daemon at compile time, so build it before
@@ -120,12 +130,14 @@ case "$FROM_DIR" in
 esac
 
 if [ -n "$TARGET" ]; then
-    case "$TARGET" in
-        *windows*) [ -n "$OS" ] || OS=windows ;;
-        *apple-darwin*) [ -n "$OS" ] || OS=macos ;;
-        *linux*) [ -n "$OS" ] || OS=linux ;;
-        *freebsd*) [ -n "$OS" ] || OS=freebsd ;;
-    esac
+    if [ "$OS_FROM_FLAG" -eq 0 ]; then
+        case "$TARGET" in
+            *windows*) OS=windows ;;
+            *apple-darwin*) OS=macos ;;
+            *linux*) OS=linux ;;
+            *freebsd*) OS=freebsd ;;
+        esac
+    fi
     case "$TARGET" in
         aarch64*|arm64*) [ -n "$ARCH" ] || ARCH=aarch64 ;;
         x86_64*|amd64*) [ -n "$ARCH" ] || ARCH=x86_64 ;;
@@ -143,6 +155,7 @@ if [ -z "$OS" ]; then
         Darwin) OS=macos ;;
         Linux) OS=linux ;;
         FreeBSD) OS=freebsd ;;
+        MINGW*|MSYS*|CYGWIN*|Windows_NT) OS=windows ;;
         *) OS=$(uname -s | tr '[:upper:]' '[:lower:]') ;;
     esac
 fi

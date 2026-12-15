@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param(
     [string]$Version = "",
+    [string]$Arch = "x86_64",
     [string]$From = "",
     [string]$Dist = "",
     [switch]$NoBuild
@@ -52,8 +53,11 @@ if (-not $makensis) {
 }
 
 New-Item -ItemType Directory -Force -Path $Dist | Out-Null
-& $makensis "/DVERSION=$Version" "/DBIN_DIR=$target" "/DOUT_DIR=$Dist" `
+# makensis resolves a relative OUT_DIR against the .nsi directory, so pass an
+# absolute path.
+$Dist = (Resolve-Path $Dist).Path
+& $makensis "/DVERSION=$Version" "/DARCH=$Arch" "/DBIN_DIR=$target" "/DOUT_DIR=$Dist" `
     (Join-Path $PSScriptRoot "ferrite.nsi")
 if ($LASTEXITCODE -ne 0) { throw "makensis failed" }
 
-Write-Host "created $(Join-Path $Dist "Ferrite-Setup-$Version.exe")"
+Write-Host "created $(Join-Path $Dist "ferrite-$Version-windows-$Arch.exe")"
