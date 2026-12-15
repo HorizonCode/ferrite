@@ -118,7 +118,7 @@ Release bundles are built with the scripts in
   on PATH yourself.
 - `Ferrite-<version>-<arch>.pkg` for macOS (`aarch64` or `x86_64`). It installs
   under `/usr/local` by default.
-- `Ferrite-Setup-<version>.exe` for Windows. It installs per-user under
+- `ferrite-<version>-windows-<arch>.exe` for Windows. It installs per-user under
   `%LOCALAPPDATA%\Ferrite` and adds a **Settings > Apps** entry.
 
 ## Check the install

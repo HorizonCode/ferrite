@@ -44,7 +44,7 @@ On Windows with Rust and [NSIS 3](https://nsis.sourceforge.io/):
 Install NSIS with `choco install nsis` or from the NSIS site. The script looks
 for `makensis.exe` on PATH and in `Program Files (x86)\NSIS`.
 
-The result is `dist\Ferrite-Setup-<version>.exe`. It installs per-user under
+The result is `dist\ferrite-<version>-windows-<arch>.exe` (default arch `x86_64`). It installs per-user under
 `%LOCALAPPDATA%\Ferrite`, adds `%LOCALAPPDATA%\Ferrite\bin` to the user PATH,
 ships the wordmark/icon assets, and uses the Ferrite icon for the installer and
 uninstall entry. Pass `-From DIR` to use binaries from another directory (the
