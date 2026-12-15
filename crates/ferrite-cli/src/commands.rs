@@ -2385,32 +2385,77 @@ pub fn module_generate(name: String, color: bool) -> Result<()> {
 /// Update the installed binaries from the repository with the install script.
 pub fn upgrade(args: UpgradeArgs, global: &Global) -> Result<()> {
     let color = global.color();
-    let current = env!("CARGO_PKG_VERSION");
-    let page = format!("https://github.com/{}/tree/{}", args.repo, args.git_ref);
+    let current = render::build_version();
+    let git_ref = args.git_ref.as_deref();
+    let source = match git_ref {
+        Some(git_ref) => format!("https://github.com/{}/tree/{git_ref}", args.repo),
+        None => format!("https://github.com/{}/releases/latest", args.repo),
+    };
     if args.check {
         println!("fe {current}");
-        println!("source: {page}");
+        println!("source: {source}");
         return Ok(());
     }
     if cfg!(windows) {
         bail!(
-            "fe upgrade uses the Unix installer. On Windows run:\n  irm https://raw.githubusercontent.com/{}/refs/heads/{}/install.ps1 | iex",
-            args.repo,
-            args.git_ref
+            "fe upgrade uses the Unix installer. On Windows run:\n  irm https://raw.githubusercontent.com/{}/refs/heads/main/install.ps1 | iex",
+            args.repo
         );
+    }
+    // main is the development branch; every other upgrade installs a tag.
+    let dev = git_ref == Some("main");
+    let target = if dev {
+        "main".to_string()
+    } else {
+        match git_ref {
+            Some(tag) => tag.to_string(),
+            None => latest_release_tag(&args.repo)?,
+        }
+    };
+    if dev {
+        render::warn(
+            "main is the development branch; this installs a development build that may be unstable",
+            color,
+        );
+    } else {
+        match compare_versions(&target, env!("CARGO_PKG_VERSION")) {
+            Some(std::cmp::Ordering::Greater) => {}
+            Some(std::cmp::Ordering::Equal) if git_ref.is_none() => {
+                render::note(format!("fe {current} is already the latest version"), color);
+                return Ok(());
+            }
+            Some(std::cmp::Ordering::Equal) => {
+                render::note(format!("fe {current} is already at tag {target}"), color);
+                return Ok(());
+            }
+            Some(std::cmp::Ordering::Less) => {
+                render::note(
+                    format!("fe {current} is newer than tag {target}; nothing to do"),
+                    color,
+                );
+                return Ok(());
+            }
+            None => {}
+        }
     }
     let prefix = match args.prefix.clone() {
         Some(prefix) => prefix,
         None => installed_prefix()?,
     };
+    // The script comes from main so that it knows --tag and --main.
     let url = format!(
-        "https://raw.githubusercontent.com/{}/refs/heads/{}/install.sh",
-        args.repo, args.git_ref
+        "https://raw.githubusercontent.com/{}/refs/heads/main/install.sh",
+        args.repo
     );
+    let ref_args = if dev {
+        " --main".to_string()
+    } else {
+        format!(" --tag {target}")
+    };
     if args.dry_run {
         println!("would download: {url}");
         println!(
-            "would run: sh install.sh --yes --prefix {} --no-path",
+            "would run: sh install.sh{ref_args} --yes --prefix {} --no-path",
             prefix.display()
         );
         return Ok(());
@@ -2419,13 +2464,21 @@ pub fn upgrade(args: UpgradeArgs, global: &Global) -> Result<()> {
     let result = (|| -> Result<()> {
         download_script(&url, &script)?;
         if !global.silent {
-            render::done(
-                format!("updating {} from {}", prefix.display(), args.git_ref),
-                color,
-            );
+            let from = if dev {
+                "main".to_string()
+            } else {
+                format!("tag {target}")
+            };
+            render::done(format!("updating {} from {from}", prefix.display()), color);
         }
-        let status = std::process::Command::new("sh")
-            .arg(&script)
+        let mut command = std::process::Command::new("sh");
+        command.arg(&script);
+        if dev {
+            command.arg("--main");
+        } else {
+            command.arg("--tag").arg(&target);
+        }
+        let status = command
             .arg("--yes")
             .arg("--prefix")
             .arg(&prefix)
@@ -2470,6 +2523,73 @@ fn installed_prefix() -> Result<PathBuf> {
     bin.parent()
         .map(Path::to_path_buf)
         .context("cannot find the install prefix; pass --prefix")
+}
+
+/// The tag name of the latest GitHub release of REPO, for example `0.4.0`.
+fn latest_release_tag(repo: &str) -> Result<String> {
+    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
+    let body = fetch_text(&url).with_context(|| {
+        format!("cannot read the latest release tag of {repo}; pass --ref TAG or --ref main")
+    })?;
+    let json: serde_json::Value =
+        serde_json::from_str(&body).context("the GitHub API reply is not JSON")?;
+    let tag = json
+        .get("tag_name")
+        .and_then(|tag| tag.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if tag.is_empty() {
+        bail!("the latest release of {repo} has no tag name");
+    }
+    Ok(tag)
+}
+
+/// Read a URL with curl or wget and return the body.
+fn fetch_text(url: &str) -> Result<String> {
+    for tool in ["curl", "wget"] {
+        let mut command = std::process::Command::new(tool);
+        if tool == "curl" {
+            command.args(["--proto", "=https", "--tlsv1.2", "-fsSL", url]);
+        } else {
+            command.args(["-qO", "-", url]);
+        }
+        if let Ok(output) = command.output() {
+            if output.status.success() {
+                return Ok(String::from_utf8_lossy(&output.stdout).to_string());
+            }
+        }
+    }
+    bail!("curl or wget is required to reach GitHub")
+}
+
+/// Compare dotted versions like `0.4.0` and `v0.4.0`. A suffix after `-` or `+`
+/// is ignored. None when either side is not a number list.
+fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    let parse = |version: &str| -> Option<Vec<u64>> {
+        let version = version.trim().trim_start_matches('v');
+        let core = version.split(['-', '+']).next().unwrap_or(version);
+        let parts = core
+            .split('.')
+            .map(|part| part.parse::<u64>().ok())
+            .collect::<Option<Vec<_>>>()?;
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts)
+        }
+    };
+    let a = parse(a)?;
+    let b = parse(b)?;
+    let len = a.len().max(b.len());
+    for index in 0..len {
+        let left = a.get(index).copied().unwrap_or(0);
+        let right = b.get(index).copied().unwrap_or(0);
+        if left != right {
+            return Some(left.cmp(&right));
+        }
+    }
+    Some(std::cmp::Ordering::Equal)
 }
 
 /// Fetch the installer with curl or wget.
@@ -2548,7 +2668,14 @@ pub fn startup(
         println!("# could not install the service: {error}");
         println!("# run `fe startup` as root, or install it by hand with:");
         let command = options.install_command();
-        println!("#   {}", if is_root() { without_sudo(&command) } else { command });
+        println!(
+            "#   {}",
+            if is_root() {
+                without_sudo(&command)
+            } else {
+                command
+            }
+        );
         return Err(error);
     }
     println!("installed {}", options.unit_path().display());
@@ -2705,7 +2832,10 @@ mod tests {
             without_sudo("sudo systemctl daemon-reload && sudo systemctl enable ferrite"),
             "systemctl daemon-reload && systemctl enable ferrite"
         );
-        assert_eq!(without_sudo("schtasks /Create /TN ferrite"), "schtasks /Create /TN ferrite");
+        assert_eq!(
+            without_sudo("schtasks /Create /TN ferrite"),
+            "schtasks /Create /TN ferrite"
+        );
     }
 
     #[test]

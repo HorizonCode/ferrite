@@ -59,9 +59,9 @@ pub struct UpgradeArgs {
     /// Install prefix (default: the prefix of the running fe)
     #[arg(long)]
     pub prefix: Option<PathBuf>,
-    /// Git ref to install from
-    #[arg(long = "ref", value_name = "REF", default_value = "main")]
-    pub git_ref: String,
+    /// Git tag or branch to install from (default: the latest release tag)
+    #[arg(long = "ref", value_name = "REF")]
+    pub git_ref: Option<String>,
     /// Repository to install from
     #[arg(long, value_name = "OWNER/NAME", default_value = "HorizonCode/ferrite")]
     pub repo: String,
@@ -727,7 +727,7 @@ async fn run() -> ExitCode {
     let wants_color =
         !no_color && std::env::var_os("NO_COLOR").is_none() && std::io::stdout().is_terminal();
     if version_requested() {
-        render::version(env!("CARGO_PKG_VERSION"), wants_color);
+        render::version(wants_color);
         return ExitCode::SUCCESS;
     }
     let matches = styled_command(wants_color).get_matches();

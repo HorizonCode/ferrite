@@ -37,15 +37,23 @@ Windows PowerShell:
 irm https://raw.githubusercontent.com/HorizonCode/ferrite/refs/heads/main/install.ps1 | iex
 ```
 
-The installer downloads the repository, builds the release binaries, copies
-them to a prefix and puts that prefix on PATH. It installs Rust with rustup when
-Cargo is missing, and builds the dashboard when npm is present.
+The installer downloads the latest release tag, builds the release binaries,
+copies them to a prefix and puts that prefix on PATH. It installs Rust with
+rustup when Cargo is missing, and builds the dashboard when npm is present.
+
+`main` is the development branch, so the installers use the latest release tag
+by default. Pass `--tag TAG` (or `FERRITE_TAG`) on Unix, or `-Tag TAG` on
+Windows, to install another release. Pass `--main` or `-Main` (or
+`FERRITE_REF` on Unix) to build the `main` branch. A `main` build shows its
+commit hash in `fe --version` and in `fe --help`, for example
+`fe 0.3.0 (dev 7712085)`. A tag build shows only its version.
 
 Piped from the web there is no prompt. With `sudo` the binaries land in
 `/usr/local/bin`. Without `sudo` the installer uses `~/.local` when
 `/usr/local/bin` is not writable, and changes only your own shell profile. To
 pass options, keep them after `sh -s --`, for example
-`curl -fsSL .../install.sh | sudo sh -s -- --yes --prefix /usr/local`.
+`curl -fsSL .../install.sh | sudo sh -s -- --yes --prefix /usr/local`, or
+`curl -fsSL .../install.sh | sh -s -- --main`.
 
 ## Unix source install
 
@@ -54,6 +62,8 @@ From a checkout:
 ```sh
 ./install.sh                               # interactive install
 ./install.sh --yes --prefix "$HOME/.local" # unattended, per-user install
+./install.sh --tag 0.4.0                   # install a release tag
+./install.sh --main                        # install the main branch (dev build)
 ./install.sh --from /path/to/bundle/bin    # use prebuilt binaries
 ./install.sh --no-rust                     # never install Rust
 ./install.sh --no-path                     # do not change shell profiles
@@ -78,9 +88,11 @@ Open a new terminal, or run the printed `source` command, before you call `fe`.
 From a checkout in PowerShell:
 
 ```powershell
-.\install.ps1                    # %LOCALAPPDATA%\Ferrite
+.\install.ps1                    # %LOCALAPPDATA%\Ferrite (latest release tag)
 .\install.ps1 -System            # Program Files, needs an elevated prompt
 .\install.ps1 -Prefix D:\Ferrite # custom prefix
+.\install.ps1 -Tag 0.4.0         # install a release tag
+.\install.ps1 -Main              # install the main branch (dev build)
 .\install.ps1 -From .\dist\bin   # use prebuilt binaries
 .\install.ps1 -NoPath            # do not change the user PATH
 ```
@@ -135,13 +147,19 @@ calls `sudo` when it does not; on Windows it needs an elevated prompt. Use `fe s
 ## Updating
 
 On Unix, `fe upgrade` runs the installer against the prefix of the running
-`fe` and installs the latest `main`:
+`fe` and installs the latest release tag:
 
 ```sh
 fe upgrade --check     # print the version and the source, then stop
 fe upgrade --dry-run   # print the download and installer command
-fe upgrade             # install the latest main
+fe upgrade             # install the latest release tag
+fe upgrade --ref main  # install the main branch (dev build)
 ```
+
+`fe upgrade` reads the latest release tag from GitHub. When that tag is not
+newer than the running build, it prints that the version is already the latest
+and changes nothing. `--ref main` installs the `main` branch after a warning
+that it is the development branch and may be unstable.
 
 On Windows, `fe upgrade` stops and prints the PowerShell command to run
 instead:

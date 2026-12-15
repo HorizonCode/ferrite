@@ -40,22 +40,34 @@ pub(crate) fn paint(text: impl Display, code: &str, color: bool) -> String {
     }
 }
 
-/// The header on the top-level help page: spaced wordmark, double rule, tagline.
+/// The crate version. A build that is not a release tag adds the short commit
+/// hash: `0.3.0 (dev 7712085)`.
+pub fn build_version() -> String {
+    let version = env!("CARGO_PKG_VERSION");
+    match env!("FERRITE_COMMIT") {
+        "" => version.to_string(),
+        commit => format!("{version} (dev {commit})"),
+    }
+}
+
+/// The header on the top-level help page: spaced wordmark, double rule, tagline,
+/// then the build version.
 pub fn about(color: bool) -> String {
     format!(
-        "{}\n{}\n{}",
+        "{}\n{}\n{}\n{}",
         paint("F E R R I T E", TITLE, color),
         paint("═".repeat(34), LINE, color),
-        paint("a PM2-compatible process manager", MUTED, color)
+        paint("a PM2-compatible process manager", MUTED, color),
+        paint(format!("fe {}", build_version()), MUTED, color)
     )
 }
 
-/// The `fe --version` line: the name in the accent color, the number muted.
-pub fn version(version: &str, color: bool) {
+/// The `fe --version` line: the name in the accent color, the rest muted.
+pub fn version(color: bool) {
     println!(
         "{} {}",
         paint("fe", TITLE, color),
-        paint(version, MUTED, color)
+        paint(build_version(), MUTED, color)
     );
 }
 

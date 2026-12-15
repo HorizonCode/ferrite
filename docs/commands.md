@@ -15,6 +15,7 @@ done
 F E R R I T E
 ══════════════════════════════════
 a PM2-compatible process manager
+fe 0.3.0 (dev 7712085)
 
 Usage: fe [OPTIONS] <COMMAND>
 
@@ -1348,7 +1349,7 @@ Usage: fe upgrade [OPTIONS]
 Options:
       --no-color               Disable colored output
       --prefix <PREFIX>        Install prefix (default: the prefix of the running fe)
-      --ref <REF>              Git ref to install from [default: main]
+      --ref <REF>              Git tag or branch to install from (default: the latest release tag)
   -s, --silent                 Suppress informational output
       --no-daemon              Run the daemon in the foreground for debugging
       --repo <OWNER/NAME>      Repository to install from [default: HorizonCode/ferrite]
@@ -1358,15 +1359,21 @@ Options:
   -h, --help                   Print help
 ```
 
-`fe upgrade` downloads `install.sh` from the repository and runs it with
-`--yes --prefix <prefix> --no-path`, so shell profiles are left alone. The
+`fe upgrade` downloads `install.sh` from the main branch and runs it with
+`--yes --prefix <prefix> --no-path`, so shell profiles are left alone. Without
+`--ref` it reads the latest release tag from GitHub and installs that tag with
+`--tag <tag>`, because main is the development branch. A tag that is not newer
+than the running build does nothing: the command prints that the version is
+already the latest. `--ref <tag>` compares that tag in the same way and
+installs it with `--tag <tag>` when it is newer. `--ref main` installs the main
+branch with `--main`, after a warning that main is the development branch. The
 prefix is the parent of the `bin` directory that holds the running `fe`; when
-`fe` sits anywhere else, pass `--prefix`. It needs `sh` and network access.
+`fe` sits anywhere else, pass `--prefix`. It needs `sh`, `curl` or `wget`, and
+network access.
 
-`--check` prints the current version and the source page, `--dry-run` prints
-the download URL and the installer command. `--ref` selects a branch: the
-script comes from `refs/heads/<ref>`, so tags do not work. `--repo` installs
-from a fork.
+`--check` prints the current version and the source page without a network
+request, and `--dry-run` checks for a newer tag and prints the download URL and
+the installer command. `--repo` installs from a fork.
 
 After the install the command prints the new `fe --version`. A running daemon
 keeps the old build until it restarts; `fe update` restarts it and keeps the

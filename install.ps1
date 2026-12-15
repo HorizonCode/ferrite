@@ -2,15 +2,15 @@
 # The daemon runs on Windows over loopback TCP; this script installs the
 # binaries, the uninstaller and the PATH entry.
 #
-# The script can also be piped from the web. When it does not sit inside a
-# checkout, it downloads the repository first:
-#
-#   irm https://raw.githubusercontent.com/HorizonCode/ferrite/refs/heads/main/install.ps1 | iex
+# The default source is the latest release tag, because main is the development
+# branch. Use -Tag <tag> for another release, or -Main for the main branch.
 [CmdletBinding()]
 param(
     [string]$Prefix = "",
     [string]$BinDir = "",
     [string]$From = "",
+    [string]$Tag = "",
+    [switch]$Main,
     [switch]$Build,
     [switch]$System,
     [switch]$NoPath
@@ -29,22 +29,67 @@ if (-not $BinDir) { $BinDir = Join-Path $Prefix "bin" }
 
 $root = $PSScriptRoot
 $temp = $null
+$fetched = $false
+$refKind = ""
+$commit = ""
 try {
+    $repoSlug = if ($env:FERRITE_REPO) { $env:FERRITE_REPO } else { "HorizonCode/ferrite" }
+    $repoRef = ""
+    if ($Tag) {
+        $refKind = "tag"
+        $repoRef = $Tag
+    } elseif ($Main) {
+        $refKind = "branch"
+        $repoRef = "main"
+    } elseif ($env:FERRITE_TAG) {
+        $refKind = "tag"
+        $repoRef = $env:FERRITE_TAG
+    } elseif ($env:FERRITE_REF) {
+        $refKind = "branch"
+        $repoRef = $env:FERRITE_REF
+    }
     if (-not $From -and ((-not $root) -or -not (Test-Path (Join-Path $root "Cargo.toml")))) {
-        $repoSlug = if ($env:FERRITE_REPO) { $env:FERRITE_REPO } else { "HorizonCode/ferrite" }
-        $repoRef = if ($env:FERRITE_REF) { $env:FERRITE_REF } else { "main" }
+        $apiHeaders = @{ "User-Agent" = "ferrite-installer" }
+        if (-not $refKind) {
+            # main is the development branch, so install the latest release tag.
+            try {
+                $release = Invoke-RestMethod -Uri "https://api.github.com/repos/$repoSlug/releases/latest" -Headers $apiHeaders
+                $repoRef = [string]$release.tag_name
+            } catch {
+                $repoRef = ""
+            }
+            if (-not $repoRef) {
+                throw "could not find the latest release tag for $repoSlug; pass -Tag TAG or -Main"
+            }
+            $refKind = "tag"
+        }
+        $refPath = if ($refKind -eq "tag") { "refs/tags/$repoRef" } else { "refs/heads/$repoRef" }
         $temp = Join-Path ([System.IO.Path]::GetTempPath()) ("ferrite-install-" + [guid]::NewGuid().ToString("N"))
         New-Item -ItemType Directory -Force -Path $temp | Out-Null
         $zip = Join-Path $temp "source.zip"
-        Write-Host "downloading $repoSlug ($repoRef)..."
-        Invoke-WebRequest -UseBasicParsing -Uri "https://codeload.github.com/$repoSlug/zip/refs/heads/$repoRef" -OutFile $zip
+        Write-Host "downloading $repoSlug ($refKind $repoRef)..."
+        Invoke-WebRequest -UseBasicParsing -Uri "https://codeload.github.com/$repoSlug/zip/$refPath" -OutFile $zip
         Expand-Archive -Path $zip -DestinationPath (Join-Path $temp "src") -Force
         $root = Get-ChildItem -Path (Join-Path $temp "src") -Directory |
             Select-Object -First 1 -ExpandProperty FullName
         if (-not $root -or -not (Test-Path (Join-Path $root "Cargo.toml"))) {
             throw "the downloaded archive does not look like Ferrite"
         }
-        Write-Host "source: $root"
+        $fetched = $true
+        if ($refKind -ne "tag") {
+            # The archive has no .git, so read the commit hash for the build.
+            try {
+                $info = Invoke-RestMethod -Uri "https://api.github.com/repos/$repoSlug/commits/$repoRef" -Headers $apiHeaders
+                $commit = [string]$info.sha
+                if ($commit.Length -gt 7) { $commit = $commit.Substring(0, 7) }
+            } catch {
+                $commit = ""
+            }
+            if (-not $commit) {
+                Write-Host "could not read the commit hash of $repoRef; the build will not show it."
+            }
+        }
+        Write-Host "source: $root ($refKind $repoRef)"
     }
 
     $explicitFrom = -not ([string]::IsNullOrEmpty($From))
@@ -55,6 +100,17 @@ try {
         $cargo = Get-Command cargo -ErrorAction SilentlyContinue
         if (-not $cargo) {
             throw "cargo not found. Install Rust from https://rustup.rs or pass -From <release-dir>."
+        }
+        if ($fetched) {
+            # Tell the build which version it is: a tag is a release, a branch
+            # is a dev build with its commit hash.
+            if ($refKind -eq "tag") {
+                $env:FERRITE_BUILD_TAG = $repoRef
+                $env:FERRITE_BUILD_COMMIT = ""
+            } else {
+                $env:FERRITE_BUILD_TAG = ""
+                $env:FERRITE_BUILD_COMMIT = $commit
+            }
         }
         Write-Host "building Ferrite (release)..."
         & $cargo.Source build --release --workspace --manifest-path (Join-Path $root "Cargo.toml")

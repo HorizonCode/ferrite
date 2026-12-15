@@ -1508,6 +1508,11 @@ fn upgrade_check_and_dry_run_name_the_source() {
         "{output}"
     );
     assert!(
+        output.contains("https://github.com/HorizonCode/ferrite/releases/latest"),
+        "{output}"
+    );
+    let output = sandbox.fe_ok(&["upgrade", "--check", "--ref", "main"]);
+    assert!(
         output.contains("https://github.com/HorizonCode/ferrite/tree/main"),
         "{output}"
     );
@@ -1534,6 +1539,52 @@ fn upgrade_check_and_dry_run_name_the_source() {
         output.contains("--prefix /tmp/ferrite-upgrade-test"),
         "{output}"
     );
+    let output = sandbox.fe_ok(&[
+        "upgrade",
+        "--dry-run",
+        "--ref",
+        "0.4.0",
+        "--prefix",
+        "/tmp/ferrite-upgrade-test",
+    ]);
+    assert!(output.contains("--tag 0.4.0"), "{output}");
+
+    // A tag that is not newer than the running build does nothing.
+    let output = sandbox.fe_ok(&[
+        "upgrade",
+        "--dry-run",
+        "--ref",
+        env!("CARGO_PKG_VERSION"),
+        "--prefix",
+        "/tmp/ferrite-upgrade-test",
+    ]);
+    assert!(output.contains("already at tag"), "{output}");
+    assert!(!output.contains("would download"), "{output}");
+    let output = sandbox.fe_ok(&[
+        "upgrade",
+        "--dry-run",
+        "--ref",
+        "0.0.1",
+        "--prefix",
+        "/tmp/ferrite-upgrade-test",
+    ]);
+    assert!(output.contains("newer than tag 0.0.1"), "{output}");
+    assert!(!output.contains("would download"), "{output}");
+
+    // main is the development branch: warn on stderr, but keep going.
+    let output = sandbox.fe(&[
+        "upgrade",
+        "--dry-run",
+        "--ref",
+        "main",
+        "--prefix",
+        "/tmp/ferrite-upgrade-test",
+    ]);
+    assert!(output.status.success(), "fe upgrade --ref main failed");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stdout.contains("sh install.sh --main --yes"), "{stdout}");
+    assert!(stderr.contains("development branch"), "{stderr}");
 }
 
 #[test]
@@ -1542,7 +1593,10 @@ fn startup_prints_the_unit_only_when_asked() {
     let output = sandbox.fe_ok(&["startup", "systemd", "--print"]);
     assert!(output.contains("[Unit]"), "{output}");
     assert!(output.contains("ExecStart="), "{output}");
-    assert!(output.contains("# detected init system: systemd"), "{output}");
+    assert!(
+        output.contains("# detected init system: systemd"),
+        "{output}"
+    );
     assert!(output.contains("systemctl enable"), "{output}");
 }
 
