@@ -20,7 +20,7 @@
 //!   POST /api/setup                  preview, migrate, boot entry or skip
 //!   POST /api/setup/cancel           stop the running setup command
 //!   GET  /api/setup/progress         setup progress, warnings and output
-//!   GET  /api/events                 SSE process-event stream
+//!   GET  /api/events                 SSE process list and event stream
 //!   GET  /api/logs/:id               SSE log stream
 //!   GET  /api/fs?path=...            list a server directory
 //!   GET  /api/secrets                secret names (never values)
@@ -1490,7 +1490,7 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
                 .await
             }
         };
-        return stream_events(&mut stream, bus, state.clone(), state.generation()).await;
+        return stream_processes(&mut stream, bus, client, state.clone(), state.generation()).await;
     }
 
     if let Some(rest) = api_path.strip_prefix("/logs/") {
@@ -1809,6 +1809,67 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
         "no-store",
     )
     .await
+}
+
+/// Stream the dashboard process list over one SSE connection. The list goes
+/// out at once, on each lifecycle event, and once a second for CPU, memory and
+/// uptime. Lifecycle events are also forwarded for older dashboard clients.
+async fn stream_processes(
+    stream: &mut TcpStream,
+    mut bus: Bus,
+    mut client: Client,
+    state: TokenState,
+    generation: u64,
+) -> Result<()> {
+    stream
+        .write_all(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\nX-Accel-Buffering: no\r\n\r\n",
+        )
+        .await?;
+    stream.write_all(b": connected\nretry: 3000\n\n").await?;
+    stream.flush().await?;
+    let mut tick = tokio::time::interval(Duration::from_secs(1));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    tick.tick().await;
+    loop {
+        // A new token ends the stream, so a signed-out dashboard stops getting
+        // the process list at once.
+        if state.generation() != generation {
+            break;
+        }
+        let records = match client.list_with_modules(true).await {
+            Ok(records) => records,
+            Err(_) => break,
+        };
+        let snapshot = serde_json::json!({ "channel": "processes", "records": records });
+        if !write_sse(stream, &snapshot).await {
+            break;
+        }
+        tokio::select! {
+            _ = tick.tick() => {}
+            event = bus.next_event() => match event {
+                Some(event) => {
+                    if !write_sse(stream, &event).await {
+                        break;
+                    }
+                }
+                None => break,
+            },
+        }
+    }
+    Ok(())
+}
+
+async fn write_sse<T: Serialize>(stream: &mut TcpStream, value: &T) -> bool {
+    let payload = serde_json::to_string(value).unwrap_or_default();
+    if stream
+        .write_all(format!("data: {payload}\n\n").as_bytes())
+        .await
+        .is_err()
+    {
+        return false;
+    }
+    stream.flush().await.is_ok()
 }
 
 async fn stream_events(

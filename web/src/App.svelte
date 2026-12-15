@@ -35,13 +35,16 @@
     return match ? Number(match[1]) : null;
   }
 
-  /// The app list. Module processes belong to their app, which shows them in
-  /// its own card, so they are not apps of their own here. They are kept apart
-  /// as the modules installed on this host.
-  async function loadRecords(): Promise<ProcessRecord[]> {
-    const all = await api.list();
+  /// Keep the app list and the installed modules apart. Module processes
+  /// belong to their app, which shows them in its own card.
+  function applyRecords(all: ProcessRecord[]) {
     installedModules = all.filter((record) => record.module);
-    return all.filter((record) => !record.module);
+    records = all.filter((record) => !record.module);
+    connected = true;
+    authError = "";
+    error = "";
+    lastSync = new Date();
+    loading = false;
   }
 
   let records = $state<ProcessRecord[]>([]);
@@ -71,8 +74,6 @@
   let authError = $state("");
   let authBusy = $state(false);
   let eventSource: EventSource | null = null;
-  let refreshTimer: number | null = null;
-  let pollTimer: number | null = null;
 
   const selectedRecord = $derived(records.find((record) => record.id === selected) ?? null);
   const online = $derived(records.filter((record) => record.status === "online").length);
@@ -120,27 +121,10 @@
     refreshing = false;
   }
 
-  function stopPolling() {
-    if (pollTimer !== null) {
-      window.clearInterval(pollTimer);
-      pollTimer = null;
-    }
-    if (refreshTimer !== null) {
-      window.clearTimeout(refreshTimer);
-      refreshTimer = null;
-    }
-  }
-
   function stopRealtime() {
     eventSource?.close();
     eventSource = null;
     streamLive = false;
-    stopPolling();
-  }
-
-  function startPolling() {
-    if (pollTimer !== null) return;
-    pollTimer = window.setInterval(() => void refresh(), 1200);
   }
 
   function startEventStream() {
@@ -152,21 +136,27 @@
     };
     eventSource.onmessage = (event) => {
       try {
-        const data = JSON.parse(event.data) as { channel?: string };
-        if (data.channel === "process" || data.channel === "daemon") scheduleRefresh();
+        const data = JSON.parse(event.data) as { channel?: string; records?: ProcessRecord[] };
+        if (data.channel === "processes" && Array.isArray(data.records)) {
+          applyRecords(data.records);
+          streamLive = true;
+        }
       } catch {
         /* ignore malformed event */
       }
     };
     eventSource.onerror = () => {
       streamLive = false;
+      // A replaced token closes the stream for good. Check once so the
+      // dashboard asks for the new token instead of reconnecting with the old
+      // one.
+      void refresh();
     };
   }
 
   function startRealtime() {
     stopRealtime();
     startEventStream();
-    startPolling();
   }
 
   function showLogin(message: string, clearToken = true) {
@@ -193,10 +183,7 @@
     if (authState !== "signed-in" || refreshing) return;
     refreshing = true;
     try {
-      records = await loadRecords();
-      connected = true;
-      lastSync = new Date();
-      authError = "";
+      applyRecords(await api.list());
     } catch (value) {
       if (isUnauthorized(value)) {
         showLogin(TOKEN_REJECTED);
@@ -221,14 +208,6 @@
     } catch {
       /* older daemon without the setup endpoint */
     }
-  }
-
-  function scheduleRefresh() {
-    if (authState !== "signed-in" || refreshTimer !== null) return;
-    refreshTimer = window.setTimeout(() => {
-      refreshTimer = null;
-      void refresh();
-    }, 120);
   }
 
   function setBusy(id: number, action: string | null) {
@@ -327,10 +306,7 @@
     authState = "checking";
     authError = "";
     try {
-      records = await loadRecords();
-      connected = true;
-      lastSync = new Date();
-      loading = false;
+      applyRecords(await api.list());
       authState = "signed-in";
       startRealtime();
       void loadSetup();
@@ -357,10 +333,7 @@
     authError = "";
     saveToken(candidate);
     try {
-      records = await loadRecords();
-      connected = true;
-      lastSync = new Date();
-      loading = false;
+      applyRecords(await api.list());
       authState = "signed-in";
       showToken = false;
       tokenVersion += 1;

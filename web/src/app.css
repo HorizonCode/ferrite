@@ -251,7 +251,7 @@ html.dark .logo-dark {
   box-shadow: 0 0 0 4px var(--green-soft);
 }
 
-.signal-dot.is-polling {
+.signal-dot.is-reconnecting {
   background: var(--amber);
 }
 

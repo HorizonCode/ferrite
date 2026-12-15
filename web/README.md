@@ -42,8 +42,9 @@ cargo build        # embeds the built files
 - Routes: the dashboard is at `/`, JSON under `/api/processes`, actions under
   `/api/processes/:id/{start,restart,reload,stop,reset,delete}`, stdin at
   `/api/processes/:id/input` (JSON `{"line": "…"}`), and logs at
-  `/api/logs/:id` (SSE). Process lifecycle events stream from `/api/events`
-  (SSE); polling remains the fallback.
+  `/api/logs/:id` (SSE). `/api/events` (SSE) streams the process list once per
+  second and on every lifecycle event, so the dashboard does not poll
+  `/api/processes`.
 - Settings panel: `GET /api/secrets` lists names, `POST /api/secrets` (JSON
   `{"name", "value"}`) adds one and `POST /api/secrets/delete` (JSON `{"name"}`)
   removes one. `GET /api/config` returns stored values plus every known setting

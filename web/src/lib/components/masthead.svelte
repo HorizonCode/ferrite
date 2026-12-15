@@ -60,10 +60,10 @@
         <span
           class="signal-dot"
           class:is-live={streamLive}
-          class:is-polling={!streamLive && connected}
+          class:is-reconnecting={!streamLive && connected}
         ></span>
         <span class="connection-label">
-          {streamLive ? "Live" : connected ? "Polling" : "Offline"}
+          {streamLive ? "Live" : connected ? "Reconnecting" : "Offline"}
         </span>
         <span class="connection-sync">
           {lastSync ? `Synced ${formatClock(lastSync)}` : "Awaiting sync"}
