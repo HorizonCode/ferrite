@@ -237,7 +237,9 @@ See [Containers](containers.md).
 - The UI lists every app and can start, restart, reload, stop, reset and delete.
   It streams logs and can send a line to stdin.
 - A random token in `~/.ferrite/web.token` protects `/api` and the event
-  streams. `fe web` prints the URL and the token.
+  streams. `fe web` prints the URL and the token. The dashboard sends it as a
+  Bearer header and gets an HttpOnly cookie from `POST /api/session` for the
+  streams, so the token stays out of URLs.
 - `web:host`, `web:port` and `web:enabled` control the listener.
 - Routes: `GET /api/processes`, `GET /api/processes/:id`,
   `POST /api/processes/:id/{start,restart,restart-env,reload,reload-env,stop,reset,delete}`,

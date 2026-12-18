@@ -1253,8 +1253,10 @@ The daemon starts the embedded dashboard and JSON API automatically on
 `127.0.0.1:9615`. `fe web` ensures the daemon is running and prints the web UI
 URL and the generated access token; paste that token into the dashboard's
 **Token** panel. The token is stored at `~/.ferrite/web.token` (mode `0600`) and
-is always required for `/api` and both SSE streams. Static UI files remain
-public. Change the bind address with `fe set web:host <host>` or
+is always required for `/api` and both SSE streams. The dashboard sends it as a
+Bearer header and trades it at `POST /api/session` for an HttpOnly
+`ferrite_web_token` cookie; the SSE streams send that cookie, so the token stays
+out of URLs. Static UI files remain public. Change the bind address with `fe set web:host <host>` or
 `fe set web:port <port>`, then restart the daemon with `fe update`.
 
 Rotate the token with `fe web:rotate`; every open dashboard session is signed
@@ -1270,7 +1272,8 @@ Routes: `GET /` (dashboard), `GET /api/processes`, `GET /api/processes/:id`,
 `POST /api/processes/:id/{start,restart,restart-env,reload,reload-env,stop,reset,delete}`,
 `POST /api/processes/:id/modules` (replace the module list),
 `POST /api/processes/:id/modules/:name/{enable,disable}`,
-`POST /api/processes/:id/input` (JSON line for stdin), `GET /api/logs/:id` and
+`POST /api/processes/:id/input` (JSON line for stdin), `POST /api/session` (set
+the stream cookie), `GET /api/logs/:id` and
 `GET /api/events` (SSE process list and lifecycle events). The legacy
 `/processes…` and `/logs/:id` paths keep working. The UI is embedded in the daemon binary, so no Node.js is needed at
 runtime.

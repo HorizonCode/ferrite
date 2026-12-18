@@ -297,11 +297,6 @@ function authHeaders(): Record<string, string> {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
-function withToken(path: string): string {
-  const token = getToken();
-  return token ? `${path}?token=${encodeURIComponent(token)}` : path;
-}
-
 async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(path, {
     ...init,
@@ -371,8 +366,10 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ line }),
     }),
+  /** Trade the Bearer token for the HttpOnly cookie the SSE streams send. */
+  openSession: () => request<{ ok: boolean }>("/api/session", { method: "POST" }),
   logUrl(id: number): string {
-    return withToken(`/api/logs/${id}`);
+    return `/api/logs/${id}`;
   },
   searchLogs: (id: number, query: { grep: string; lines: number; errors: boolean }) => {
     const params = new URLSearchParams();
@@ -434,6 +431,6 @@ export const api = {
   doctor: () => request<DoctorReport>("/api/doctor"),
   ports: () => request<PortReport>("/api/ports"),
   eventsUrl(): string {
-    return withToken("/api/events");
+    return "/api/events";
   },
 };

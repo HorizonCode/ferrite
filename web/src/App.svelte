@@ -307,6 +307,7 @@
     authError = "";
     try {
       applyRecords(await api.list());
+      await api.openSession();
       authState = "signed-in";
       startRealtime();
       void loadSetup();
@@ -334,6 +335,7 @@
     saveToken(candidate);
     try {
       applyRecords(await api.list());
+      await api.openSession();
       authState = "signed-in";
       showToken = false;
       tokenVersion += 1;

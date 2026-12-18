@@ -20,6 +20,7 @@
 //!   POST /api/setup                  preview, migrate, boot entry or skip
 //!   POST /api/setup/cancel           stop the running setup command
 //!   GET  /api/setup/progress         setup progress, warnings and output
+//!   POST /api/session                set the HttpOnly cookie the streams use
 //!   GET  /api/events                 SSE process list and event stream
 //!   GET  /api/logs/:id               SSE log stream
 //!   GET  /api/fs?path=...            list a server directory
@@ -206,6 +207,7 @@ struct RequestInfo {
     path: String,
     query: String,
     bearer: Option<String>,
+    cookie: Option<String>,
     body: Vec<u8>,
 }
 
@@ -274,6 +276,7 @@ async fn read_request(stream: &mut TcpStream) -> Option<RequestInfo> {
         None => (target.to_string(), String::new()),
     };
     let mut bearer = None;
+    let mut cookie: Option<String> = None;
     let mut content_length = 0usize;
     for line in lines {
         if let Some((key, value)) = line.split_once(':') {
@@ -282,6 +285,16 @@ async fn read_request(stream: &mut TcpStream) -> Option<RequestInfo> {
             }
             if key.eq_ignore_ascii_case("x-ferrite-token") {
                 bearer = Some(format!("Bearer {}", value.trim()));
+            }
+            if key.eq_ignore_ascii_case("cookie") {
+                cookie = Some(match cookie {
+                    Some(mut existing) => {
+                        existing.push_str("; ");
+                        existing.push_str(value.trim());
+                        existing
+                    }
+                    None => value.trim().to_string(),
+                });
             }
             if key.eq_ignore_ascii_case("content-length") {
                 content_length = value.trim().parse().unwrap_or(0);
@@ -305,9 +318,13 @@ async fn read_request(stream: &mut TcpStream) -> Option<RequestInfo> {
         path,
         query,
         bearer,
+        cookie,
         body,
     })
 }
+
+/// The cookie the dashboard gets from `POST /api/session` for its streams.
+const SESSION_COOKIE: &str = "ferrite_web_token";
 
 fn authorized(info: &RequestInfo, expected: Option<&str>) -> bool {
     let Some(expected) = expected else {
@@ -322,30 +339,24 @@ fn authorized(info: &RequestInfo, expected: Option<&str>) -> bool {
     if constant_time_eq(bearer.as_bytes(), expected.as_bytes()) {
         return true;
     }
-    // `EventSource` cannot set headers, so the two streams take `?token=`.
-    // Every other route needs a header: a token in a URL can leak.
-    if !query_token_path(&info.path) {
-        return false;
-    }
-    query_param(&info.query, "token")
+    // `EventSource` cannot set headers, so the dashboard exchanges its Bearer
+    // token for an HttpOnly cookie and the streams send that cookie. No route
+    // takes the token in the query, so the token stays out of URLs and logs.
+    info.cookie
         .as_deref()
-        .map(str::trim)
+        .and_then(|header| cookie_value(header, SESSION_COOKIE))
         .is_some_and(|candidate| constant_time_eq(candidate.as_bytes(), expected.as_bytes()))
 }
 
-/// The routes that take the token in the query, because an `EventSource`
-/// cannot send a header: `/api/events` and the log stream `/api/logs/:id`.
-/// Everything else, the alert card picture included, needs a header.
-fn query_token_path(path: &str) -> bool {
-    let path = path.strip_prefix("/api").unwrap_or(path);
-    if path == "/events" {
-        return true;
-    }
-    // `/logs/:id` streams; `/logs/:id/search` is a plain fetch with a header.
-    let Some(id) = path.strip_prefix("/logs/") else {
-        return false;
-    };
-    !id.is_empty() && !id.contains('/')
+fn cookie_value(header: &str, name: &str) -> Option<String> {
+    header.split(';').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        if key.trim() == name {
+            Some(value.trim().to_string())
+        } else {
+            None
+        }
+    })
 }
 
 fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
@@ -866,6 +877,29 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
             "application/json",
             br#"{"error":"unauthorized"}"#.to_vec(),
             "no-store",
+        )
+        .await;
+    }
+
+    if api_path == "/session" && info.method == "POST" {
+        // `EventSource` cannot send an Authorization header. The dashboard
+        // trades its Bearer token for this HttpOnly cookie, which the streams
+        // then carry. SameSite=Strict keeps it off cross-site requests.
+        let extra = match state.current() {
+            Some(token) => format!(
+                "Set-Cookie: {SESSION_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/api\r\n"
+            ),
+            None => String::new(),
+        };
+        let body =
+            serde_json::to_vec_pretty(&serde_json::json!({ "ok": true })).unwrap_or_default();
+        return respond_with_headers(
+            &mut stream,
+            200,
+            "application/json",
+            body,
+            "no-store",
+            &extra,
         )
         .await;
     }
@@ -2006,6 +2040,17 @@ async fn respond(
     body: Vec<u8>,
     cache: &str,
 ) -> Result<()> {
+    respond_with_headers(stream, status, content_type, body, cache, "").await
+}
+
+async fn respond_with_headers(
+    stream: &mut TcpStream,
+    status: u16,
+    content_type: &str,
+    body: Vec<u8>,
+    cache: &str,
+    extra_headers: &str,
+) -> Result<()> {
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
@@ -2016,7 +2061,7 @@ async fn respond(
         _ => "OK",
     };
     let head = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: {cache}\r\nX-Content-Type-Options: nosniff\r\n{extra_headers}Connection: close\r\n\r\n",
         body.len()
     );
     stream.write_all(head.as_bytes()).await?;
@@ -2076,6 +2121,57 @@ mod tests {
         assert!(head.starts_with("HTTP/1.1 200"), "{head}");
         assert!(head.contains("image/png"), "{head}");
         assert_eq!(&body[head_end + 4..head_end + 8], b"\x89PNG");
+    }
+
+    #[tokio::test]
+    async fn streams_use_an_httponly_cookie_instead_of_a_query_token() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        tokio::spawn(async move {
+            let _ = serve_listener(listener, TokenState::new(Some("test-token".to_string()))).await;
+        });
+
+        async fn send(addr: SocketAddr, request: String) -> String {
+            let mut stream = TcpStream::connect(addr).await.expect("connect");
+            stream.write_all(request.as_bytes()).await.expect("write");
+            let mut body = Vec::new();
+            stream.read_to_end(&mut body).await.expect("read");
+            String::from_utf8_lossy(&body).to_string()
+        }
+
+        // Login trades the Bearer token for an HttpOnly cookie.
+        let opened = send(
+            addr,
+            "POST /api/session HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer test-token\r\nConnection: close\r\n\r\n".to_string(),
+        )
+        .await;
+        assert!(opened.starts_with("HTTP/1.1 200"), "{opened}");
+        assert!(
+            opened.contains(
+                "Set-Cookie: ferrite_web_token=test-token; HttpOnly; SameSite=Strict; Path=/api"
+            ),
+            "{opened}"
+        );
+
+        // A token in the query opens nothing now, streams included.
+        let query = http_get(addr, "/api/config?token=test-token", None).await;
+        assert!(query.starts_with("HTTP/1.1 401"), "{query}");
+        let stream_query = http_get(addr, "/api/events?token=test-token", None).await;
+        assert!(stream_query.starts_with("HTTP/1.1 401"), "{stream_query}");
+
+        // The cookie authenticates, and a wrong cookie does not.
+        let cookie = send(
+            addr,
+            "GET /api/config HTTP/1.1\r\nHost: localhost\r\nCookie: other=1; ferrite_web_token=test-token\r\nConnection: close\r\n\r\n".to_string(),
+        )
+        .await;
+        assert!(cookie.starts_with("HTTP/1.1 200"), "{cookie}");
+        let wrong = send(
+            addr,
+            "GET /api/config HTTP/1.1\r\nHost: localhost\r\nCookie: ferrite_web_token=wrong\r\nConnection: close\r\n\r\n".to_string(),
+        )
+        .await;
+        assert!(wrong.starts_with("HTTP/1.1 401"), "{wrong}");
     }
 
     #[tokio::test]

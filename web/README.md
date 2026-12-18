@@ -37,8 +37,10 @@ cargo build        # embeds the built files
   changing the UI.
 - The daemon creates `~/.ferrite/web.token` on first start and always requires
   it for `/api` and both SSE streams. `fe web` prints the current token; the
-  dashboard asks for it and stores it in `localStorage`, then sends it as a
-  Bearer header (and as the `token` query parameter for SSE).
+  dashboard asks for it and stores it in `localStorage`, sends it as a Bearer
+  header, and trades it at `POST /api/session` for an HttpOnly
+  `ferrite_web_token` cookie that the SSE streams send. The token never goes in
+  a URL.
 - Routes: the dashboard is at `/`, JSON under `/api/processes`, actions under
   `/api/processes/:id/{start,restart,reload,stop,reset,delete}`, stdin at
   `/api/processes/:id/input` (JSON `{"line": "…"}`), and logs at
