@@ -257,8 +257,10 @@ See [Containers](containers.md).
 - Routes: `GET /api/processes`, `GET /api/processes/:id`,
   `POST /api/processes/:id/{start,restart,restart-env,reload,reload-env,stop,reset,delete}`,
   `POST /api/processes/:id/input`, `GET /api/logs/:id` and `GET /api/events`.
-- The log and event routes are server-sent events. The event route sends the
-  process list once per second and on each lifecycle change.
+- The log and event routes are server-sent events. `GET /api/logs/:id` first
+  sends the last lines of the app's out and err logs (`?lines=<n>`, default
+  200, max 5000), then live log lines. The event route sends the process list
+  once per second and on each lifecycle change.
 - `fe serve` runs a static file server for a built site, with `--spa` and basic
   auth.
 

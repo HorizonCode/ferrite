@@ -22,7 +22,7 @@
 //!   GET  /api/setup/progress         setup progress, warnings and output
 //!   POST /api/session                set the HttpOnly cookie the streams use
 //!   GET  /api/events                 SSE process list and event stream
-//!   GET  /api/logs/:id               SSE log stream
+//!   GET  /api/logs/:id               SSE log stream (last lines, then live)
 //!   GET  /api/fs?path=...            list a server directory
 //!   GET  /api/secrets                secret names (never values)
 //!   POST /api/secrets                set one secret (JSON)
@@ -52,7 +52,7 @@ use anyhow::{anyhow, Context, Result};
 use ferrite_proto::config::{GlobalConfig, SETTINGS};
 use ferrite_proto::doctor::{Check, Level as CheckLevel};
 use ferrite_proto::ecosystem::Ecosystem;
-use ferrite_proto::events::Subscription;
+use ferrite_proto::events::{Event, Subscription};
 use ferrite_proto::lock::FileLock;
 use ferrite_proto::logsearch;
 use ferrite_proto::paths::Paths;
@@ -1585,6 +1585,10 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
             .await;
         }
         let id: i64 = rest.parse().unwrap_or(-1);
+        let history_lines = query_param(&info.query, "lines")
+            .and_then(|value| value.trim().parse::<usize>().ok())
+            .unwrap_or(200)
+            .clamp(1, 5000);
         let sub = Subscription::for_targets(vec![id], vec![]);
         let bus = match client.subscribe(sub).await {
             Ok(bus) => bus,
@@ -1599,7 +1603,10 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
                 .await
             }
         };
-        return stream_events(&mut stream, bus, state.clone(), state.generation()).await;
+        // Subscribe first so no new line is lost, then send the tail of the
+        // log files so the dashboard opens with history instead of an empty pane.
+        let history = log_history(&mut client, id, history_lines).await;
+        return stream_events(&mut stream, bus, history, state.clone(), state.generation()).await;
     }
 
     if let Some(rest) = api_path.strip_prefix("/processes/") {
@@ -1906,9 +1913,63 @@ async fn write_sse<T: Serialize>(stream: &mut TcpStream, value: &T) -> bool {
     stream.flush().await.is_ok()
 }
 
+/// The last lines of an app's log files, oldest first, shaped like live log
+/// events. `limit` caps the total number of lines.
+async fn log_history(client: &mut Client, id: i64, limit: usize) -> Vec<Event> {
+    let record = client
+        .describe(vec![id.to_string()])
+        .await
+        .unwrap_or_default()
+        .into_iter()
+        .next();
+    let Some(record) = record else {
+        return Vec::new();
+    };
+    let name = record.name.clone();
+    let files = vec![
+        (PathBuf::from(&record.out_log_path), false),
+        (PathBuf::from(&record.err_log_path), true),
+    ];
+    let entries = tokio::task::spawn_blocking(move || {
+        let mut entries: Vec<(bool, String)> = Vec::new();
+        for (path, is_err) in files {
+            let lines = logsearch::read_tail(&path);
+            for line in logsearch::filter(lines, None, Some(limit)) {
+                entries.push((is_err, line));
+            }
+        }
+        // Out and err files are separate; keep the newest `limit` in total.
+        if entries.len() > limit {
+            entries.drain(0..entries.len() - limit);
+        }
+        entries
+    })
+    .await
+    .unwrap_or_default();
+    entries
+        .into_iter()
+        .map(|(is_err, line)| {
+            if is_err {
+                Event::LogErr {
+                    id,
+                    name: name.clone(),
+                    line,
+                }
+            } else {
+                Event::LogOut {
+                    id,
+                    name: name.clone(),
+                    line,
+                }
+            }
+        })
+        .collect()
+}
+
 async fn stream_events(
     stream: &mut TcpStream,
     mut bus: Bus,
+    history: Vec<Event>,
     state: TokenState,
     generation: u64,
 ) -> Result<()> {
@@ -1920,6 +1981,12 @@ async fn stream_events(
     // Flush an initial comment so EventSource connections through a proxy
     // report `onopen` before the first process event arrives.
     stream.write_all(b": connected\nretry: 3000\n\n").await?;
+    for event in history {
+        let payload = serde_json::to_string(&event).unwrap_or_default();
+        stream
+            .write_all(format!("data: {payload}\n\n").as_bytes())
+            .await?;
+    }
     stream.flush().await?;
     loop {
         // A new token ends the stream, so a signed-out dashboard stops getting
