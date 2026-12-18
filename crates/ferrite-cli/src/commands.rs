@@ -215,6 +215,39 @@ fn apply_flags(opts: &mut StartOptions, args: &StartArgs) -> Result<()> {
     if args.no_automation {
         opts.automation = false;
     }
+    if !args.ext.is_empty() {
+        opts.ext = args.ext.clone();
+    }
+    if !args.filter_env.is_empty() {
+        opts.filter_env = args.filter_env.clone();
+    }
+    if args.no_autostart {
+        opts.autostart = false;
+    }
+    if args.no_vizion {
+        opts.vizion = false;
+    }
+    if args.execute_command {
+        opts.interpreter = Some("none".into());
+    }
+    if args.source_map_support {
+        opts.source_map_support = true;
+    }
+    if args.disable_source_map_support {
+        opts.source_map_support = false;
+    }
+    if let Some(kind) = &args.log_type {
+        if !kind.eq_ignore_ascii_case("raw") && !kind.eq_ignore_ascii_case("json") {
+            bail!("invalid --log-type `{kind}` (use raw or json)");
+        }
+        opts.log_type = Some(kind.clone());
+    }
+    if args.disable_logs {
+        opts.disable_logs = true;
+    }
+    if let Some(path) = &args.pid_file {
+        opts.pid_file = Some(path.clone());
+    }
     if !args.args.is_empty() {
         opts.args = args.args.clone();
     }
@@ -515,6 +548,12 @@ pub async fn start(args: StartArgs, global: &Global) -> Result<()> {
     } else if !global.silent {
         let records = settle_start(&mut client, records).await;
         render::started(&records, global.color());
+        if args.attach {
+            if let Some(first) = records.iter().find(|record| !record.module) {
+                let target = first.name.clone();
+                attach(target, global).await?;
+            }
+        }
     }
     Ok(())
 }
@@ -605,6 +644,76 @@ pub async fn reload(
     if !global.silent {
         let records = client.list_with_modules(true).await?;
         render::changed("Reloaded", &select_records(&records, &keep), global.color());
+    }
+    Ok(())
+}
+
+/// PM2 `startOrReload` / `startOrGracefulReload`: start apps that are not
+/// managed yet, and reload the ones that are.
+pub async fn start_or_reload(
+    targets: Vec<String>,
+    graceful: bool,
+    update_env: bool,
+    global: &Global,
+) -> Result<()> {
+    let mut client = connect(global).await?;
+    let (tokens, apps) = expand_targets(&targets)?;
+    let existing = client.list_with_modules(true).await?;
+    let mut to_reload = Vec::new();
+    let mut to_start = Vec::new();
+    for app in apps {
+        if existing.iter().any(|record| record.name == app.app_name()) {
+            to_reload.push(app.app_name());
+        } else {
+            to_start.push(app);
+        }
+    }
+    for token in &tokens {
+        if !to_reload.contains(token)
+            && !to_start.iter().any(|app| &app.app_name() == token)
+            && existing
+                .iter()
+                .any(|record| &record.name == token || &record.namespace == token)
+        {
+            to_reload.push(token.clone());
+        }
+    }
+    if tokens.iter().any(|token| token.eq_ignore_ascii_case("all")) {
+        to_reload.push("all".to_string());
+    }
+    if to_reload.is_empty() && to_start.is_empty() {
+        bail!("no matching process to reload (run `fe list` to see managed processes)");
+    }
+    to_reload.sort();
+    to_reload.dedup();
+    let env = if update_env {
+        Some(std::env::vars().collect::<BTreeMap<_, _>>())
+    } else {
+        None
+    };
+    if !to_reload.is_empty() {
+        client
+            .request(Command::Reload {
+                targets: to_reload.clone(),
+                graceful,
+                env,
+            })
+            .await?;
+    }
+    if !to_start.is_empty() {
+        client.start(to_start, None, Vec::new(), false).await?;
+    }
+    if !global.silent {
+        let records = client.list_with_modules(true).await?;
+        render::changed(
+            if graceful {
+                "Gracefully reloaded"
+            } else {
+                "Reloaded"
+            },
+            &select_records(&records, &tokens),
+            global.color(),
+        );
     }
     Ok(())
 }
@@ -901,13 +1010,24 @@ pub fn secret_unset(name: String, global: &Global) -> Result<()> {
     Ok(())
 }
 
+/// Output options for `fe logs`.
+#[derive(Clone, Copy, Default)]
+pub struct LogOpts {
+    pub errors: bool,
+    pub out: bool,
+    pub raw: bool,
+    pub json: bool,
+    pub timestamp: bool,
+}
+
 pub async fn logs(
     targets: Vec<String>,
     filter: ferrite_proto::logsearch::LogFilter,
+    opts: LogOpts,
     global: &Global,
 ) -> Result<()> {
     if filter.is_active() {
-        return search_logs(targets, filter, global).await;
+        return search_logs(targets, filter, opts, global).await;
     }
     let client = connect(global).await?;
     let mut ids = Vec::new();
@@ -928,8 +1048,16 @@ pub async fn logs(
             _ = tokio::signal::ctrl_c() => return Ok(()),
             event = bus.next_event() => {
                 match event {
-                    Some(Event::LogOut { id, name, line }) => print_log(color, id, &name, &line, false),
-                    Some(Event::LogErr { id, name, line }) => print_log(color, id, &name, &line, true),
+                    Some(Event::LogOut { id, name, line }) => {
+                        if !opts.errors {
+                            print_log_line(color, id, &name, &line, false, &opts);
+                        }
+                    }
+                    Some(Event::LogErr { id, name, line }) => {
+                        if !opts.out {
+                            print_log_line(color, id, &name, &line, true, &opts);
+                        }
+                    }
                     Some(_) => {}
                     None => return Ok(()),
                 }
@@ -944,6 +1072,7 @@ pub async fn logs(
 async fn search_logs(
     targets: Vec<String>,
     filter: ferrite_proto::logsearch::LogFilter,
+    opts: LogOpts,
     global: &Global,
 ) -> Result<()> {
     use ferrite_proto::logsearch;
@@ -970,18 +1099,18 @@ async fn search_logs(
     let color = global.color();
     let mut printed = 0usize;
     for record in selected {
-        let files: Vec<(std::path::PathBuf, bool)> = if filter.errors {
-            vec![(std::path::PathBuf::from(&record.err_log_path), true)]
-        } else {
-            vec![
+        let files: Vec<(std::path::PathBuf, bool)> = match (filter.errors, opts.out) {
+            (true, false) => vec![(std::path::PathBuf::from(&record.err_log_path), true)],
+            (false, true) => vec![(std::path::PathBuf::from(&record.out_log_path), false)],
+            _ => vec![
                 (std::path::PathBuf::from(&record.out_log_path), false),
                 (std::path::PathBuf::from(&record.err_log_path), true),
-            ]
+            ],
         };
         for (path, is_err) in files {
             let lines = logsearch::read_tail(&path);
             for line in logsearch::filter(lines, filter.grep.as_deref(), filter.lines) {
-                print_log(color, record.id, &record.name, &line, is_err);
+                print_log_line(color, record.id, &record.name, &line, is_err, &opts);
                 printed += 1;
             }
         }
@@ -995,7 +1124,26 @@ async fn search_logs(
     Ok(())
 }
 
-fn print_log(color: bool, id: i64, name: &str, line: &str, is_err: bool) {
+fn print_log_line(color: bool, id: i64, name: &str, line: &str, is_err: bool, opts: &LogOpts) {
+    if opts.json {
+        let value = serde_json::json!({
+            "timestamp": ferrite_proto::util::now_stamp("YYYY-MM-DD HH:mm:ss.SSS"),
+            "type": if is_err { "err" } else { "out" },
+            "process_id": id,
+            "app_name": name,
+            "message": line,
+        });
+        println!("{value}");
+        return;
+    }
+    if opts.raw {
+        if is_err {
+            eprintln!("{line}");
+        } else {
+            println!("{line}");
+        }
+        return;
+    }
     // Faint id and rule, accent name, red errors: the dashboard palette.
     let prefix = format!(
         "{}  {}  {}",
@@ -1003,10 +1151,16 @@ fn print_log(color: bool, id: i64, name: &str, line: &str, is_err: bool) {
         render::paint(name, render::ACCENT, color),
         render::paint("│", render::LINE, color)
     );
-    if is_err {
-        eprintln!("{prefix} {}", render::paint(line, render::RED, color));
+    let body = if opts.timestamp {
+        let stamp = ferrite_proto::util::now_stamp("YYYY-MM-DD HH:mm:ss");
+        format!("{stamp} {line}")
     } else {
-        println!("{prefix} {line}");
+        line.to_string()
+    };
+    if is_err {
+        eprintln!("{prefix} {}", render::paint(&body, render::RED, color));
+    } else {
+        println!("{prefix} {body}");
     }
 }
 
@@ -1033,9 +1187,9 @@ pub async fn reload_logs(global: &Global) -> Result<()> {
     Ok(())
 }
 
-pub async fn save(global: &Global) -> Result<()> {
+pub async fn save(force: bool, global: &Global) -> Result<()> {
     let mut client = connect(global).await?;
-    if let (Reply::Text { text }, _) = client.request(Command::Save).await? {
+    if let (Reply::Text { text }, _) = client.request(Command::Save { force }).await? {
         if !global.silent {
             render::done(text, global.color());
             render::hint(
@@ -1043,6 +1197,22 @@ pub async fn save(global: &Global) -> Result<()> {
                 global.color(),
             );
         }
+    }
+    Ok(())
+}
+
+pub fn cleardump(global: &Global) -> Result<()> {
+    let paths = Paths::new();
+    let path = paths.dump_file();
+    let empty = ferrite_daemon::dump::DumpFile {
+        version: 1,
+        saved_at: ferrite_proto::util::now_ms(),
+        apps: Vec::new(),
+    };
+    std::fs::create_dir_all(paths.home())?;
+    std::fs::write(&path, serde_json::to_string_pretty(&empty)?)?;
+    if !global.silent {
+        render::done(format!("Cleared {}", path.display()), global.color());
     }
     Ok(())
 }
@@ -1498,7 +1668,7 @@ pub async fn takeover(only: Vec<String>, global: &Global) -> Result<()> {
     // install must never leave the machine with no boot entry at all.
     if had_autostart {
         // The unit runs `fe resurrect` at boot, so persist the imported list.
-        save(global).await?;
+        save(false, global).await?;
         let options = StartupOptions::new(init);
         match install_startup(&options, false) {
             Ok(()) => {
@@ -1719,7 +1889,10 @@ fn show_settings(color: bool) {
     render::settings(&rows, color);
 }
 
-pub fn get(key: String) -> Result<()> {
+pub fn get(key: Option<String>) -> Result<()> {
+    let Some(key) = key else {
+        return conf(None);
+    };
     let paths = Paths::new();
     let config = GlobalConfig::load(&paths.config_file());
     match config.get(&key) {
@@ -1728,6 +1901,15 @@ pub fn get(key: String) -> Result<()> {
         None => bail!("key `{key}` is not set"),
     }
     Ok(())
+}
+
+/// PM2 `config <key> [value]`: read a key, or set it when a value is given.
+pub async fn config(key: Option<String>, value: Option<String>, global: &Global) -> Result<()> {
+    match (key, value) {
+        (Some(key), Some(value)) => set(Some(key), Some(value), global).await,
+        (Some(key), None) => get(Some(key)),
+        (None, _) => conf(None),
+    }
 }
 
 pub fn conf(key: Option<String>) -> Result<()> {
@@ -2375,6 +2557,54 @@ fn module_env(pairs: &[String]) -> Result<BTreeMap<String, String>> {
         env.insert(key.to_string(), value.to_string());
     }
     Ok(env)
+}
+
+/// PM2 `module:update`: npm update the module's package, then restart it.
+pub async fn module_update(name: String, global: &Global) -> Result<()> {
+    let mut client = connect(global).await?;
+    let record = client
+        .describe(vec![name.clone()])
+        .await?
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow!("no module named `{name}`"))?;
+    if !record.module {
+        bail!("`{name}` is not a module");
+    }
+    let cwd = PathBuf::from(&record.cwd);
+    let work = cwd
+        .ancestors()
+        .find(|path| path.file_name().and_then(|n| n.to_str()) == Some("node_modules"))
+        .and_then(|path| path.parent())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| anyhow!("cannot find the npm folder of module `{name}`"))?;
+    let modules = Paths::new().modules_dir();
+    if !work.starts_with(&modules) {
+        bail!(
+            "module `{name}` was not installed with npm; install it again with `fe install <spec>`"
+        );
+    }
+    let manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(work.join("package.json"))?)?;
+    let deps: Vec<String> = manifest
+        .get("dependencies")
+        .and_then(|deps| deps.as_object())
+        .map(|deps| deps.keys().cloned().collect())
+        .unwrap_or_default();
+    if deps.is_empty() {
+        bail!("module `{name}` has no npm dependency to update");
+    }
+    let mut cmd = tool_command("npm", &["update", "--no-audit", "--no-fund"]);
+    cmd.args(&deps).current_dir(&work);
+    let status = cmd.status().context("npm is required to update modules")?;
+    if !status.success() {
+        bail!("npm update failed for `{name}`");
+    }
+    client.restart(vec![name.clone()]).await?;
+    if !global.silent {
+        render::done(format!("updated module `{name}`"), global.color());
+    }
+    Ok(())
 }
 
 pub fn module_generate(name: String, color: bool) -> Result<()> {

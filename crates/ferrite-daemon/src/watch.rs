@@ -33,6 +33,8 @@ pub struct WatchConfig {
     pub roots: Vec<PathBuf>,
     pub ignore: Vec<String>,
     pub delay: Duration,
+    /// Extensions to watch (`js`, `.ts`). Empty watches every file.
+    pub extensions: Vec<String>,
 }
 
 impl WatchConfig {
@@ -50,6 +52,23 @@ impl WatchConfig {
             }
         }
         false
+    }
+
+    fn extension_ok(&self, path: &Path) -> bool {
+        if self.extensions.is_empty() {
+            return true;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        self.extensions
+            .iter()
+            .flat_map(|value| value.split([',', ' ']))
+            .map(|item| item.trim().trim_start_matches('.').to_ascii_lowercase())
+            .filter(|item| !item.is_empty())
+            .any(|item| item == "*" || item == ext)
     }
 }
 
@@ -72,6 +91,9 @@ fn scan(roots: &[PathBuf], cfg: &WatchConfig) -> HashMap<PathBuf, (SystemTime, u
             if meta.is_dir() {
                 stack.push(path);
             } else if meta.is_file() {
+                if !cfg.extension_ok(&path) {
+                    continue;
+                }
                 let mtime = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
                 out.insert(path, (mtime, meta.len()));
                 if out.len() > MAX_FILES {
@@ -200,6 +222,7 @@ mod tests {
             roots: vec![dir.clone()],
             ignore: vec!["node_modules".into(), ".git".into()],
             delay: Duration::from_millis(100),
+            extensions: Vec::new(),
         };
         tokio::spawn(run(cfg, tx));
 
@@ -219,6 +242,7 @@ mod tests {
             roots: vec![dir.clone()],
             ignore: vec!["node_modules".into()],
             delay: Duration::from_millis(100),
+            extensions: Vec::new(),
         };
         tokio::spawn(run(cfg, tx));
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -240,6 +264,7 @@ mod tests {
             roots: vec![dir.clone()],
             ignore: vec!["node_modules".into()],
             delay: Duration::from_millis(100),
+            extensions: Vec::new(),
         };
         tokio::spawn(run(cfg, tx));
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -263,8 +288,24 @@ mod tests {
             roots: vec![],
             ignore: vec!["node_modules".into()],
             delay: Duration::ZERO,
+            extensions: Vec::new(),
         };
         assert!(cfg.ignored(Path::new("/app/node_modules/x/y.js")));
         assert!(!cfg.ignored(Path::new("/app/src/y.js")));
+    }
+
+    #[test]
+    fn ext_filters_by_extension() {
+        let cfg = WatchConfig {
+            roots: vec![],
+            ignore: vec![],
+            delay: Duration::ZERO,
+            extensions: vec!["js,png".into(), ".TS".into()],
+        };
+        assert!(cfg.extension_ok(Path::new("/app/src/y.js")));
+        assert!(cfg.extension_ok(Path::new("/app/img/y.png")));
+        assert!(cfg.extension_ok(Path::new("/app/src/y.ts")));
+        assert!(!cfg.extension_ok(Path::new("/app/src/y.css")));
+        assert!(!cfg.extension_ok(Path::new("/app/README")));
     }
 }

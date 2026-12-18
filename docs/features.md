@@ -35,6 +35,9 @@ fe start "node server.js --port 3000" --shell
 | `fe stop` | Stop apps and keep them in the list. |
 | `fe restart` | Stop and start again. |
 | `fe reload` | Zero-downtime reload for Node and Bun cluster apps; restart otherwise. |
+| `fe startOrRestart` | Restart apps in an ecosystem file, and start the ones that are not running yet. |
+| `fe startOrReload` | Reload apps in an ecosystem file, and start the ones that are not running yet. |
+| `fe startOrGracefulReload` | The same as `startOrReload`, with the graceful shutdown message. |
 | `fe delete` | Stop an app and remove it from the list. |
 | `fe scale` | Change the number of cluster workers. |
 | `fe reset` | Reset the restart counters. |
@@ -57,9 +60,11 @@ See [Commands](commands.md) for every command and flag.
 - `cron_restart` restarts the app on a five-field cron schedule.
 - `treekill` sends signals to the whole process tree. `kill_timeout` sets how
   long `SIGINT` may take before `SIGKILL`.
-- `save` and `resurrect` keep the app list across a daemon restart. The dump
-  stores the folder the app ran in and the full script path, so `fe resurrect`
-  works from any folder, including the Windows logon task.
+- `save` (alias `dump`) and `resurrect` keep the app list across a daemon restart.
+  `fe save --force` overwrites the dump even when the list is empty, and
+  `fe cleardump` empties the saved list. The dump stores the folder the app ran
+  in and the full script path, so `fe resurrect` works from any folder,
+  including the Windows logon task.
 - `startup` and `unstartup` write a boot entry for systemd, launchd, upstart,
   openrc, rcd, systemv or the Windows Task Scheduler (logon task by default,
   `--boot` for a boot task that runs as LocalSystem). The entry starts the
@@ -164,6 +169,7 @@ fe start ./api --health-check "cmd:pg_isready -h 127.0.0.1" --health-retries 5
 - `watch: true` or `watch: ["src", "config"]` restarts the app when a file
   changes.
 - `ignore_watch` skips paths such as `node_modules` and `*.log`.
+- `ext` (`--ext js,png`) watches only files with these extensions.
 - `watch_delay` debounces a burst of changes into one restart.
 - On Linux and the BSDs the kernel reports the changed directories (inotify,
   kqueue), so Ferrite scans only when something happens. macOS also scans file
@@ -178,9 +184,15 @@ fe start ./api --health-check "cmd:pg_isready -h 127.0.0.1" --health-retries 5
 - `log_date_format` and `time` add a timestamp to each line.
 - `log_type: "json"` writes one JSON object per line.
 - `disable_logs` turns file logging off; the live stream still works.
-- Built-in rotation: `ferrite-logrotate:max_size`, `retain`, `compress` and
-  `workerInterval`. `fe install ferrite-logrotate` adds the module form.
-- `fe logs` streams all apps or selected apps with prefixes.
+- Built-in rotation: `ferrite-logrotate:max_size`, `retain`, `compress`,
+  `workerInterval` and `rotateInterval`. A due `rotateInterval` cron forces a
+  rotation of every non-empty app log, at most once a minute, even below
+  `max_size`. `fe install ferrite-logrotate` and `fe logrotate` add the module
+  form.
+- `fe logs` streams all apps or selected apps with prefixes. `--json` prints
+  one JSON object per line, `--raw` prints lines without a prefix,
+  `--timestamp` adds a time, `--err` reads only error logs and `--out` reads
+  only stdout logs.
 - `fe logs --grep <text> --lines <n> --errors` searches the log files instead
   of following them. `--grep` ignores case, `--lines` keeps the last n lines of
   each file, and `--errors` reads only the error logs. A search reads at most
@@ -194,8 +206,9 @@ fe start ./api --health-check "cmd:pg_isready -h 127.0.0.1" --health-retries 5
   `ferrite:sample_interval` milliseconds (default 1000).
 - Memory is the sum of the process tree.
 - The last samples are kept as history and shown as a sparkline.
-- `fe monit` is an interactive dashboard with a process table, CPU and memory
-  sparklines and a live log pane.
+- `fe monit` (aliases `imonit`, `dashboard`, `dash`) is an interactive
+  dashboard with a process table, CPU and memory sparklines and a live log
+  pane. `--lines <n>` sets the log lines kept (default 200).
 - `fe report` prints a summary for a bug report.
 
 ## Ecosystem files
@@ -314,11 +327,13 @@ it and keeps the process list.
 
 - A module is an app with the module mark: the daemon starts and restarts it,
   and `fe list` hides it unless you pass `--modules`.
-- `fe install` takes an npm package, an npm spec, a git URL, a local directory
-  or a built-in name.
-- `fe install ferrite-logrotate` adds log rotation as a module.
-- `fe uninstall` removes a module. `fe module:generate` starts a new module.
-- `fe publish` and `fe package` shell out to npm.
+- `fe install` (alias `module:install`) takes an npm package, an npm spec, a
+  git URL, a local directory or a built-in name.
+- `fe install ferrite-logrotate` (or `fe logrotate`) adds log rotation as a module.
+- `fe uninstall` (alias `module:uninstall`) removes a module.
+  `fe module:update` updates an npm module and restarts it.
+  `fe module:generate` starts a new module.
+- `fe publish` (alias `module:publish`) and `fe package` shell out to npm.
 - An app can own modules with the `modules` key. Each one starts and stops with
   the app and has an `enabled` flag. The dashboard shows a switch for each one.
 
@@ -326,7 +341,9 @@ See [Modules](modules.md).
 
 ## Settings
 
-`fe set <key> <value>` changes a global setting. `fe conf` prints them all.
+`fe set <key> <value>` changes a global setting. `fe get [key]` reads one key
+(or all keys), `fe conf` prints them all, and `fe config <key> [value]` reads a
+key or sets it when a value is given.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
@@ -336,7 +353,7 @@ See [Modules](modules.md).
 | `ferrite-logrotate:retain` | `30` | Old files to keep |
 | `ferrite-logrotate:compress` | `false` | Gzip rotated files |
 | `ferrite-logrotate:dateFormat` | `off` | Date suffix format |
-| `ferrite-logrotate:rotateInterval` | `off` | Scheduled rotate cron |
+| `ferrite-logrotate:rotateInterval` | `off` | Cron that forces a rotation of non-empty logs |
 | `ferrite-logrotate:workerInterval` | `30` | Rotation check, seconds |
 | `web:host` | `127.0.0.1` | Dashboard bind address |
 | `web:port` | `9615` | Dashboard port |

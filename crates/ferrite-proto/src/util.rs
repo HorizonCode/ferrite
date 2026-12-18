@@ -397,6 +397,11 @@ pub fn format_date(fmt: &str, dt: &jiff::ZonedDateTime) -> String {
     dt.strftime(&to_strftime(fmt)).to_string()
 }
 
+/// Format the current local time with PM2 date tokens or strftime directives.
+pub fn now_stamp(fmt: &str) -> String {
+    format_date(fmt, &jiff::ZonedDateTime::now())
+}
+
 /// Translate PM2/chrono date tokens to `strftime` directives.
 fn to_strftime(fmt: &str) -> String {
     const TOKENS: [(&str, &str); 10] = [

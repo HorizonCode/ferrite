@@ -195,7 +195,9 @@ impl Client {
     }
 
     pub async fn save(&mut self) -> Result<()> {
-        self.request(Command::Save).await.map(|_| ())
+        self.request(Command::Save { force: false })
+            .await
+            .map(|_| ())
     }
 
     pub async fn resurrect(&mut self) -> Result<()> {

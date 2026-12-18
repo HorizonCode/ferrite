@@ -54,6 +54,7 @@ module.exports = {
     watch: ['src', 'config'],
     ignore_watch: ['node_modules', 'logs'],
     watch_delay: 1000,
+    ext: ['js', 'json'],
 
     out_file: './logs/api.out',
     error_file: './logs/api.err',
@@ -88,7 +89,8 @@ module.exports = {
 ```
 
 Every key is also accepted as a CLI flag (`--max-memory-restart 300M`,
-`--exec-mode cluster`, `--watch`, ...). Unknown keys are preserved in the dump
+`--exec-mode cluster`, `--watch`, `--ext js,png`, `--filter-env SECRET_*`,
+`--log-type json`, `--disable-logs`, `--no-autostart`, ...). Unknown keys are preserved in the dump
 and reported as warnings instead of being ignored silently.
 
 ## Pre-start tasks

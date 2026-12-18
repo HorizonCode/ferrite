@@ -801,6 +801,9 @@ pub struct StartOptions {
     #[serde(deserialize_with = "de_duration")]
     pub watch_delay: u64,
     pub watch_options: Option<Value>,
+    /// File extensions watched when `watch` is on (PM2 `ext`). Empty means all.
+    #[serde(deserialize_with = "de_args")]
+    pub ext: Vec<String>,
 
     pub out_file: Option<String>,
     pub error_file: Option<String>,
@@ -890,6 +893,7 @@ impl Default for StartOptions {
             ignore_watch: Vec::new(),
             watch_delay: 1000,
             watch_options: None,
+            ext: Vec::new(),
             out_file: None,
             error_file: None,
             log_file: None,

@@ -176,6 +176,23 @@ impl LogSink {
         }
     }
 
+    /// Rotate a non-empty file now (cron-driven rotation, PM2 `rotateInterval`).
+    async fn force_rotate(&self, rot: &RotationSettings) {
+        let size = {
+            let mut state = self.state.lock().await;
+            let size = match &state.file {
+                Some(_) => state.size,
+                None => std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0),
+            };
+            state.file = None;
+            state.size = 0;
+            size
+        };
+        if size > 0 {
+            self.rotate(rot).await;
+        }
+    }
+
     pub async fn truncate(&self) {
         let mut state = self.state.lock().await;
         state.file = None;
@@ -201,6 +218,9 @@ impl LogSink {
 pub struct LogRegistry {
     sinks: Mutex<HashMap<PathBuf, Arc<LogSink>>>,
     rotation: RwLock<RotationSettings>,
+    /// Civil minute of the last forced cron rotation, so a cron that fires
+    /// every minute rotates only once per minute.
+    cron_last: Mutex<Option<(i32, i8, i8, i8, i8)>>,
 }
 
 impl LogRegistry {
@@ -208,6 +228,7 @@ impl LogRegistry {
         LogRegistry {
             sinks: Mutex::new(HashMap::new()),
             rotation: RwLock::new(rotation),
+            cron_last: Mutex::new(None),
         }
     }
 
@@ -247,19 +268,55 @@ impl LogRegistry {
         sink.truncate().await;
     }
 
-    /// Periodic size rotation (independent of external logrotate).
+    /// Periodic rotation: size-based, plus a forced rotation when the
+    /// `rotateInterval` cron is due (independent of external logrotate).
     pub async fn rotate_all(&self) {
         let rot = self.rotation();
         if !rot.enabled {
             return;
         }
+        let forced = self.cron_due(&rot);
         let sinks: Vec<Arc<LogSink>> = {
             let guard = self.sinks.lock().unwrap_or_else(|e| e.into_inner());
             guard.values().cloned().collect()
         };
         for sink in sinks {
-            sink.write(b"", &rot).await;
+            if forced {
+                sink.force_rotate(&rot).await;
+            } else {
+                sink.write(b"", &rot).await;
+            }
         }
+    }
+
+    /// True once in each matching minute of `rotateInterval`.
+    fn cron_due(&self, rot: &RotationSettings) -> bool {
+        let Some(spec) = rot.rotate_interval.as_deref().map(str::trim) else {
+            return false;
+        };
+        if spec.is_empty() || spec.eq_ignore_ascii_case("off") {
+            return false;
+        }
+        let Ok(expr) = ferrite_proto::cron::CronExpr::parse(spec) else {
+            return false;
+        };
+        let now = jiff::ZonedDateTime::now();
+        if !expr.matches(&now.datetime()) {
+            return false;
+        }
+        let minute = (
+            now.year() as i32,
+            now.month() as i8,
+            now.day() as i8,
+            now.hour() as i8,
+            now.minute() as i8,
+        );
+        let mut last = self.cron_last.lock().unwrap_or_else(|e| e.into_inner());
+        if *last == Some(minute) {
+            return false;
+        }
+        *last = Some(minute);
+        true
     }
 }
 
@@ -317,6 +374,56 @@ mod tests {
         assert!(rotated > 0, "expected at least one rotated file");
         assert!(rotated <= rot.retain + 1, "retain not applied: {rotated}");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[tokio::test]
+    async fn rotate_interval_rotates_even_below_max_size() {
+        let dir = temp_dir("cron");
+        let path = dir.join("out.log");
+        let rot = RotationSettings {
+            enabled: true,
+            max_size: 1024 * 1024,
+            retain: 5,
+            compress: false,
+            date_format: None,
+            rotate_interval: Some("* * * * *".into()),
+            worker_interval_ms: 1000,
+        };
+        let reg = LogRegistry::new(rot.clone());
+        reg.write(&path, b"one\n").await;
+        reg.rotate_all().await;
+        let rotated = || {
+            std::fs::read_dir(&dir)
+                .unwrap()
+                .filter_map(|entry| entry.ok())
+                .filter(|entry| entry.file_name().to_string_lossy().starts_with("out.log."))
+                .count()
+        };
+        assert_eq!(
+            rotated(),
+            1,
+            "cron rotation should rotate a small file once"
+        );
+        // The same minute must not rotate again (the check runs every worker interval).
+        reg.write(&path, b"two\n").await;
+        reg.rotate_all().await;
+        assert_eq!(rotated(), 1, "cron rotation repeated in one minute");
+        // An empty file is not rotated.
+        reg.truncate(&path).await;
+        let other = temp_dir("cron-empty");
+        let empty_path = other.join("empty.log");
+        let reg2 = LogRegistry::new(rot);
+        reg2.write(&empty_path, b"").await;
+        reg2.rotate_all().await;
+        assert!(!std::fs::read_dir(&other)
+            .unwrap()
+            .filter_map(|entry| entry.ok())
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("empty.log.")));
+        std::fs::remove_dir_all(&dir).ok();
+        std::fs::remove_dir_all(&other).ok();
     }
 
     #[tokio::test]

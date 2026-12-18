@@ -590,6 +590,7 @@ impl Supervisor {
                 roots,
                 ignore,
                 delay: Duration::from_millis(self.opts.watch_delay.max(50)),
+                extensions: self.opts.ext.clone(),
             };
             tokio::spawn(watch::run(cfg, int_tx.clone()));
         }

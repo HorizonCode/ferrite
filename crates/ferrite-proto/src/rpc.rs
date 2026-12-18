@@ -68,7 +68,11 @@ pub enum Command {
         targets: Vec<String>,
     },
     Kill,
-    Save,
+    Save {
+        /// Write the dump even when the process list is empty.
+        #[serde(default)]
+        force: bool,
+    },
     Resurrect {
         #[serde(default)]
         force: bool,

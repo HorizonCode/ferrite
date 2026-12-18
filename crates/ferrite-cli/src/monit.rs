@@ -51,7 +51,8 @@ fn panel(title: impl Into<String>) -> Block<'static> {
         )))
 }
 
-pub async fn run(global: &Global) -> Result<()> {
+pub async fn run(global: &Global, keep_lines: usize) -> Result<()> {
+    let keep_lines = keep_lines.max(1);
     let mut client = crate::commands::connect(global).await?;
     let mut records: Vec<ProcessRecord> = client.list_with_modules(true).await?;
     let mut bus = client.subscribe(Subscription::default()).await?;
@@ -84,8 +85,8 @@ pub async fn run(global: &Global) -> Result<()> {
                     _ => {}
                 }
             }
-            if logs.len() > 1000 {
-                let excess = logs.len() - 1000;
+            if logs.len() > keep_lines {
+                let excess = logs.len() - keep_lines;
                 logs.drain(0..excess);
             }
 

@@ -578,14 +578,32 @@ Options:
       --lines <N>              Print only the last N lines of each file
   -s, --silent                 Suppress informational output
       --errors                 Read the error log files only
+      --out                    Read the stdout log files only
+      --raw                    Print lines without the id and name prefix
+      --json                   Print one JSON object per line
+      --timestamp              Prefix every line with a timestamp
       --no-daemon              Run the daemon in the foreground for debugging
       --namespace <NAMESPACE>  Namespace used when starting apps
   -h, --help                   Print help
 ```
 
-Without `--grep`, `--lines` or `--errors` the command follows the live stream.
-With one of them it searches the log files instead, so lines written before the
-command started are included. A search reads at most the last 8 MiB of a file.
+Without `--grep`, `--lines`, `--errors` or `--out` the command follows the live
+stream. With one of them it searches the log files instead, so lines written
+before the command started are included. A search reads at most the last 8 MiB
+of a file. `--err` is an alias of `--errors`.
+
+## PM2 aliases and extra commands
+
+- `list` also takes `ps`; `describe` takes `desc` and `info`; `save` takes `dump`
+  and `--force`; `update` takes `updatePM2`; `serve` takes `expose`.
+- `startOrRestart`, `startOrReload` and `startOrGracefulReload` work on an
+  ecosystem file and start apps that are not managed yet.
+- `cleardump` empties the saved process list.
+- `logrotate` enables the built-in log rotation defaults.
+- `config <key> [value]` reads a key, or sets it when a value is given.
+- `module:install`, `module:uninstall`, `module:publish` alias the module
+  commands; `module:update <module>` runs `npm update` and restarts the module.
+- `monit` also takes `dashboard` and `dash`, plus `--lines <n>`.
 
 ## fe flush
 

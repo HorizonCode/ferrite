@@ -910,7 +910,13 @@ impl Daemon {
                 self.shutdown_all().await;
                 Ok((Reply::Ok, Vec::new()))
             }
-            Command::Save => {
+            Command::Save { force } => {
+                if !force && self.app_list().await.is_empty() {
+                    return Err(
+                        "no process to save; use `fe save --force` to overwrite the dump with an empty list"
+                            .into(),
+                    );
+                }
                 let count = self.save().await?;
                 Ok((
                     Reply::Text {

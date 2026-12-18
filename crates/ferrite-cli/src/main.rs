@@ -98,6 +98,12 @@ pub struct StartArgs {
     pub ignore_watch: Vec<String>,
     #[arg(long)]
     pub watch_delay: Option<u64>,
+    /// Watch only these file extensions (repeatable or comma-separated)
+    #[arg(long, value_name = "EXT")]
+    pub ext: Vec<String>,
+    /// Do not pass global variables that contain this text (repeatable)
+    #[arg(long = "filter-env", alias = "filter_env", value_name = "TEXT")]
+    pub filter_env: Vec<String>,
     #[arg(long, alias = "max_memory_restart")]
     pub max_memory_restart: Option<String>,
     #[arg(long, alias = "max_restarts")]
@@ -108,22 +114,45 @@ pub struct StartArgs {
     pub restart_delay: Option<u64>,
     #[arg(long)]
     pub exp_backoff_restart_delay: Option<u64>,
-    #[arg(long, alias = "cron_restart")]
+    #[arg(
+        short = 'c',
+        long = "cron-restart",
+        visible_alias = "cron",
+        alias = "cron_restart"
+    )]
     pub cron_restart: Option<String>,
     #[arg(long)]
     pub no_autorestart: bool,
     #[arg(long)]
     pub stop_exit_codes: Vec<i32>,
-    #[arg(long, alias = "kill_timeout")]
+    #[arg(short = 'k', long = "kill-timeout", alias = "kill_timeout")]
     pub kill_timeout: Option<u64>,
     #[arg(long)]
     pub no_treekill: bool,
+    /// Add the app to the list and the dump, but do not start it with `resurrect`
+    #[arg(long)]
+    pub no_autostart: bool,
+    /// Do not collect git version metadata for the app
+    #[arg(long)]
+    pub no_vizion: bool,
+    /// Force source map support on
+    #[arg(long)]
+    pub source_map_support: bool,
+    /// Force source map support off
+    #[arg(long)]
+    pub disable_source_map_support: bool,
+    /// Execute the target as a program without an interpreter (PM2 `-x`)
+    #[arg(short = 'x', long = "execute-command", alias = "execute_command")]
+    pub execute_command: bool,
     #[arg(long, alias = "wait_ready")]
     pub wait_ready: bool,
     #[arg(long, alias = "listen_timeout")]
     pub listen_timeout: Option<u64>,
     #[arg(long, alias = "shutdown_with_message")]
     pub shutdown_with_message: bool,
+    /// Attach to the app's logs and stdin after it starts
+    #[arg(long)]
+    pub attach: bool,
     /// Check that the app still answers (http://…, tcp:<port>, cmd:<command>)
     #[arg(long, value_name = "SPEC")]
     pub health_check: Option<String>,
@@ -160,6 +189,15 @@ pub struct StartArgs {
     pub log_date_format: Option<String>,
     #[arg(long)]
     pub time: bool,
+    /// Log output style: `raw` or `json`
+    #[arg(long = "log-type", alias = "log_type")]
+    pub log_type: Option<String>,
+    /// Write no log files; the live stream still works
+    #[arg(long)]
+    pub disable_logs: bool,
+    /// PID file path
+    #[arg(short = 'p', long = "pid", alias = "pid_file", value_name = "PATH")]
+    pub pid_file: Option<String>,
     /// Select an `env_<name>` block from an ecosystem file
     #[arg(long)]
     pub env: Option<String>,
@@ -277,7 +315,7 @@ pub enum Cmd {
     /// Stop everything and shut the daemon down
     Kill,
     /// List managed processes
-    #[command(visible_aliases = ["ls", "l", "status"])]
+    #[command(visible_aliases = ["ls", "l", "status", "ps"])]
     List {
         #[arg(long)]
         modules: bool,
@@ -289,14 +327,18 @@ pub enum Cmd {
     /// Pretty JSON process list
     Prettylist,
     /// Show every detail of a process
-    #[command(visible_alias = "show")]
+    #[command(visible_aliases = ["show", "desc", "info"])]
     Describe {
         #[arg(value_name = "TARGET", required = true)]
         targets: Vec<String>,
     },
     /// Interactive dashboard (CPU/memory sparklines + logs)
-    #[command(visible_alias = "imonit")]
-    Monit,
+    #[command(visible_aliases = ["imonit", "dashboard", "dash"])]
+    Monit {
+        /// Log lines kept per app in the log pane
+        #[arg(long, value_name = "N", default_value_t = 200)]
+        lines: usize,
+    },
     /// Print pids
     Pid { name: Option<String> },
     /// Print ids for a name
@@ -324,8 +366,20 @@ pub enum Cmd {
         #[arg(long, value_name = "N")]
         lines: Option<usize>,
         /// Read the error log files only
-        #[arg(long)]
+        #[arg(long, alias = "err")]
         errors: bool,
+        /// Read the stdout log files only
+        #[arg(long)]
+        out: bool,
+        /// Print lines without the id and name prefix
+        #[arg(long)]
+        raw: bool,
+        /// Print one JSON object per line
+        #[arg(long)]
+        json: bool,
+        /// Prefix every line with a timestamp
+        #[arg(long)]
+        timestamp: bool,
     },
     /// Truncate log files
     #[command(visible_alias = "flushLogs")]
@@ -337,12 +391,17 @@ pub enum Cmd {
     #[command(name = "reloadLogs", visible_alias = "reload-logs")]
     ReloadLogs,
     /// Install a module or a built-in module
+    #[command(visible_alias = "module:install")]
     Install {
         spec: Vec<String>,
         #[arg(long)]
         name: Option<String>,
     },
+    /// Update an npm module to the latest version and restart it
+    #[command(name = "module:update", visible_alias = "module-update")]
+    ModuleUpdate { name: String },
     /// Uninstall a module, or the Ferrite binaries with --self
+    #[command(visible_alias = "module:uninstall")]
     Uninstall {
         #[arg(value_name = "MODULE")]
         name: Option<String>,
@@ -367,11 +426,21 @@ pub enum Cmd {
         action: Option<ModuleCommand>,
     },
     /// Publish a module with npm
+    #[command(visible_alias = "module:publish")]
     Publish,
     /// Package a module with npm pack
     Package,
     /// Persist the current process list
-    Save,
+    #[command(visible_alias = "dump")]
+    Save {
+        /// Overwrite the dump even when the process list is empty
+        #[arg(long)]
+        force: bool,
+    },
+    /// Empty the saved process list dump file
+    Cleardump,
+    /// Install the default log rotation settings (built in)
+    Logrotate,
     /// Restore processes from the dump file
     Resurrect {
         #[arg(long)]
@@ -494,6 +563,36 @@ pub enum Cmd {
         #[arg(value_name = "MESSAGE", required = true)]
         message: Vec<String>,
     },
+    /// Start or restart apps from an ecosystem file
+    #[command(name = "startOrRestart", visible_alias = "start-or-restart")]
+    StartOrRestart {
+        #[arg(value_name = "TARGET", required = true)]
+        targets: Vec<String>,
+        /// Refresh the environment from this shell
+        #[arg(long = "reload-env", alias = "update-env")]
+        reload_env: bool,
+    },
+    /// Start or zero-downtime reload apps from an ecosystem file
+    #[command(name = "startOrReload", visible_alias = "start-or-reload")]
+    StartOrReload {
+        #[arg(value_name = "TARGET", required = true)]
+        targets: Vec<String>,
+        /// Refresh the environment from this shell
+        #[arg(long = "reload-env", alias = "update-env")]
+        reload_env: bool,
+    },
+    /// Start or gracefully reload apps from an ecosystem file
+    #[command(
+        name = "startOrGracefulReload",
+        visible_alias = "start-or-graceful-reload"
+    )]
+    StartOrGracefulReload {
+        #[arg(value_name = "TARGET", required = true)]
+        targets: Vec<String>,
+        /// Refresh the environment from this shell
+        #[arg(long = "reload-env", alias = "update-env")]
+        reload_env: bool,
+    },
     /// Invoke a custom action exposed by a Node app
     Trigger {
         target: String,
@@ -508,10 +607,15 @@ pub enum Cmd {
         key: Option<String>,
         value: Option<String>,
     },
-    /// Read a global config key
-    Get { key: String },
+    /// Read a global config key; with no key, print the whole config
+    Get { key: Option<String> },
     /// Print the whole config
     Conf { key: Option<String> },
+    /// Read a config key, or set it when a value is given
+    Config {
+        key: Option<String>,
+        value: Option<String>,
+    },
     /// Remove a global config key
     Unset { key: String },
     /// Set several keys at once (`k1 v1 k2 v2` or `k1=v1`)
@@ -525,6 +629,7 @@ pub enum Cmd {
         targets: Vec<String>,
     },
     /// Restart the daemon preserving the process list
+    #[command(visible_alias = "updatePM2")]
     Update,
     /// Generate a sample ecosystem file
     #[command(visible_alias = "init")]
@@ -540,6 +645,7 @@ pub enum Cmd {
     #[command(name = "web:rotate", visible_alias = "web-rotate")]
     WebRotate,
     /// Serve a directory as a managed process
+    #[command(visible_alias = "expose")]
     Serve {
         path: Option<String>,
         port: Option<u16>,
@@ -788,6 +894,9 @@ fn first_run_setup(command: &Cmd) -> bool {
             | Cmd::Ping
             | Cmd::Report
             | Cmd::Doctor
+            | Cmd::Config { .. }
+            | Cmd::Cleardump
+            | Cmd::Logrotate
             | Cmd::Secret { .. }
     )
 }
@@ -821,7 +930,7 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
         Cmd::Jlist => c::jlist(false, global).await,
         Cmd::Prettylist => c::jlist(true, global).await,
         Cmd::Describe { targets } => c::describe(targets, global).await,
-        Cmd::Monit => monit::run(global).await,
+        Cmd::Monit { lines } => monit::run(global, lines).await,
         Cmd::Pid { name } => c::pid(name, global).await,
         Cmd::Id { name } => c::id(name, global).await,
         Cmd::Ping => c::ping(global).await,
@@ -831,17 +940,34 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
             grep,
             lines,
             errors,
+            out,
+            raw,
+            json,
+            timestamp,
         } => {
             let filter = ferrite_proto::logsearch::LogFilter {
                 grep,
                 lines,
                 errors,
             };
-            c::logs(targets, filter, global).await
+            c::logs(
+                targets,
+                filter,
+                c::LogOpts {
+                    errors,
+                    out,
+                    raw,
+                    json,
+                    timestamp,
+                },
+                global,
+            )
+            .await
         }
         Cmd::Flush { targets } => c::flush(targets, global).await,
         Cmd::ReloadLogs => c::reload_logs(global).await,
         Cmd::Install { spec, name } => c::install(spec, name, global).await,
+        Cmd::ModuleUpdate { name } => c::module_update(name, global).await,
         Cmd::Uninstall {
             name,
             self_uninstall,
@@ -852,7 +978,21 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
         Cmd::Upgrade(args) => c::upgrade(args, global),
         Cmd::Publish => c::npm_command("publish"),
         Cmd::Package => c::npm_command("pack"),
-        Cmd::Save => c::save(global).await,
+        Cmd::Save { force } => c::save(force, global).await,
+        Cmd::Cleardump => c::cleardump(global),
+        Cmd::Logrotate => c::install(vec!["ferrite-logrotate".into()], None, global).await,
+        Cmd::StartOrRestart {
+            targets,
+            reload_env,
+        } => c::restart(targets, reload_env, global).await,
+        Cmd::StartOrReload {
+            targets,
+            reload_env,
+        } => c::start_or_reload(targets, false, reload_env, global).await,
+        Cmd::StartOrGracefulReload {
+            targets,
+            reload_env,
+        } => c::start_or_reload(targets, true, reload_env, global).await,
         Cmd::Resurrect { force } => c::resurrect(force, global).await,
         Cmd::Import {
             path,
@@ -920,6 +1060,7 @@ async fn dispatch(command: Cmd, global: &Global) -> Result<()> {
         Cmd::Attach { target } => c::attach(target, global).await,
         Cmd::Set { key, value } => c::set(key, value, global).await,
         Cmd::Get { key } => c::get(key),
+        Cmd::Config { key, value } => c::config(key, value, global).await,
         Cmd::Conf { key } => c::conf(key),
         Cmd::Unset { key } => c::unset(key, global).await,
         Cmd::Multiset { pairs } => c::multiset(pairs, global).await,
