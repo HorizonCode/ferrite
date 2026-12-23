@@ -415,13 +415,15 @@ mod tests {
         let reg2 = LogRegistry::new(rot);
         reg2.write(&empty_path, b"").await;
         reg2.rotate_all().await;
-        assert!(!std::fs::read_dir(&other)
-            .unwrap()
-            .filter_map(|entry| entry.ok())
-            .any(|entry| entry
-                .file_name()
-                .to_string_lossy()
-                .starts_with("empty.log.")));
+        assert!(
+            !std::fs::read_dir(&other)
+                .unwrap()
+                .filter_map(|entry| entry.ok())
+                .any(|entry| entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("empty.log."))
+        );
         std::fs::remove_dir_all(&dir).ok();
         std::fs::remove_dir_all(&other).ok();
     }

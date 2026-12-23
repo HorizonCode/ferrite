@@ -2,7 +2,7 @@
 
 use std::fmt::Display;
 
-use ferrite_proto::config::{Task, DEFAULT_NAMESPACE};
+use ferrite_proto::config::{DEFAULT_NAMESPACE, Task};
 use ferrite_proto::record::{ProcStatus, ProcessRecord};
 
 use crate::color;
@@ -116,11 +116,7 @@ fn status_code(status: ProcStatus) -> &'static str {
 }
 
 pub(crate) fn process_word(count: usize) -> &'static str {
-    if count == 1 {
-        "process"
-    } else {
-        "processes"
-    }
+    if count == 1 { "process" } else { "processes" }
 }
 
 fn fit(text: &str, width: usize) -> String {
@@ -481,12 +477,20 @@ impl ListLayout {
                 color
             ),
             cpu = paint(
-                format!("{:>width$}", format!("{:.1}%", record.cpu), width = self.cpu),
+                format!(
+                    "{:>width$}",
+                    format!("{:.1}%", record.cpu),
+                    width = self.cpu
+                ),
                 cpu_code(record.cpu),
                 color
             ),
             memory = paint(
-                format!("{:>width$}", format_memory(record.memory), width = self.memory),
+                format!(
+                    "{:>width$}",
+                    format_memory(record.memory),
+                    width = self.memory
+                ),
                 MUTED,
                 color
             ),

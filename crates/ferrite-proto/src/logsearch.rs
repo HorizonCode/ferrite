@@ -126,15 +126,19 @@ mod tests {
     #[test]
     fn a_filter_is_active_only_with_a_flag() {
         assert!(!LogFilter::default().is_active());
-        assert!(LogFilter {
-            grep: Some("x".into()),
-            ..Default::default()
-        }
-        .is_active());
-        assert!(LogFilter {
-            errors: true,
-            ..Default::default()
-        }
-        .is_active());
+        assert!(
+            LogFilter {
+                grep: Some("x".into()),
+                ..Default::default()
+            }
+            .is_active()
+        );
+        assert!(
+            LogFilter {
+                errors: true,
+                ..Default::default()
+            }
+            .is_active()
+        );
     }
 }

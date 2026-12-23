@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use ferrite_api::Client;
 use ferrite_proto::compose::COMPOSE_FILES;
 use ferrite_proto::config::{ComposeSpec, ContainerSpec, StartOptions};
@@ -18,9 +18,9 @@ use ferrite_proto::paths::Paths;
 use ferrite_proto::util::now_ms;
 use serde_json::Value;
 
+use crate::Global;
 use crate::commands::connect;
 use crate::render;
-use crate::Global;
 
 /// Engine binaries tried, in order, when `--engine` is omitted.
 const ENGINES: [&str; 3] = ["docker", "podman", "nerdctl"];
@@ -761,16 +761,20 @@ mod tests {
         assert_eq!(parsed.spec.network.as_deref(), Some("app-net"));
         assert_eq!(parsed.spec.workdir.as_deref(), Some("/srv"));
         assert_eq!(parsed.spec.user.as_deref(), Some("www"));
-        assert!(parsed
-            .spec
-            .extra_args
-            .windows(2)
-            .any(|pair| pair == ["-e", "TZ=UTC"]));
-        assert!(parsed
-            .spec
-            .extra_args
-            .windows(2)
-            .any(|pair| pair == ["-e", "MODE=prod"]));
+        assert!(
+            parsed
+                .spec
+                .extra_args
+                .windows(2)
+                .any(|pair| pair == ["-e", "TZ=UTC"])
+        );
+        assert!(
+            parsed
+                .spec
+                .extra_args
+                .windows(2)
+                .any(|pair| pair == ["-e", "MODE=prod"])
+        );
     }
 
     #[test]

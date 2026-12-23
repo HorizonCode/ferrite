@@ -14,9 +14,9 @@ use ferrite_proto::ports::Source;
 use ferrite_proto::record::{ProcStatus, ProcessRecord};
 use tokio::net::TcpStream;
 
+use crate::Global;
 use crate::commands::connect;
 use crate::render;
-use crate::Global;
 
 /// A connection attempt that takes longer than this counts as closed.
 const PROBE_TIMEOUT: Duration = Duration::from_millis(300);

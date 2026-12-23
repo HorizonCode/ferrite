@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::str::FromStr;
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum InitSystem {
@@ -627,12 +627,16 @@ mod tests {
         assert!(systemd.iter().any(|p| p.ends_with("pm2-deploy.service")));
         let launchd = pm2_autostart_files(InitSystem::Launchd, "deploy");
         assert!(launchd.iter().any(|p| p.ends_with("pm2.deploy.plist")));
-        assert!(pm2_autostart_files(InitSystem::OpenRc, "deploy")
-            .iter()
-            .any(|p| p.ends_with("pm2")));
-        assert!(pm2_autostart_files(InitSystem::Rcd, "deploy")
-            .iter()
-            .any(|p| p.ends_with("pm2_deploy")));
+        assert!(
+            pm2_autostart_files(InitSystem::OpenRc, "deploy")
+                .iter()
+                .any(|p| p.ends_with("pm2"))
+        );
+        assert!(
+            pm2_autostart_files(InitSystem::Rcd, "deploy")
+                .iter()
+                .any(|p| p.ends_with("pm2_deploy"))
+        );
         assert!(pm2_autostart_files(InitSystem::Windows, "deploy").is_empty());
     }
 
@@ -643,11 +647,15 @@ mod tests {
         std::fs::create_dir_all(&agents).unwrap();
         std::fs::write(agents.join("pm2.testuser.plist"), "").unwrap();
         let old = std::env::var_os("HOME");
-        std::env::set_var("HOME", &home);
+        // SAFETY: this test only reads HOME through `pm2_autostart_configured`.
+        unsafe { std::env::set_var("HOME", &home) };
         let found = pm2_autostart_configured(InitSystem::Launchd, "testuser");
-        match old {
-            Some(value) => std::env::set_var("HOME", value),
-            None => std::env::remove_var("HOME"),
+        // SAFETY: this restores the value read before the test changed it.
+        unsafe {
+            match old {
+                Some(value) => std::env::set_var("HOME", value),
+                None => std::env::remove_var("HOME"),
+            }
         }
         assert!(found);
     }

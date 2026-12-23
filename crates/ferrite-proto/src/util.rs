@@ -335,11 +335,7 @@ pub fn git_info(dir: &Path) -> Option<crate::record::VcsInfo> {
             return None;
         }
         let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if text.is_empty() {
-            None
-        } else {
-            Some(text)
-        }
+        if text.is_empty() { None } else { Some(text) }
     }
     let revision = git(dir, &["rev-parse", "HEAD"])?;
     let branch = git(dir, &["rev-parse", "--abbrev-ref", "HEAD"]);

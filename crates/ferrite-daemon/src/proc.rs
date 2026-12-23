@@ -522,11 +522,7 @@ pub fn hide_window(cmd: &mut std::process::Command) {
 
 /// The shell used for `--shell` apps.
 pub fn shell_program() -> &'static str {
-    if cfg!(windows) {
-        "cmd"
-    } else {
-        "/bin/sh"
-    }
+    if cfg!(windows) { "cmd" } else { "/bin/sh" }
 }
 
 fn shell_launch(line: String) -> Launch {

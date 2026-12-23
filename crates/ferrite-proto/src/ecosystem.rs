@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use serde_json::Value;
 
 use crate::config::StartOptions;
@@ -62,7 +62,7 @@ impl Ecosystem {
                 return Err(anyhow!(
                     "unsupported ecosystem file extension `.{other}` ({})",
                     path.display()
-                ))
+                ));
             }
         };
         Self::from_value(path, value)
@@ -102,7 +102,7 @@ impl Ecosystem {
                     "ecosystem file {} must contain an object, found {}",
                     path.display(),
                     type_name(&other)
-                ))
+                ));
             }
         };
 
@@ -113,7 +113,7 @@ impl Ecosystem {
                     "`apps` in {} must be an array, found {}",
                     path.display(),
                     type_name(&other)
-                ))
+                ));
             }
         };
 

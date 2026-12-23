@@ -21,7 +21,7 @@ use tokio::net::TcpListener;
 use tokio::net::UnixListener;
 use tokio::sync::broadcast;
 
-use crate::daemon::{rotation_loop, sample_loop, Daemon};
+use crate::daemon::{Daemon, rotation_loop, sample_loop};
 
 #[cfg(unix)]
 async fn bind_channels(paths: &Paths, daemon: &Arc<Daemon>) -> Result<()> {
@@ -67,7 +67,7 @@ async fn bind_channels(paths: &Paths, daemon: &Arc<Daemon>) -> Result<()> {
 
 #[cfg(not(unix))]
 async fn bind_channels(paths: &Paths, daemon: &Arc<Daemon>) -> Result<()> {
-    use ferrite_proto::endpoint::{new_token, Endpoint};
+    use ferrite_proto::endpoint::{Endpoint, new_token};
     use std::net::Ipv4Addr;
 
     let rpc = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))

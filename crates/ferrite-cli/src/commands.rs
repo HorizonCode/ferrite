@@ -4,12 +4,12 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use ferrite_api::Client;
 use ferrite_assets::{ECOSYSTEM_JS, ECOSYSTEM_JSON, MODULE_INDEX_JS, MODULE_PACKAGE_JSON};
-use ferrite_proto::compose::{is_compose_file, COMPOSE_FILES};
+use ferrite_proto::compose::{COMPOSE_FILES, is_compose_file};
 use ferrite_proto::config::{
-    ComposeSpec, GlobalConfig, ProcessModule, StartOptions, Task, Watch, SETTINGS,
+    ComposeSpec, GlobalConfig, ProcessModule, SETTINGS, StartOptions, Task, Watch,
 };
 use ferrite_proto::ecosystem::Ecosystem;
 use ferrite_proto::events::{Event, Subscription};
@@ -21,7 +21,7 @@ use ferrite_proto::rpc::{Command, Reply};
 use ferrite_proto::util::{self, shell_split};
 use ferrite_proto::{ExecMode, VERSION};
 use ferrite_startup::{
-    detect as detect_init, pm2_autostart_configured, InitSystem, StartupOptions,
+    InitSystem, StartupOptions, detect as detect_init, pm2_autostart_configured,
 };
 use serde_json::Value;
 
@@ -2232,7 +2232,9 @@ pub async fn install(specs: Vec<String>, name: Option<String>, global: &Global) 
             return Ok(());
         }
         "ferrite-auto-pull" => {
-            bail!("ferrite-auto-pull is not implemented natively; use `fe start ... --watch` or a cron job running `fe reload <app>`")
+            bail!(
+                "ferrite-auto-pull is not implemented natively; use `fe start ... --watch` or a cron job running `fe reload <app>`"
+            )
         }
         _ => {}
     }
@@ -2815,11 +2817,7 @@ fn compare_versions(a: &str, b: &str) -> Option<std::cmp::Ordering> {
             .split('.')
             .map(|part| part.parse::<u64>().ok())
             .collect::<Option<Vec<_>>>()?;
-        if parts.is_empty() {
-            None
-        } else {
-            Some(parts)
-        }
+        if parts.is_empty() { None } else { Some(parts) }
     };
     let a = parse(a)?;
     let b = parse(b)?;

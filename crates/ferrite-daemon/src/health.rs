@@ -9,7 +9,7 @@ use ferrite_proto::config::{HealthCheck, HealthKind};
 use ferrite_proto::record::ProcStatus;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
-use tokio::sync::{mpsc, RwLock};
+use tokio::sync::{RwLock, mpsc};
 
 use crate::supervisor::{Internal, Snapshot};
 
@@ -205,9 +205,11 @@ mod tests {
             parse_http_url("http://localhost").unwrap(),
             ("localhost".to_string(), 80, "/".to_string())
         );
-        assert!(parse_http_url("https://example.com/x")
-            .unwrap_err()
-            .contains("not supported"));
+        assert!(
+            parse_http_url("https://example.com/x")
+                .unwrap_err()
+                .contains("not supported")
+        );
         assert!(parse_http_url("127.0.0.1:3000").is_err());
     }
 

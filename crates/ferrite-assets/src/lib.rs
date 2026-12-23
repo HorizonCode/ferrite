@@ -55,9 +55,11 @@ mod tests {
         assert!(web_bundle::WEB_ASSETS.iter().any(|(name, body, mime)| {
             name.ends_with(".js") && !body.is_empty() && mime.starts_with("text/javascript")
         }));
-        assert!(web_bundle::WEB_ASSETS
-            .iter()
-            .any(|(name, _, _)| { name.starts_with("assets/") && name.ends_with(".css") }));
+        assert!(
+            web_bundle::WEB_ASSETS
+                .iter()
+                .any(|(name, _, _)| { name.starts_with("assets/") && name.ends_with(".css") })
+        );
         assert!(web_asset("missing-file.js").is_none());
     }
 

@@ -15,7 +15,7 @@ use ferrite_proto::record::{HealthReport, HealthStatus, HistorySample, ProcStatu
 use ferrite_proto::util::{format_date, now_ms};
 use serde_json::Value;
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{broadcast, mpsc, oneshot, Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 
 use crate::container;
 use crate::health;
@@ -2045,7 +2045,7 @@ async fn run_task_list(
                     return Err(format!(
                         "{label} task timed out after {}s: {line}",
                         TASK_TIMEOUT.as_secs()
-                    ))
+                    ));
                 }
             };
             for stream in [&output.stdout, &output.stderr] {

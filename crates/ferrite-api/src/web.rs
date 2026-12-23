@@ -48,7 +48,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use ferrite_proto::config::{GlobalConfig, SETTINGS};
 use ferrite_proto::doctor::{Check, Level as CheckLevel};
 use ferrite_proto::ecosystem::Ecosystem;
@@ -155,7 +155,7 @@ pub fn read_token(path: &Path) -> Result<Option<String>> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(error)
-                .with_context(|| format!("cannot read the web token {}", path.display()))
+                .with_context(|| format!("cannot read the web token {}", path.display()));
         }
     };
     let token = text.trim();
@@ -1010,7 +1010,7 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
                     format!("{{\"error\":{:?}}}", format!("invalid request: {error}")).into_bytes(),
                     "no-store",
                 )
-                .await
+                .await;
             }
         };
         let action = request.action.as_str();
@@ -1097,7 +1097,7 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
         let request: SecretRequest = match serde_json::from_slice(&info.body) {
             Ok(request) => request,
             Err(error) => {
-                return respond_error(&mut stream, 400, format!("invalid request: {error}")).await
+                return respond_error(&mut stream, 400, format!("invalid request: {error}")).await;
             }
         };
         let name = request.name.trim().to_string();
@@ -1150,7 +1150,7 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
         let request: SecretRequest = match serde_json::from_slice(&info.body) {
             Ok(request) => request,
             Err(error) => {
-                return respond_error(&mut stream, 400, format!("invalid request: {error}")).await
+                return respond_error(&mut stream, 400, format!("invalid request: {error}")).await;
             }
         };
         let name = request.name.trim().to_string();
@@ -1226,7 +1226,7 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
         let request: ConfigRequest = match serde_json::from_slice(&info.body) {
             Ok(request) => request,
             Err(error) => {
-                return respond_error(&mut stream, 400, format!("invalid request: {error}")).await
+                return respond_error(&mut stream, 400, format!("invalid request: {error}")).await;
             }
         };
         let key = request.key.trim().to_string();
@@ -1262,7 +1262,7 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
                     400,
                     "the settings file is not writable".to_string(),
                 )
-                .await
+                .await;
             }
         }
         // The log settings are read when the daemon starts: tell it to reread
@@ -1289,7 +1289,7 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
                 format!("{{\"error\":{:?}}}", e.to_string()).into_bytes(),
                 "no-store",
             )
-            .await
+            .await;
         }
     };
 
@@ -1416,7 +1416,7 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
                     format!("{{\"error\":{:?}}}", format!("invalid request: {error}")).into_bytes(),
                     "no-store",
                 )
-                .await
+                .await;
             }
         };
         let (apps, env, only, force) = match request {
@@ -1467,7 +1467,7 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
                             format!("{{\"error\":{:?}}}", error.to_string()).into_bytes(),
                             "no-store",
                         )
-                        .await
+                        .await;
                     }
                 };
                 let apps = ecosystem.select(&only);
@@ -1521,7 +1521,7 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
                     format!("{{\"error\":{:?}}}", e.to_string()).into_bytes(),
                     "no-store",
                 )
-                .await
+                .await;
             }
         };
         return stream_processes(&mut stream, bus, client, state.clone(), state.generation()).await;
@@ -1600,7 +1600,7 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
                     format!("{{\"error\":{:?}}}", e.to_string()).into_bytes(),
                     "no-store",
                 )
-                .await
+                .await;
             }
         };
         // Subscribe first so no new line is lost, then send the tail of the
@@ -1629,7 +1629,7 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
                         format!("{{\"error\":{:?}}}", e.to_string()).into_bytes(),
                         "no-store",
                     )
-                    .await
+                    .await;
                 }
             },
             ("POST", Some(action)) => {
@@ -1649,7 +1649,7 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
                                 format!("{{\"error\":{:?}}}", format!("modules: {e}")).into_bytes(),
                                 "no-store",
                             )
-                            .await
+                            .await;
                         }
                         None => {
                             return respond(
@@ -1659,7 +1659,7 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
                                 br#"{"error":"modules is required"}"#.to_vec(),
                                 "no-store",
                             )
-                            .await
+                            .await;
                         }
                     };
                     let command = Command::SetModules {
@@ -1703,7 +1703,7 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
                                 format!("{{\"error\":\"unknown action {other}\"}}").into_bytes(),
                                 "no-store",
                             )
-                            .await
+                            .await;
                         }
                     };
                     // The browser encodes the name, and a module name may
@@ -1803,7 +1803,7 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
                             format!("{{\"error\":\"unknown action {other}\"}}").into_bytes(),
                             "no-store",
                         )
-                        .await
+                        .await;
                     }
                 };
                 match client.request(command).await {
@@ -1815,7 +1815,7 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
                             br#"{"ok":true}"#.to_vec(),
                             "no-store",
                         )
-                        .await
+                        .await;
                     }
                     Err(e) => {
                         return respond(
@@ -1825,7 +1825,7 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
                             format!("{{\"error\":{:?}}}", e.to_string()).into_bytes(),
                             "no-store",
                         )
-                        .await
+                        .await;
                     }
                 }
             }
@@ -1837,7 +1837,7 @@ async fn handle(mut stream: TcpStream, state: TokenState) -> Result<()> {
                     br#"{"error":"method not allowed"}"#.to_vec(),
                     "no-store",
                 )
-                .await
+                .await;
             }
         }
     }

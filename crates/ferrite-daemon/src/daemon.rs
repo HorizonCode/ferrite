@@ -14,7 +14,7 @@ use ferrite_proto::rpc::{Command, Reply};
 use ferrite_proto::util::{self, now_ms};
 use ferrite_proto::{HistorySample, VERSION};
 use serde_json::json;
-use tokio::sync::{broadcast, mpsc, oneshot, Mutex, RwLock};
+use tokio::sync::{Mutex, RwLock, broadcast, mpsc, oneshot};
 
 use crate::dump::{self, DumpApp};
 use crate::logs::LogRegistry;

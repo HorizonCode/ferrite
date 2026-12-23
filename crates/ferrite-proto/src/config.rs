@@ -111,7 +111,7 @@ impl<'de> Deserialize<'de> for Watch {
                         other => {
                             return Err(serde::de::Error::custom(format!(
                                 "watch entries must be strings, got {other}"
-                            )))
+                            )));
                         }
                     }
                 }
@@ -120,7 +120,7 @@ impl<'de> Deserialize<'de> for Watch {
             other => {
                 return Err(serde::de::Error::custom(format!(
                     "watch must be a boolean or an array of paths, got {other}"
-                )))
+                )));
             }
         })
     }
@@ -168,11 +168,7 @@ fn de_commands<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<String>, D::Error>
 
 fn clean_text(value: Value) -> Option<String> {
     let text = value_to_string(value).trim().to_string();
-    if text.is_empty() {
-        None
-    } else {
-        Some(text)
-    }
+    if text.is_empty() { None } else { Some(text) }
 }
 
 /// One task: a name shown in the status, an optional cron schedule and the
@@ -670,9 +666,11 @@ mod health_tests {
         assert!(opts.modules[0].enabled, "a module is on unless it says off");
         assert!(!opts.modules[1].enabled);
         assert!(warnings.iter().any(|line| line.contains("declared twice")));
-        assert!(warnings
-            .iter()
-            .any(|line| line.contains("`name` and a `script`")));
+        assert!(
+            warnings
+                .iter()
+                .any(|line| line.contains("`name` and a `script`"))
+        );
     }
 
     #[test]

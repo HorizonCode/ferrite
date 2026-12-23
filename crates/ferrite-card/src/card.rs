@@ -6,7 +6,7 @@
 //! edge, a small lowercase kicker, the name as the heading, the message under
 //! it, and a hairline rule above a footer with the meta line and the wordmark.
 
-use font8x8::{UnicodeFonts, BASIC_FONTS};
+use font8x8::{BASIC_FONTS, UnicodeFonts};
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Rect, Transform};
 
 /// What the card says. Every string is plain text; the daemon fills the

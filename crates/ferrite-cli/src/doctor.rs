@@ -4,16 +4,16 @@
 //! report the same facts; this module prints them and adds the checks that
 //! need a live daemon.
 
-use anyhow::{bail, Result};
-use ferrite_api::client::daemon_alive;
+use anyhow::{Result, bail};
 use ferrite_api::Client;
+use ferrite_api::client::daemon_alive;
+use ferrite_proto::VERSION;
 use ferrite_proto::doctor::{self, Check, Level};
 use ferrite_proto::paths::Paths;
 use ferrite_proto::rpc::{Command, Reply};
-use ferrite_proto::VERSION;
 
-use crate::render;
 use crate::Global;
+use crate::render;
 
 /// Print one aligned line and report whether it failed.
 fn print(check: &Check, color: bool) -> bool {

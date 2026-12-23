@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command as StdCommand, Stdio};
 use std::time::Duration;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 #[cfg(not(unix))]
 use ferrite_proto::endpoint::{Endpoint, Hello};
 use ferrite_proto::events::{Event, Subscription};
@@ -108,9 +108,11 @@ impl Client {
             .await?
             .ok_or_else(|| anyhow!("the ferrite daemon closed the connection"))?;
         if !response.ok {
-            return Err(anyhow!(response
-                .error
-                .unwrap_or_else(|| "the ferrite daemon reported an error".into())));
+            return Err(anyhow!(
+                response
+                    .error
+                    .unwrap_or_else(|| "the ferrite daemon reported an error".into())
+            ));
         }
         Ok((response.reply.unwrap_or(Reply::Ok), response.warnings))
     }
@@ -341,7 +343,7 @@ fn spawn_daemon(paths: &Paths) -> Result<()> {
 fn spawn_without_inheriting_stdio(cmd: &mut StdCommand) -> std::io::Result<std::process::Child> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Foundation::{
-        GetHandleInformation, SetHandleInformation, HANDLE_FLAG_INHERIT,
+        GetHandleInformation, HANDLE_FLAG_INHERIT, SetHandleInformation,
     };
 
     let handles = [

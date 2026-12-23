@@ -8,16 +8,16 @@
 use std::io::{self, BufRead, IsTerminal, Write};
 use std::path::PathBuf;
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use ferrite_proto::config::GlobalConfig;
 use ferrite_proto::lock::FileLock;
 use ferrite_proto::paths::Paths;
 use ferrite_proto::setup;
 
+use crate::Global;
 use crate::commands::{import_pm2, split_only, startup, takeover, web};
 use crate::import_containers;
 use crate::render;
-use crate::Global;
 
 /// Flags for `fe setup`.
 #[derive(Debug, Default)]

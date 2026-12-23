@@ -7,7 +7,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use clap::Parser;
 use ferrite_api::{Client, Event, Subscription};
 use ferrite_proto::config::StartOptions;
@@ -144,11 +144,13 @@ async fn run(args: Args) -> Result<()> {
     // As PID 1, reap reparented orphans so the container does not accumulate
     // zombies. Only done for real PID 1 to avoid stealing exits elsewhere.
     if unsafe { libc::getpid() } == 1 {
-        std::thread::spawn(|| loop {
-            let mut status = 0;
-            let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
-            if pid <= 0 {
-                std::thread::sleep(Duration::from_millis(500));
+        std::thread::spawn(|| {
+            loop {
+                let mut status = 0;
+                let pid = unsafe { libc::waitpid(-1, &mut status, libc::WNOHANG) };
+                if pid <= 0 {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
             }
         });
     }

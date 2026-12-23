@@ -99,11 +99,11 @@ mod unix {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
 
-    use anyhow::{bail, Context, Result};
+    use anyhow::{Context, Result, bail};
     use ferrite_api::Client;
     use ferrite_proto::paths::Paths;
 
-    use crate::{render, Global};
+    use crate::{Global, render};
 
     pub(super) async fn run(purge: bool, global: &Global) -> Result<()> {
         let executable = std::env::current_exe().context("cannot locate the running fe binary")?;

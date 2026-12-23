@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 use anyhow::Result;
 use ferrite_api::{Event, Subscription};
 use ferrite_proto::record::{ProcStatus, ProcessRecord};
+use ratatui::Frame;
 use ratatui::crossterm::event::{self, Event as CtEvent, KeyCode, KeyEventKind};
 use ratatui::layout::{Constraint, Direction, Layout};
 use ratatui::style::{Color, Modifier, Style};
@@ -12,10 +13,9 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{
     Block, Borders, Cell as TCell, Paragraph, Row as TRow, Sparkline, Table as TTable, Wrap,
 };
-use ratatui::Frame;
 
-use crate::render::{format_memory, format_uptime, process_word};
 use crate::Global;
+use crate::render::{format_memory, format_uptime, process_word};
 
 // Same tokens as the rest of the CLI (`color.rs`).
 const ACCENT: Color = crate::color::ACCENT.ratatui();

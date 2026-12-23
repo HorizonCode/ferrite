@@ -341,7 +341,7 @@ mod imp {
     }
 }
 
-pub use imp::{supported, NativeWatcher};
+pub use imp::{NativeWatcher, supported};
 
 #[cfg(all(
     unix,

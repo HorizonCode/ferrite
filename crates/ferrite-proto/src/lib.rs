@@ -20,8 +20,8 @@ pub mod setup;
 pub mod util;
 
 pub use config::{
-    ExecMode, GlobalConfig, RotationSettings, Setting, StartOptions, Watch, DEFAULT_NAMESPACE,
-    SETTINGS,
+    DEFAULT_NAMESPACE, ExecMode, GlobalConfig, RotationSettings, SETTINGS, Setting, StartOptions,
+    Watch,
 };
 pub use error::{Error, Result};
 pub use events::{Event, Subscription};

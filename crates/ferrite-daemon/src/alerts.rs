@@ -5,11 +5,11 @@ use std::collections::HashMap;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
-use ferrite_card::{color_for, is_web_url, meta_line, picture, EmbedField, EmbedImage, EmbedStyle};
+use ferrite_card::{EmbedField, EmbedImage, EmbedStyle, color_for, is_web_url, meta_line, picture};
 use ferrite_proto::config::GlobalConfig;
 use ferrite_proto::events::Event;
 use ferrite_proto::paths::Paths;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 use tokio::sync::broadcast;
 
@@ -211,11 +211,7 @@ fn host_label() -> Option<String> {
         .position(|byte| *byte == 0)
         .unwrap_or(buffer.len());
     let name = String::from_utf8_lossy(&buffer[..end]).trim().to_string();
-    if name.is_empty() {
-        None
-    } else {
-        Some(name)
-    }
+    if name.is_empty() { None } else { Some(name) }
 }
 
 /// The machine name, so an alert says which host sent it.
@@ -232,11 +228,7 @@ fn host_label() -> Option<String> {
 fn named_env(key: &str) -> Option<String> {
     let value = std::env::var(key).ok()?;
     let value = value.trim().to_string();
-    if value.is_empty() {
-        None
-    } else {
-        Some(value)
-    }
+    if value.is_empty() { None } else { Some(value) }
 }
 
 /// Cut `text` to `max` characters and mark the cut.
@@ -612,15 +604,21 @@ mod tests {
         assert_eq!(embed["title"], "api · error");
         assert_eq!(embed["color"], color_for("error", &EmbedStyle::default()));
         let fields = embed["fields"].as_array().unwrap();
-        assert!(fields
-            .iter()
-            .any(|field| field["name"] == "App" && field["value"] == "api"));
-        assert!(fields
-            .iter()
-            .any(|field| field["name"] == "Event" && field["value"] == "error"));
-        assert!(fields
-            .iter()
-            .any(|field| field["name"] == "Exit code" && field["value"] == "1"));
+        assert!(
+            fields
+                .iter()
+                .any(|field| field["name"] == "App" && field["value"] == "api")
+        );
+        assert!(
+            fields
+                .iter()
+                .any(|field| field["name"] == "Event" && field["value"] == "error")
+        );
+        assert!(
+            fields
+                .iter()
+                .any(|field| field["name"] == "Exit code" && field["value"] == "1")
+        );
         // No message, no empty description.
         assert!(embed.get("description").is_none());
     }
@@ -770,9 +768,11 @@ mod tests {
         assert_eq!(style.card_size, (800, 300));
         assert_eq!(style.card_background, 0x10_10_14);
         assert_eq!(style.card_accent, Some(0x22_CC_88));
-        assert!(embed(&alert("error"), &style)["embeds"][0]
-            .get("timestamp")
-            .is_none());
+        assert!(
+            embed(&alert("error"), &style)["embeds"][0]
+                .get("timestamp")
+                .is_none()
+        );
     }
 
     #[test]
@@ -780,14 +780,16 @@ mod tests {
         let style = EmbedStyle::default();
         let png = card_png(&alert("restart"), &style).expect("png");
         assert_eq!(&png[1..4], b"PNG");
-        assert!(card_png(
-            &alert("restart"),
-            &EmbedStyle {
-                image: EmbedImage::None,
-                ..EmbedStyle::default()
-            }
-        )
-        .is_none());
+        assert!(
+            card_png(
+                &alert("restart"),
+                &EmbedStyle {
+                    image: EmbedImage::None,
+                    ..EmbedStyle::default()
+                }
+            )
+            .is_none()
+        );
     }
 
     #[test]

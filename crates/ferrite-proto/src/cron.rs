@@ -1,7 +1,7 @@
 //! Minimal five-field cron parser used by `cron_restart` and log rotation.
 
-use jiff::civil::{DateTime, Weekday};
 use jiff::Span;
+use jiff::civil::{DateTime, Weekday};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CronExpr {
@@ -140,11 +140,7 @@ fn parse_field(field: &str, min: u32, max: u32) -> Result<Vec<u32>, String> {
             let v: u32 = range_part
                 .parse()
                 .map_err(|_| format!("invalid cron value `{range_part}`"))?;
-            if part.contains('/') {
-                (v, max)
-            } else {
-                (v, v)
-            }
+            if part.contains('/') { (v, max) } else { (v, v) }
         };
         if lo > hi || lo < min || hi > max {
             return Err(format!(

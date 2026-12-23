@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use ferrite_proto::compose::COMPOSE_FILES;
-use ferrite_proto::config::{image_name, ContainerSpec, StartOptions};
+use ferrite_proto::config::{ContainerSpec, StartOptions, image_name};
 use ferrite_proto::util::sanitize_name;
 
 use crate::proc;
@@ -136,7 +136,7 @@ fn visit(
             return Err(format!(
                 "dependency cycle between group members around `{}`",
                 member_label(opts, index)
-            ))
+            ));
         }
         _ => {}
     }

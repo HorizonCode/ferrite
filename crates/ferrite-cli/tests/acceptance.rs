@@ -884,9 +884,11 @@ fn imports_a_pm2_home_with_logs() {
     let out = std::fs::read_to_string(&out_path).unwrap();
     assert!(out.contains("historical out"), "{out}");
     assert!(!out.contains("nope"), "unrelated logs must not be copied");
-    assert!(std::fs::read_to_string(&err_path)
-        .unwrap()
-        .contains("historical err"));
+    assert!(
+        std::fs::read_to_string(&err_path)
+            .unwrap()
+            .contains("historical err")
+    );
 
     // A second import skips the managed process and does not duplicate history.
     let output = sandbox.fe_ok(&["import", pm2_arg]);
@@ -1018,12 +1020,16 @@ fn pm2_import_maps_cluster_logs_per_instance() {
     assert!(!out0.contains("history one"), "{out0}");
     assert!(out1.contains("history one"), "{out1}");
     assert!(!out1.contains("history zero"), "{out1}");
-    assert!(std::fs::read_to_string(log_dir.join("cluster-0-error.log"))
-        .unwrap()
-        .contains("error zero"));
-    assert!(std::fs::read_to_string(log_dir.join("cluster-1-error.log"))
-        .unwrap()
-        .contains("error one"));
+    assert!(
+        std::fs::read_to_string(log_dir.join("cluster-0-error.log"))
+            .unwrap()
+            .contains("error zero")
+    );
+    assert!(
+        std::fs::read_to_string(log_dir.join("cluster-1-error.log"))
+            .unwrap()
+            .contains("error one")
+    );
     assert!(
         !log_dir.join("cluster-out.log").exists(),
         "direct cluster apps must not merge instance logs"
@@ -1291,10 +1297,12 @@ fn config_store_round_trip() {
     let value = sandbox.fe_ok(&["get", "ferrite:sample_interval"]);
     assert_eq!(value.trim(), "500");
     sandbox.fe_ok(&["unset", "ferrite:sample_interval"]);
-    assert!(!sandbox
-        .fe(&["get", "ferrite:sample_interval"])
-        .status
-        .success());
+    assert!(
+        !sandbox
+            .fe(&["get", "ferrite:sample_interval"])
+            .status
+            .success()
+    );
 }
 
 struct TakeoverFixture {

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::Command;
 
-use anyhow::{anyhow, Context, Result};
+use anyhow::{Context, Result, anyhow};
 use ferrite_proto::ecosystem::Ecosystem;
 use serde_json::Value;
 
@@ -199,7 +199,10 @@ pub fn run(ecosystem_path: &Path, env_name: &str, action: &[String], force: bool
                 run_remote(
                     target,
                     host,
-                    &format!("cd {} && git rev-parse --short HEAD && git log -1 --pretty=%s && echo \"[{label}]\"", target.path),
+                    &format!(
+                        "cd {} && git rev-parse --short HEAD && git log -1 --pretty=%s && echo \"[{label}]\"",
+                        target.path
+                    ),
                     true,
                 )?;
                 continue;
@@ -209,16 +212,13 @@ pub fn run(ecosystem_path: &Path, env_name: &str, action: &[String], force: bool
                 if command.trim().is_empty() {
                     return Err(anyhow!("`fe deploy ... exec` needs a command"));
                 }
-                format!(
-                    "cd {}/current && {}\n",
-                    target.path, command
-                )
+                format!("cd {}/current && {}\n", target.path, command)
             }
             "list" => continue,
             other => {
                 return Err(anyhow!(
                     "unknown deploy command `{other}` (expected setup, update, revert, curr, prev, exec or list)"
-                ))
+                ));
             }
         };
         run_remote(target, host, &body, verb == "curr" || verb == "prev")?;

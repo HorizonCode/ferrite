@@ -429,16 +429,18 @@ mod tests {
         let style = EmbedStyle::default();
         let png = picture(&style, "error", "api", "boom", "web-01 / 12:04 UTC").expect("png");
         assert_eq!(&png[1..4], b"PNG");
-        assert!(picture(
-            &EmbedStyle {
-                image: EmbedImage::None,
-                ..EmbedStyle::default()
-            },
-            "error",
-            "api",
-            "boom",
-            ""
-        )
-        .is_none());
+        assert!(
+            picture(
+                &EmbedStyle {
+                    image: EmbedImage::None,
+                    ..EmbedStyle::default()
+                },
+                "error",
+                "api",
+                "boom",
+                ""
+            )
+            .is_none()
+        );
     }
 }
